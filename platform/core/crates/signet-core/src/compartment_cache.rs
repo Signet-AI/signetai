@@ -268,6 +268,10 @@ impl<C: Connection> Connection for CompartmentConnection<C> {
         self.connection.has_maintenance_headroom()
     }
 
+    fn tokenizer(&mut self) -> Result<Box<dyn crate::Tokenizer>> {
+        self.connection.tokenizer()
+    }
+
     fn is_autocommit(&self) -> bool {
         self.connection.is_autocommit()
     }

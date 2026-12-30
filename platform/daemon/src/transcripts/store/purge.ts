@@ -1,19 +1,21 @@
 import { deleteSessionTranscript, type TranscriptDeleteInput } from "./lifecycle";
 
-const MAX_CONTINUATIONS = 64;
+const MAX_BLOCKED_ATTEMPTS = 64;
 const CONTINUATION_DELAY_MS = 50;
 
 export async function purgeSessionTranscript(
 	input: Pick<TranscriptDeleteInput, "agentId" | "sessionKey" | "changedBy" | "project" | "generation">,
 	deadline: number,
 ): Promise<boolean> {
-	for (let continuation = 0; continuation < MAX_CONTINUATIONS && Date.now() < deadline; continuation++) {
+	for (let blocked = 0; blocked < MAX_BLOCKED_ATTEMPTS && Date.now() < deadline; ) {
 		const removed = await deleteSessionTranscript(
 			{ ...input, hard: true },
 			AbortSignal.timeout(Math.max(1, deadline - Date.now())),
 		);
 		if (removed.status === "complete") return true;
 		if (removed.status !== "pending") return false;
+		if (!removed.pendingReason) continue;
+		blocked++;
 		await new Promise<void>((resolve) => setTimeout(resolve, CONTINUATION_DELAY_MS));
 	}
 	return false;

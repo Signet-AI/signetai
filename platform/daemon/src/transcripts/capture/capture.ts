@@ -13,6 +13,7 @@ import type { WriteAuthor } from "../../auth/audit-owner";
 import type { LiveTurnDropReason } from "./owner";
 import { ensureCanonicalTranscriptHistory } from "../store/session-transcripts";
 import { computeContent } from "../content/client";
+import type { CanonicalSnapshot } from "../content/compute";
 import type { TranscriptSourceFormat } from "../store/jsonl";
 
 export async function writeCanonicalTranscriptFromSnapshot(params: {
@@ -32,8 +33,9 @@ export async function writeCanonicalTranscriptFromSnapshot(params: {
 	readonly transcriptPath?: string;
 	readonly preserveExistingSession?: boolean;
 	readonly replaceSourceSnapshot?: boolean;
+	readonly captureJobId?: string;
 	readonly projection?: Extract<TranscriptCaptureInput, { kind: "snapshot" }>["input"]["projection"];
-}): Promise<string | null> {
+}): Promise<CanonicalSnapshot | null> {
 	const capturedAt = params.capturedAt;
 	if (!params.transcriptPath) await ensureCanonicalTranscriptHistory(params.basePath, params.agentId);
 	const { snapshot, sourceFormat } =
@@ -57,6 +59,7 @@ export async function writeCanonicalTranscriptFromSnapshot(params: {
 				sourcePath: params.transcriptPath,
 				preserveExistingSession: params.preserveExistingSession,
 				replaceSourceSnapshot: params.replaceSourceSnapshot,
+				captureJobId: params.captureJobId,
 				projection: params.projection,
 				transcript: snapshot,
 				rawTranscript: params.rawTranscript,

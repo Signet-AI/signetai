@@ -1,12 +1,8 @@
 import { describe, expect, it, spyOn } from "bun:test";
 import * as core from "@signet/core";
 import type { EpisodicSourceRecord } from "./episodic-sources";
-import {
-	createDreamingAgentEvidence,
-	nextDreamingEvidenceFragment,
-	renderDreamingEvidence,
-	sanitizeTranscriptForDreaming,
-} from "./evidence";
+import { createDreamingAgentEvidence, nextDreamingEvidenceFragment, renderDreamingEvidence } from "./evidence";
+import { sanitizeTranscriptForDreaming } from "./transcript-text";
 
 const SOURCE: EpisodicSourceRecord = {
 	kind: "memory",

@@ -81,7 +81,12 @@ import {
 import { jsonBody } from "../server/request-body";
 import { reportReadResult } from "../server/request-read";
 import { parseFeedback, recordAgentFeedback } from "../../recall/search/session-memories";
-import { writeSessionTranscriptRow } from "../../transcripts/store/session-transcripts";
+import { writeTranscriptInStages } from "../../transcripts/store/lifecycle";
+import {
+	type SessionTranscriptWriteInput,
+	writeSessionTranscriptRow,
+} from "../../transcripts/store/session-transcripts";
+import { TurnStageRequired } from "../../transcripts/store/turn-rows";
 import { getActiveTelemetry } from "../../telemetry/usage/telemetry";
 import { type MemoryTemporalEdgeInput, txInsertMemoryTemporalEdges } from "../../recall/temporal/edges";
 import { normalizeTemporalTimestamp, validateTemporalTimeOptions } from "../../recall/temporal/recall";
@@ -182,9 +187,13 @@ function documentRecord(row: DocumentRow): Record<string, unknown> {
 }
 
 function exportRecord(row: AuthoredExportRow): Record<string, unknown> {
-	const { table: _table, exportCursor: _cursor, exportContentBytes: _bytes, content: _content, ...fields } = row;
-	if (!("pinned" in fields)) return fields;
-	return { ...fields, pinned: fields.pinned === null ? null : Number(fields.pinned) };
+	const { table: _table, exportCursor: _cursor, exportContentBytes: _bytes, content: _content, ...record } = row;
+	if ("exportRevision" in record) {
+		const { exportRevision: _revision, ...fields } = record;
+		return fields;
+	}
+	if (!("pinned" in record)) return record;
+	return { ...record, pinned: record.pinned === null ? null : Number(record.pinned) };
 }
 
 function parseOptionalIsoTimestamp(value: unknown): string | null {
@@ -1221,6 +1230,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 									length: Math.min(1024 * 1024, exported.exportContentBytes - offset),
 									expectedBytes: exported.exportContentBytes,
 									expectedUpdatedAt: exported.updatedAt,
+									expectedRevision: exported.table === "session_transcripts" ? exported.exportRevision : null,
 									expectedScopeFingerprint: page.result.scopeFingerprint,
 								},
 								exportSignal,
@@ -2075,26 +2085,35 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		let supersededStatus: SupersedeMemoryTxStatus | null = null;
 
 		try {
-			const result = await runWriteTxAsync(getDbAccessor(), (db) => {
-				const saved = saveMemory(db);
-				if (
-					!saved.deduped &&
-					body.transcript &&
-					sourceId &&
-					writeSessionTranscriptRow(db, {
-						author: c.get("author"),
-						sessionKey: sourceId,
-						transcript: body.transcript,
-						harness: sourceType,
-						project,
-						agentId,
-						sameProjectOnly: enforcedProject !== undefined,
-					}) === "conflict"
-				) {
-					throw new Error(TRANSCRIPT_PROJECT_CONFLICT);
-				}
-				return saved;
-			});
+			const save = (transcript?: SessionTranscriptWriteInput) =>
+				runWriteTxAsync(getDbAccessor(), (db) => {
+					const saved = saveMemory(db);
+					const stored = transcript && !saved.deduped ? writeSessionTranscriptRow(db, transcript) : "written";
+					if (stored === "conflict") throw new Error(TRANSCRIPT_PROJECT_CONFLICT);
+					if (stored === "stage") throw new TurnStageRequired();
+					return saved;
+				});
+			const result =
+				body.transcript && sourceId
+					? await writeTranscriptInStages(
+							getDbAccessor(),
+							{
+								author: c.get("author"),
+								sessionKey: sourceId,
+								transcript: body.transcript,
+								harness: sourceType,
+								project,
+								agentId,
+								capturedAt: now,
+								sameProjectOnly: enforcedProject !== undefined,
+							},
+							(transcript) =>
+								save(transcript).catch((error: unknown) => {
+									if (error instanceof TurnStageRequired) return "stage" as const;
+									throw error;
+								}),
+						)
+					: await save();
 			function saveMemory(db: WriteDb) {
 				if (sourceId) {
 					const bySource = getScopedSourceDedupeRow(db, sourceType, sourceId, dedupeScope);

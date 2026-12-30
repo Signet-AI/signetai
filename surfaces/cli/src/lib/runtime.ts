@@ -719,7 +719,10 @@ function pendingDaemonProbe(baseUrl: string, state: LiveDaemonHealthState): Daem
 					: "starting";
 	return {
 		status,
-		detail: `Daemon at ${baseUrl} is alive and ${describeDaemonPhase(state)}; it serves requests once it is ready`,
+		detail:
+			state.kind === "failed"
+				? `Daemon at ${baseUrl} ${describeDaemonPhase(state)}`
+				: `Daemon at ${baseUrl} is alive and ${describeDaemonPhase(state)}; it serves requests once it is ready`,
 		url: baseUrl,
 		listenerPresent: true,
 		processPid: state.pid,

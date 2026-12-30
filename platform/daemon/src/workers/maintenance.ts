@@ -3,6 +3,10 @@ import type { DbOwnerMaintenance } from "../db/maintenance/maintenance";
 import { resolveDaemonAgentId } from "../agents/identity/agent-id";
 import { getDreamingWorkerAgentIds } from "../dreaming/passes/worker";
 import { ownerQueryAll, ownerQueryOne } from "../db/maintenance/maintenance";
+import { dbOwnerCleanTurnRows, dbOwnerForgetDeletedWords } from "../db/owner/runtime";
+import { resumeSessionTranscriptDeletions } from "../transcripts/store/session-transcripts";
+import { startTranscriptConversion } from "../transcripts/store/turn-conversion";
+import type { TurnCleanupCursor } from "../transcripts/store/turn-rows";
 import { reclaimIncrementalVacuum } from "../db/maintenance/vacuum-worker";
 import type { DiagnosticsReport, ProviderTracker } from "../telemetry/diagnostics/diagnostics";
 import { getDiagnostics } from "../telemetry/diagnostics/diagnostics";
@@ -314,6 +318,8 @@ export function startMaintenanceWorker(
 ): MaintenanceHandle {
 	let running = true;
 	let timer: ReturnType<typeof setInterval> | null = null;
+	let transcriptTimer: ReturnType<typeof setInterval> | null = null;
+	let transcriptInFlight: Promise<void> | null = null;
 	let inFlight: Promise<MaintenanceCycleResult> | null = null;
 	const limiter = createRateLimiter();
 	const haltTracker = createHaltTracker();
@@ -333,15 +339,15 @@ export function startMaintenanceWorker(
 				: // DYNAMIC_SITE_TOKEN
 					await accessor.withReadDbAsync(async (db) => getDiagnostics(db, tracker), { siteToken });
 		if (deps.ownerMaintenance && !(await deps.ownerMaintenance.queueIsHealthy())) {
-			const report = await readDiagnostics("workers/maintenance.ts:336");
+			const report = await readDiagnostics("workers/maintenance.ts:342");
 			logger.info("maintenance", "Cycle deferred while the owner maintenance lane is unhealthy");
 			return { report, recommendations: [], executed: [], feedbackDecayedAspects: 0, feedbackPropagatedAttributes: 0 };
 		}
 		if (isSystemPressureHigh()) {
-			const report = await readDiagnostics("workers/maintenance.ts:341");
+			const report = await readDiagnostics("workers/maintenance.ts:347");
 			return { report, recommendations: [], executed: [], feedbackDecayedAspects: 0, feedbackPropagatedAttributes: 0 };
 		}
-		const report = await readDiagnostics("workers/maintenance.ts:344");
+		const report = await readDiagnostics("workers/maintenance.ts:350");
 
 		const embeddingStats = deps.embedding
 			? await getEmbeddingRepairStats(accessor, deps.embedding.cfg, deps.embedding.agentId)
@@ -413,7 +419,7 @@ export function startMaintenanceWorker(
 			}
 		}
 		if (executed.length > 0) {
-			const postReport = await readDiagnostics("workers/maintenance.ts:416");
+			const postReport = await readDiagnostics("workers/maintenance.ts:422");
 			const improved = postReport.composite.score > preScore;
 
 			for (const exec of executed) {
@@ -487,25 +493,6 @@ export function startMaintenanceWorker(
 				});
 			}
 		} catch {}
-		try {
-			const owner = deps.ownerMaintenance;
-			if (owner) {
-				const freelist = await ownerQueryOne<{ freelist_count: number }>(
-					owner.owner,
-					"pipeline/maintenance-worker.freelist-count",
-					"PRAGMA freelist_count",
-				);
-				const pages = await ownerQueryOne<{ page_count: number }>(
-					owner.owner,
-					"pipeline/maintenance-worker.page-count",
-					"PRAGMA page_count",
-				);
-				const free = freelist?.freelist_count ?? 0;
-				const total = pages?.page_count ?? 0;
-				if (total > 0 && free / total >= 0.2) await reclaimIncrementalVacuum(owner.owner);
-			}
-		} catch {}
-
 		return {
 			report,
 			recommendations,
@@ -515,13 +502,53 @@ export function startMaintenanceWorker(
 		};
 	}
 
+	let turnCleanup: TurnCleanupCursor | null = null;
+	let startupTurnCleanup = true;
+	let deletionCursor: [string, string] | null = null;
+	async function cleanTranscriptTurns(): Promise<void> {
+		if (!ownerMaintenance || isSystemPressureHigh() || !(await ownerMaintenance.queueIsHealthy())) return;
+		for (let step = 0; running && step < 16; step++) {
+			const batch = await dbOwnerCleanTurnRows(ownerMaintenance.owner, turnCleanup, conversion?.open);
+			turnCleanup = batch.next;
+			if (batch.done) {
+				startupTurnCleanup = false;
+				break;
+			}
+		}
+	}
+
+	async function forgetDeletedWords(): Promise<void> {
+		if (!ownerMaintenance || !(await ownerMaintenance.queueIsHealthy())) return;
+		for (let from: number | null = 0; running && from !== null && !isSystemPressureHigh(); )
+			from = await dbOwnerForgetDeletedWords(ownerMaintenance.owner, from);
+	}
+
+	async function reclaimFreePages(): Promise<void> {
+		if (!ownerMaintenance || isSystemPressureHigh() || !(await ownerMaintenance.queueIsHealthy())) return;
+		const { owner } = ownerMaintenance;
+		const pages = await ownerQueryOne<{ free: number; total: number }>(
+			owner,
+			"pipeline/maintenance-worker.free-pages",
+			"SELECT f.freelist_count AS free,p.page_count AS total FROM pragma_freelist_count f,pragma_page_count p",
+		);
+		if (pages && pages.total > 0 && pages.free / pages.total >= 0.2) await reclaimIncrementalVacuum(owner);
+	}
+
 	function tick(): Promise<MaintenanceCycleResult> {
 		if (inFlight) {
 			logger.info("maintenance", "Cycle skipped; previous cycle still running");
 			return inFlight;
 		}
 
-		const cycle = doTick();
+		const cycle = doTick().then(async (result) => {
+			if (!startupTurnCleanup) await cleanTranscriptTurns();
+			try {
+				await forgetDeletedWords();
+			} finally {
+				await reclaimFreePages();
+			}
+			return result;
+		});
 		inFlight = cycle;
 		void cycle.then(
 			() => {
@@ -533,7 +560,27 @@ export function startMaintenanceWorker(
 		);
 		return cycle;
 	}
-	if (cfg.autonomous.enabled && !cfg.autonomous.frozen) {
+	if (ownerMaintenance) {
+		const run = () => {
+			if (!running || transcriptInFlight || isSystemPressureHigh()) return;
+			transcriptInFlight = ownerMaintenance
+				.queueIsHealthy()
+				.then(async (healthy) => {
+					if (running && healthy) {
+						deletionCursor = await resumeSessionTranscriptDeletions(accessor, deletionCursor ?? ["", ""]);
+						if (startupTurnCleanup) await cleanTranscriptTurns();
+					}
+				})
+				.catch((error) => logger.warn("maintenance", "Transcript cleanup cycle failed", { error: String(error) }))
+				.finally(() => {
+					transcriptInFlight = null;
+				});
+		};
+		transcriptTimer = setInterval(run, 1000);
+		transcriptTimer.unref();
+		run();
+	}
+	if (cfg.enabled && !cfg.paused && cfg.autonomous.enabled && !cfg.autonomous.frozen) {
 		timer = setInterval(() => {
 			if (!running) return;
 			tick().catch((e) => {
@@ -551,6 +598,8 @@ export function startMaintenanceWorker(
 		logger.info("maintenance", "Worker skipped (disabled or frozen)");
 	}
 
+	const conversion = ownerMaintenance ? startTranscriptConversion(ownerMaintenance) : null;
+
 	return {
 		get running() {
 			return running;
@@ -558,6 +607,8 @@ export function startMaintenanceWorker(
 		stop() {
 			running = false;
 			if (timer) clearInterval(timer);
+			if (transcriptTimer) clearInterval(transcriptTimer);
+			void conversion?.stop();
 			logger.info("maintenance", "Worker stopped");
 		},
 		tick,

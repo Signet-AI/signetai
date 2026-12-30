@@ -257,6 +257,10 @@ impl Tx<'_> {
         self.conn.query(sql, params)
     }
 
+    pub(crate) fn tokenizer(&mut self) -> Result<Box<dyn crate::Tokenizer>> {
+        self.conn.tokenizer()
+    }
+
     pub fn query_each(
         &mut self,
         sql: &str,

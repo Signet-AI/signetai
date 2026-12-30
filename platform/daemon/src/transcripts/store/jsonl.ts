@@ -20,6 +20,7 @@ import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { resolveWorkspacePath, resolveWorkspaceLayout } from "@signet/core";
+import { laterTurnsInSnapshot, type WaitingTurns } from "./later-turns";
 import { mayBeJsonValue } from "./normalization";
 
 export type TranscriptRole = "user" | "assistant" | "unknown";
@@ -106,6 +107,7 @@ export interface TranscriptIdentity {
 	readonly sourcePath?: string;
 	readonly preserveExistingSession?: boolean;
 	readonly replaceSourceSnapshot?: boolean;
+	readonly waitingTurns?: readonly WaitingTurns[];
 }
 
 const LOCK_DEAD_OWNER_STALE_MS = 30_000;
@@ -911,10 +913,62 @@ async function partitionSessionLines(
 
 const SNAPSHOT_WRITE_CHUNK_CHARS = 1 << 20;
 
+export function isLaterLiveTurn(
+	input: Pick<TranscriptIdentity, "capturedAt" | "replaceSourceSnapshot">,
+	record: Pick<CanonicalTranscriptRecord, "captured_at" | "source_format">,
+): boolean {
+	return (
+		input.replaceSourceSnapshot === true &&
+		input.capturedAt !== undefined &&
+		record.source_format === "live" &&
+		record.captured_at > input.capturedAt
+	);
+}
+
+function placeUploadedSnapshot(
+	input: TranscriptIdentity,
+	existing: readonly ExistingSessionTurn[],
+	next: readonly CanonicalTranscriptRecord[],
+): { readonly merged: readonly MergedSessionTurn[]; readonly held: readonly string[] } {
+	const retried =
+		input.preserveExistingSession && existing.some((turn) => !turn.live && turn.capturedAt === input.capturedAt);
+	const waiting = retried ? [] : (input.waitingTurns ?? []);
+	const later: ExistingSessionTurn[] = [];
+	const before: ExistingSessionTurn[] = [];
+	const idOf = ({ role, content }: TranscriptTurn) => `${role}\0${content}`;
+	for (const turn of existing) {
+		const record = { captured_at: turn.capturedAt ?? "", source_format: turn.live ? "live" : input.sourceFormat };
+		if (isLaterLiveTurn(input, record)) later.push(turn);
+		else if (turn.capturedAt !== input.capturedAt) before.push(turn);
+	}
+	const { contained, explained } = laterTurnsInSnapshot(
+		before.map(idOf),
+		next.map((turn) => ({ id: idOf(turn), turn })),
+		[...later, ...waiting.flatMap(({ turns }) => turns)],
+	);
+	let offset = later.length;
+	const held = waiting.flatMap(({ id, turns }) => {
+		const start = offset;
+		offset += turns.length;
+		return turns.every((_, i) => contained.has(start + i)) ? [id] : [];
+	});
+	const kept = later.filter((_, i) => !contained.has(i));
+	const merged = [
+		...next.map((turn, i) => {
+			const capturedAt = before[explained.get(i) ?? -1]?.capturedAt;
+			const dated = capturedAt ? makeRecord({ ...input, capturedAt }, turn, turn.seq) : null;
+			return { kind: "source", turn: dated ?? turn } as const;
+		}),
+		...kept.map((turn) => ({ kind: "live", turn }) as const),
+	];
+	return { merged, held };
+}
+
 export function writeCanonicalTranscriptSnapshot(
 	input: TranscriptIdentity & {
 		readonly transcript: string;
 		readonly onLegacySessionReplaced?: (legacyTurns: number, sourceTurns: number) => void;
+		readonly onWaitingTurnsHeld?: (ids: readonly string[]) => void;
 	},
 	options?: { readonly timeoutMs?: number; readonly lockHeld?: boolean },
 ): Promise<readonly CanonicalTranscriptRecord[] | null> {
@@ -929,7 +983,13 @@ export function writeCanonicalTranscriptSnapshot(
 
 		const tmpPath = `${path}.snapshot-tmp`;
 		const entries = await loadSessionSeqIndex(path);
+		const place = (existing: readonly ExistingSessionTurn[]) => {
+			const placed = placeUploadedSnapshot(input, existing, next);
+			if (placed.held.length) input.onWaitingTurnsHeld?.(placed.held);
+			return placed.merged;
+		};
 		if (lastSessionSeq(entries, input) === 0) {
+			if (input.replaceSourceSnapshot) place([]);
 			await rm(tmpPath, { force: true });
 			await appendIndexedRecords(path, entries, next);
 			await syncPath(path);
@@ -959,10 +1019,15 @@ export function writeCanonicalTranscriptSnapshot(
 				!incomingExtendsExisting &&
 				legacySessionPrefixesTranscript(existingSessionTurns, input.transcript);
 			const replaceSource = input.replaceSourceSnapshot === true && !input.preserveExistingSession;
+			const placed = input.replaceSourceSnapshot ? place(existingSessionTurns) : null;
 			const merged =
-				unchangedSession || incomingExtendsExisting || incomingReplacesLegacy || !input.sourcePath || replaceSource
+				unchangedSession || incomingReplacesLegacy || !input.sourcePath
 					? null
-					: await mergeSourceWithLiveTurns(existingSessionTurns, next);
+					: replaceSource
+						? placed
+						: incomingExtendsExisting
+							? null
+							: await mergeSourceWithLiveTurns(existingSessionTurns, next);
 			const refused =
 				!replaceSource &&
 				!incomingExtendsExisting &&
@@ -1032,9 +1097,9 @@ export interface CanonicalTurnGap {
 
 type GapResolution = "filled" | "superseded" | "missing";
 
-export interface SessionTextRebuild {
-	readonly from: string;
-	readonly to: string;
+export interface TurnRebuild {
+	readonly from: readonly TranscriptTurn[];
+	readonly to: readonly TranscriptTurn[];
 }
 
 async function scanGapPosition(
@@ -1043,10 +1108,10 @@ async function scanGapPosition(
 	marker: string,
 	turns: readonly TranscriptTurn[],
 	after: string | undefined,
-): Promise<{ readonly marker: boolean; readonly presentLater: boolean; readonly rebuild: SessionTextRebuild }> {
+): Promise<{ readonly marker: boolean; readonly presentLater: boolean; readonly rebuild: TurnRebuild }> {
 	let found = false;
 	const later: CanonicalTranscriptRecord[] = [];
-	const sequence: (Pick<CanonicalTranscriptRecord, "role" | "content"> | null)[] = [];
+	const sequence: (TranscriptTurn | null)[] = [];
 	const lines = createInterface({
 		input: createReadStream(path, { encoding: "utf8" }),
 		crlfDelay: Number.POSITIVE_INFINITY,
@@ -1062,7 +1127,7 @@ async function scanGapPosition(
 				continue;
 			}
 			if (record.synthetic !== undefined) continue;
-			sequence.push(record);
+			sequence.push({ role: record.role, content: record.content });
 			if (after !== undefined && record.captured_at > after) later.push(record);
 		}
 	} finally {
@@ -1087,8 +1152,8 @@ async function scanGapPosition(
 		marker: found,
 		presentLater,
 		rebuild: {
-			from: canonicalSessionText(sequence.filter((record) => record !== null)),
-			to: canonicalSessionText(rebuilt),
+			from: sequence.filter((record) => record !== null),
+			to: rebuilt,
 		},
 	};
 }
@@ -1098,7 +1163,7 @@ async function resolveGapRecords(
 	input: TranscriptIdentity & { readonly replay?: boolean },
 	marker: string,
 	turns: readonly TranscriptTurn[],
-): Promise<{ readonly outcome: GapResolution; readonly rebuild?: SessionTextRebuild }> {
+): Promise<{ readonly outcome: GapResolution; readonly rebuild?: TurnRebuild }> {
 	if (!existsSync(path)) return { outcome: "missing" };
 	const position = await scanGapPosition(path, input, marker, turns, input.replay ? input.capturedAt : undefined);
 	if (position.presentLater && !position.marker) return { outcome: "superseded" };
@@ -1177,14 +1242,14 @@ export function appendCanonicalLiveTurns(
 		readonly gapMarker?: string;
 	},
 	options?: { readonly timeoutMs?: number; readonly lockHeld?: boolean },
-): Promise<{ readonly outcome: CanonicalLiveTurnAppend; readonly rebuild?: SessionTextRebuild }> {
+): Promise<{ readonly outcome: CanonicalLiveTurnAppend; readonly rebuild?: TurnRebuild }> {
 	const turns = input.turns.filter((turn) => cleanTurnContent(turn.content).length > 0);
 	if (turns.length === 0 && !input.gaps?.length) return Promise.resolve({ outcome: "unchanged" });
 	if (input.exact && !input.capturedAt) throw new Error("Exact live turn replay requires a capture time");
 	const path = canonicalTranscriptPath(input.basePath, input.harness);
 	const write = async (): Promise<{
 		readonly outcome: CanonicalLiveTurnAppend;
-		readonly rebuild?: SessionTextRebuild;
+		readonly rebuild?: TurnRebuild;
 	}> => {
 		const tail = readTailRecords(
 			path,

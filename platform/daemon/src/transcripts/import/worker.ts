@@ -127,7 +127,7 @@ export function startTranscriptImportWorker(options: TranscriptImportWorkerOptio
 							sourceRecordId: row.id,
 							sourceMetaJson: JSON.stringify({ fileId: file.id, uploadGeneration: file.upload_generation }),
 						});
-						if (transcriptCommitBatchBytes([commit]) > TRANSCRIPT_IMPORT_LIMITS.maxCanonicalBatchBytes)
+						if (transcriptCommitBatchBytes([commit]) > TRANSCRIPT_IMPORT_LIMITS.maxRecordBytes)
 							throw new RangeError("canonical_batch_too_large");
 						await store(job.id, "commit", {
 							author,
@@ -203,7 +203,7 @@ export function startTranscriptImportWorker(options: TranscriptImportWorkerOptio
 									});
 						const { value: _value, ...metadata } = record;
 						let inventory: InventoryRecord = metadata;
-						if (commit && transcriptCommitBatchBytes([commit]) > TRANSCRIPT_IMPORT_LIMITS.maxCanonicalBatchBytes) {
+						if (commit && transcriptCommitBatchBytes([commit]) > TRANSCRIPT_IMPORT_LIMITS.maxRecordBytes) {
 							inventory = { ...metadata, status: "rejected", rejectionCode: "canonical_batch_too_large" };
 							commit = undefined;
 						}

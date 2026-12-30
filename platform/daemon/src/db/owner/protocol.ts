@@ -597,9 +597,28 @@ export type DbOwnerRequest =
 	| {
 			readonly kind: "session_transcript_delete";
 			readonly input: TranscriptDeleteInput;
+			readonly prefixStep?: import("../../transcripts/store/session-transcripts").DeletionPrefixStep;
 	  }
 	| { readonly kind: "dreaming_evidence_coverage"; readonly input: DbOwnerDreamingEvidenceCoverage }
 	| { readonly kind: "transcript_bulk_commit"; readonly input: DbOwnerTranscriptBulkCommit }
+	| {
+			readonly kind: "transcript_read";
+			readonly input: import("../../transcripts/store/transcript-reader").TranscriptReadRequest;
+	  }
+	| {
+			readonly kind: "transcript_turn_stage";
+			readonly input: import("../../transcripts/capture/owner").TurnCaptureStageInput;
+	  }
+	| {
+			readonly kind: "transcript_conversion";
+			readonly input: import("../../transcripts/store/turn-conversion-owner").ConversionRequest;
+	  }
+	| {
+			readonly kind: "transcript_turn_cleanup";
+			readonly after: import("../../transcripts/store/turn-rows").TurnCleanupCursor | null;
+			readonly open?: readonly import("../../transcripts/store/turn-rows").TurnCleanupCursor[];
+	  }
+	| { readonly kind: "transcript_index_merge"; readonly from: number }
 	| {
 			readonly kind: "session_transcript_write";
 			readonly input: SessionTranscriptWriteInput;

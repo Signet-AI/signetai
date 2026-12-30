@@ -33,6 +33,7 @@ const { closeDbAccessor, getDbAccessor } = await import("../../db/owner/accessor
 const { loadMemoryConfig } = await import("../../config/memory-config");
 const hooks = await import("./hooks");
 const { startTranscriptCaptureWorker, waitForPendingPromptCaptures } = await import("../../transcripts/capture/worker");
+const { transcriptTextSql } = await import("../../transcripts/store/transcript-reader");
 const captureWorkers = new Map<
 	ReturnType<typeof getDbAccessor>,
 	Awaited<ReturnType<typeof startTranscriptCaptureWorker>>
@@ -1727,7 +1728,7 @@ describe("direct transcript regressions", () => {
 		try {
 			const stored = db
 				.prepare(
-					"SELECT content, completed_at, content_hash FROM session_transcripts WHERE session_key = ? AND agent_id = ?",
+					`SELECT ${transcriptTextSql("t")} AS content, completed_at, content_hash FROM session_transcripts t WHERE session_key = ? AND agent_id = ?`,
 				)
 				.get(sessionKey, "default") as
 				| { content: string; completed_at: string | null; content_hash: string | null }
@@ -1961,7 +1962,9 @@ describe("direct transcript regressions", () => {
 		const db = openTestDb();
 		try {
 			const stored = db
-				.prepare("SELECT content FROM session_transcripts WHERE session_key = ? AND agent_id = ?")
+				.prepare(
+					`SELECT ${transcriptTextSql("t")} AS content FROM session_transcripts t WHERE session_key = ? AND agent_id = ?`,
+				)
 				.get("muse-stop-session", "default") as { content: string } | undefined;
 			expect(stored?.content).toBe("Assistant: The probe color is ultramarine.");
 		} finally {
@@ -2021,7 +2024,9 @@ describe("direct transcript regressions", () => {
 		const db = openTestDb();
 		try {
 			const stored = db
-				.prepare("SELECT content FROM session_transcripts WHERE session_key = ? AND agent_id = ?")
+				.prepare(
+					`SELECT ${transcriptTextSql("t")} AS content FROM session_transcripts t WHERE session_key = ? AND agent_id = ?`,
+				)
 				.get("claude-stop-session", "default") as { content: string } | undefined;
 			expect(stored?.content).toBe("Assistant: Final paragraph A.\n\nFinal paragraph B.");
 		} finally {
@@ -2065,7 +2070,7 @@ describe("direct transcript regressions", () => {
 					}),
 				)}\n`,
 			);
-			return await writeCanonicalTranscriptFromSnapshot({
+			const written = await writeCanonicalTranscriptFromSnapshot({
 				basePath: TEST_DIR,
 				agentId: "default",
 				harness: "claude-code",
@@ -2075,6 +2080,7 @@ describe("direct transcript regressions", () => {
 				rawTranscript: transcript,
 				transcript,
 			});
+			return written?.text ?? null;
 		};
 		const source = "User: source prompt\nAssistant: source reply";
 		expect(await snapshot(source)).toBe(`${source}\nAssistant: ${message}`);
@@ -2116,7 +2122,9 @@ describe("direct transcript regressions", () => {
 		expect(canonicalSessionRecords("claude-code", sessionKey).map((record) => record.seq)).toEqual([1, 2, 3, 4]);
 		const stored = await getDbAccessor().withReadDbAsync((db) =>
 			db
-				.prepare("SELECT content, project FROM session_transcripts WHERE session_key = ? AND agent_id = ?")
+				.prepare(
+					`SELECT ${transcriptTextSql("t")} AS content, project FROM session_transcripts t WHERE session_key = ? AND agent_id = ?`,
+				)
 				.get(sessionKey, "default"),
 		);
 		expect(stored).toEqual({ content: `Assistant: ${message}\nAssistant: After the snapshot.`, project });
@@ -2193,7 +2201,9 @@ describe("direct transcript regressions", () => {
 		const db = openTestDb();
 		try {
 			const stored = db
-				.prepare("SELECT content FROM session_transcripts WHERE session_key = ? AND agent_id = ?")
+				.prepare(
+					`SELECT ${transcriptTextSql("t")} AS content FROM session_transcripts t WHERE session_key = ? AND agent_id = ?`,
+				)
 				.get(sessionKey, "default") as { content: string } | undefined;
 			expect(stored?.content).toBe("Assistant: Done.\nAssistant: Second reply.\nUser: again please\nAssistant: Done.");
 		} finally {
@@ -2222,7 +2232,7 @@ describe("direct transcript regressions", () => {
 		const { dbOwnerQuery, ownerStatement } = await import("../../db/owner/runtime");
 		const stored = await dbOwnerQuery(
 			ownerStatement(
-				"SELECT content FROM session_transcripts WHERE session_key = ? AND agent_id = ?",
+				`SELECT ${transcriptTextSql("t")} AS content FROM session_transcripts t WHERE session_key = ? AND agent_id = ?`,
 				[sessionKey, "default"],
 				"get",
 			),
@@ -2258,7 +2268,9 @@ describe("direct transcript regressions", () => {
 		const db = openTestDb();
 		try {
 			const stored = db
-				.prepare("SELECT content FROM session_transcripts WHERE session_key = ? AND agent_id = ?")
+				.prepare(
+					`SELECT ${transcriptTextSql("t")} AS content FROM session_transcripts t WHERE session_key = ? AND agent_id = ?`,
+				)
 				.get(sessionKey, "default") as { content: string } | undefined;
 			expect(stored?.content.split("\n").sort()).toEqual(
 				[...replies.map((reply) => `Assistant: ${reply}`), "User: overlapping prompt"].sort(),
@@ -2297,7 +2309,7 @@ describe("direct transcript regressions", () => {
 			expect(
 				db
 					.prepare(
-						"SELECT session_key, agent_id, content FROM session_transcripts WHERE session_key IN (?, ?) ORDER BY session_key",
+						`SELECT session_key, agent_id, ${transcriptTextSql("t")} AS content FROM session_transcripts t WHERE session_key IN (?, ?) ORDER BY session_key`,
 					)
 					.all("fresh-agent-prompt-session", "fresh-agent-stop-session"),
 			).toEqual([
@@ -2349,7 +2361,9 @@ describe("direct transcript regressions", () => {
 		const db = openTestDb();
 		try {
 			const stored = db
-				.prepare("SELECT content FROM session_transcripts WHERE session_key = ? AND agent_id = ?")
+				.prepare(
+					`SELECT ${transcriptTextSql("t")} AS content FROM session_transcripts t WHERE session_key = ? AND agent_id = ?`,
+				)
 				.get("sess-long-retention", "default") as { content: string } | undefined;
 			expect(stored?.content).toContain(tailMarker);
 			expect(
@@ -2648,9 +2662,9 @@ describe("handleUserPromptSubmit", () => {
 		expect(result.inject).toBe("");
 		await waitForPendingPromptCaptures(getDbAccessor(), "default", "sess-prompt");
 		const db = openTestDb();
-		const row = db.prepare("SELECT content FROM session_transcripts WHERE session_key = ?").get("sess-prompt") as
-			| { content: string }
-			| undefined;
+		const row = db
+			.prepare(`SELECT ${transcriptTextSql("t")} AS content FROM session_transcripts t WHERE session_key = ?`)
+			.get("sess-prompt") as { content: string } | undefined;
 		db.close();
 
 		expect(row?.content).toContain("review the release checklist");
@@ -3237,9 +3251,9 @@ memory:
 		expect(transcript).toContain('"source_format":"live"');
 
 		const db = openTestDb();
-		const row = db.prepare("SELECT content FROM session_transcripts WHERE session_key = ?").get("sess-live-jsonl") as
-			| { content: string }
-			| undefined;
+		const row = db
+			.prepare(`SELECT ${transcriptTextSql("t")} AS content FROM session_transcripts t WHERE session_key = ?`)
+			.get("sess-live-jsonl") as { content: string } | undefined;
 		db.close();
 		expect(row?.content).toContain("active session visible immediately");
 		expect(row?.content).toContain("previous answer is already part of the live transcript");
@@ -3271,9 +3285,9 @@ memory:
 
 		await waitForPendingPromptCaptures(getDbAccessor(), "default", sessionKey);
 		const db = openTestDb();
-		const row = db.prepare("SELECT content FROM session_transcripts WHERE session_key = ?").get(sessionKey) as
-			| { content: string }
-			| undefined;
+		const row = db
+			.prepare(`SELECT ${transcriptTextSql("t")} AS content FROM session_transcripts t WHERE session_key = ?`)
+			.get(sessionKey) as { content: string } | undefined;
 		db.close();
 
 		expect(row?.content).toContain("long opening reset transcript");
@@ -4890,7 +4904,9 @@ describe("handleCheckpointExtract", () => {
 		expect(result.skipped).toBe(true);
 		const db = openTestDb();
 		const row = db
-			.prepare("SELECT length(content) as len FROM session_transcripts WHERE session_key = ? AND agent_id = ?")
+			.prepare(
+				`SELECT length(${transcriptTextSql("t")}) as len FROM session_transcripts t WHERE session_key = ? AND agent_id = ?`,
+			)
 			.get("ckpt-truncation", "default") as { len: number } | undefined;
 		db.close();
 		expect(row?.len).toBe(full.length);
@@ -4959,7 +4975,9 @@ describe("handleCheckpointExtract", () => {
 
 		const db = openTestDb();
 		const row = db
-			.prepare("SELECT content FROM session_transcripts WHERE session_key = ? AND agent_id = ?")
+			.prepare(
+				`SELECT ${transcriptTextSql("t")} AS content FROM session_transcripts t WHERE session_key = ? AND agent_id = ?`,
+			)
 			.get("ckpt-refused-path", "default");
 		db.close();
 		const content = typeof row === "object" && row !== null ? Reflect.get(row, "content") : undefined;
@@ -4992,7 +5010,9 @@ describe("handleCheckpointExtract", () => {
 		expect(result.skipped).toBe(true);
 		const db = openTestDb();
 		const row = db
-			.prepare("SELECT content FROM session_transcripts WHERE session_key = ? AND agent_id = ?")
+			.prepare(
+				`SELECT ${transcriptTextSql("t")} AS content FROM session_transcripts t WHERE session_key = ? AND agent_id = ?`,
+			)
 			.get("ckpt-large-path", "default");
 		db.close();
 		expect(row).toBeNull();

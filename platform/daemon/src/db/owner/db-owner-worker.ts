@@ -46,6 +46,7 @@ import {
 	FTS_BASES,
 	hasPendingFtsAdmissionRepair,
 	repairFtsAdmissionStepInTx,
+	forgetDeletedTurnWordsInTx,
 } from "@signet/core";
 import { removeAgentInTx } from "../../agents/identity/removal";
 import type { ReadDb, WriteDb } from "./accessor";
@@ -97,9 +98,9 @@ import {
 	indexSourceArtifactStructureInTx,
 	purgeSourceArtifactStructureInTx,
 } from "../../sources/lifecycle/artifact-graph";
-import { purgeSourceOwnedRowsInTx } from "../../sources/lifecycle/purge-tx";
+import { purgeSourceBatchInTx } from "../../sources/lifecycle/purge-tx";
 import { applySourceSnapshotImportInTx } from "../../sources/lifecycle/snapshots";
-import { commitTranscriptImportBatchInTx, purgeTranscriptImportSourceInTx } from "../../transcripts/import/commit";
+import { commitTranscriptImportOwned } from "../../transcripts/import/commit";
 import { applyVectorRepairBatch, VectorRepairAbortError } from "../../embeddings/vectors/repair-owner";
 
 interface SqliteRunResult {
@@ -770,15 +771,9 @@ export function runDbOwnerWorker(): void {
 		request: Extract<DbOwnerJob["request"], { readonly kind: "transcript_bulk_commit" }>,
 		context: JobExecutionContext,
 	): unknown {
-		db.exec("BEGIN IMMEDIATE");
-		try {
-			const result = commitTranscriptImportBatchInTx(db as never, request.input);
-			commit(context);
-			return result;
-		} catch (error) {
-			rollbackActiveTransaction(db, error);
-			throw error;
-		}
+		return commitTranscriptImportOwned(request.input, (operation) =>
+			withBusyRetry(() => operation(db as never), context),
+		);
 	}
 
 	function executeSourceSnapshotImport(
@@ -1896,6 +1891,7 @@ export function runDbOwnerWorker(): void {
 				root,
 				(operation) => withBusyRetry(operation, context),
 				context.deadlineAt,
+				job.request.prefixStep,
 			);
 		}
 		if (job.request.kind === "transcript_bulk_commit") return executeTranscriptBulkCommit(job.request, context);
@@ -1909,6 +1905,43 @@ export function runDbOwnerWorker(): void {
 			const { writeSessionCheckpointInTx } = await import("../../transcripts/store/session-transcripts");
 			const request = job.request;
 			return withBusyRetry(() => writeSessionCheckpointInTx(db, request.input, request.maxPerSession), context);
+		}
+		if (job.request.kind === "transcript_read") {
+			if (job.lane !== "read") throw new Error("Transcript reads require the read lane");
+			const { executeTranscriptRead, isTranscriptReadDb } = await import("../../transcripts/store/transcript-reader");
+			if (!isTranscriptReadDb(db)) throw new Error("Transcript reads require an owner transaction");
+			return executeTranscriptRead(db, job.request.input);
+		}
+		if (job.request.kind === "transcript_turn_stage") {
+			if (job.lane !== "write") throw new Error("Transcript staging requires the write lane");
+			const { transitionTurnCaptureStageInTx } = await import("../../transcripts/capture/owner");
+			const { input } = job.request;
+			return withBusyRetry(() => transitionTurnCaptureStageInTx(db, input), context);
+		}
+		if (job.request.kind === "transcript_conversion") {
+			const { input } = job.request;
+			if (job.lane !== (input.op === "backlog" ? "read" : "maintenance"))
+				throw new Error("Transcript conversion requires the maintenance lane");
+			const { executeTranscriptConversion } = await import("../../transcripts/store/turn-conversion-owner");
+			const { isTranscriptReadDb } = await import("../../transcripts/store/transcript-reader");
+			if (!isTranscriptReadDb(db)) throw new Error("Transcript conversion requires an owner transaction");
+			const turns = db;
+			if (input.op === "backlog") return executeTranscriptConversion(turns, input);
+			return withBusyRetry(() => executeTranscriptConversion(turns, input), context);
+		}
+		if (job.request.kind === "transcript_turn_cleanup") {
+			if (job.lane !== "maintenance") throw new Error("Transcript cleanup requires the maintenance lane");
+			const { cleanTurnRowsBatch } = await import("../../transcripts/store/turn-rows");
+			const { isTranscriptReadDb } = await import("../../transcripts/store/transcript-reader");
+			if (!isTranscriptReadDb(db)) throw new Error("Transcript cleanup requires an owner transaction");
+			const { after, open } = job.request;
+			const turns = db;
+			return withBusyRetry(() => cleanTurnRowsBatch(turns, after, open), context);
+		}
+		if (job.request.kind === "transcript_index_merge") {
+			if (job.lane !== "maintenance") throw new Error("Transcript index merge requires the maintenance lane");
+			const { from } = job.request;
+			return withBusyRetry(() => forgetDeletedTurnWordsInTx(db, from), context);
 		}
 		if (job.request.kind === "session_transcript_write")
 			return await executeSessionTranscriptWrite(job.request, context);
@@ -2004,14 +2037,9 @@ export function runDbOwnerWorker(): void {
 		if (job.request.kind === "source_purge") {
 			db.exec("BEGIN IMMEDIATE");
 			try {
-				const input = job.request.input;
-				const purged = purgeSourceOwnedRowsInTx(db as never, {
-					sourceId: input.sourceId,
-					agentId: input.agentId,
-				});
-				const transcriptPurged = purgeTranscriptImportSourceInTx(db as never, input.agentId, input.sourceId);
+				const result = purgeSourceBatchInTx(db, job.request.input);
 				commit(context);
-				return { purged: purged + transcriptPurged };
+				return result;
 			} catch (error) {
 				rollbackActiveTransaction(db, error);
 				throw error;

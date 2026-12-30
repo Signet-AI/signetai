@@ -1,3 +1,9 @@
+import {
+	assertTranscriptInShard,
+	indexTranscripts,
+	storedTranscripts,
+	transcriptPlaces,
+} from "../../../test-support/transcript-evidence";
 import { executeClassification, fixtureCall } from "./test-support/native-classification.test";
 import { migrationAt } from "../../../../core/binding/test/migrations/fixture.ts";
 const writeMigration = migrationAt(178);
@@ -375,12 +381,12 @@ test("live transcripts inherit classified agents before their FTS triggers execu
 			capturedAt: "now",
 		}),
 	)();
-	expect(db.prepare("SELECT compartment_id FROM session_transcripts WHERE session_key='live'").get()).toMatchObject({
-		compartment_id: expect.any(Number),
-	});
-	expect(
-		db.prepare("SELECT count(*) n FROM session_transcripts_fts WHERE session_transcripts_fts MATCH 'secret'").get(),
-	).toEqual({ n: 0 });
+	const [live] = storedTranscripts(db, "session_key='live'");
+	expect(live).toMatchObject({ content: "new secret", turn_storage: 1, compartment_id: expect.any(Number) });
+	if (!live) throw new Error("missing live transcript");
+	indexTranscripts(db);
+	assertTranscriptInShard(db, live, "secret");
+	expect(transcriptPlaces(db, "secret", (compartment) => compartment === live.compartment_id)).toEqual([]);
 	db.close();
 });
 test("scope guards seek complete assignment keys instead of scanning an agent", () => {
@@ -445,7 +451,7 @@ test("source artifact upserts inherit classified agents before their FTS trigger
 });
 
 test("transcript imports inherit source assignments and retain the admitted author", () => {
-	const db = classificationFixture();
+	const db = currentClassificationFixture();
 	db.exec(
 		"INSERT INTO classifications(id,name) VALUES('cls_source','Source'); INSERT INTO classification_assignments VALUES('source','src','default','cls_source','carol','now')",
 	);
@@ -474,11 +480,11 @@ test("transcript imports inherit source assignments and retain the admitted auth
 		.prepare("SELECT compartment_id,speaker_user_id FROM session_transcripts WHERE session_key='imported'")
 		.get();
 	expect(row).toEqual({ compartment_id: expect.any(Number), speaker_user_id: "alice" });
-	expect(
-		db
-			.prepare("SELECT count(*) n FROM session_transcripts_fts WHERE session_transcripts_fts MATCH 'importsecret'")
-			.get(),
-	).toEqual({ n: 0 });
+	const [imported] = storedTranscripts(db, "session_key='imported'");
+	if (!imported) throw new Error("missing imported transcript");
+	indexTranscripts(db);
+	assertTranscriptInShard(db, imported, "importsecret");
+	expect(transcriptPlaces(db, "importsecret", (compartment) => compartment === imported.compartment_id)).toEqual([]);
 	db.close();
 });
 

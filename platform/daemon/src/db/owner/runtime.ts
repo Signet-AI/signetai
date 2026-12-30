@@ -3,9 +3,15 @@ import { coreCall, coreOperationMutates, type IsolationCommand } from "@signet/c
 import { cachedAuthority, cachedAuthorityQuery } from "../../auth/authority-cache";
 import { resolveWriteCompartmentParameterInTx } from "./helpers";
 import { expandScopeSlots } from "./statement-scope";
-import { resolveWorkspaceLayout } from "@signet/core";
+import { forgetDeletedTurnWordsInTx, resolveWorkspaceLayout } from "@signet/core";
+import { openTurnWrites } from "../../transcripts/store/open-turn-writes";
 import type { CaptureEnqueueInput } from "../../transcripts/capture/owner";
-import { type AgentRemovalInput, type AgentRemovalResult, removeAgentInTx } from "../../agents/identity/removal";
+import {
+	drainAgentTranscriptRows,
+	type AgentRemovalInput,
+	type AgentRemovalResult,
+	removeAgentInTx,
+} from "../../agents/identity/removal";
 import type { WriteAuthor } from "../../auth/audit-owner";
 import { type PurgeBatchResult, purgeAuthoredMemoryBatchInTx } from "../../auth/organization-purge";
 import type { DbAccessor, ReadDb, WriteDb } from "./accessor";
@@ -54,8 +60,8 @@ import type {
 	SessionTranscriptWriteInput,
 	writeSessionTranscriptRow,
 } from "../../transcripts/store/session-transcripts";
-import { purgeSourceOwnedRowsInTx } from "../../sources/lifecycle/purge-tx";
-import { commitTranscriptImportBatchInTx, purgeTranscriptImportSourceInTx } from "../../transcripts/import/commit";
+import { purgeSourceBatchInTx } from "../../sources/lifecycle/purge-tx";
+import { commitTranscriptImportOwned } from "../../transcripts/import/commit";
 import { applyVectorRepairBatch } from "../../embeddings/vectors/repair-owner";
 import { MigrationControlBoundary } from "../maintenance/workspace-writer-barrier";
 import { requireWriteProject } from "../../memory/write-project";
@@ -255,6 +261,7 @@ async function executeInlineOwnerRequest(
 					return operation();
 				}),
 			deadlineAt,
+			request.prefixStep,
 		);
 	}
 	if (request.kind === "session_limits")
@@ -274,6 +281,34 @@ async function executeInlineOwnerRequest(
 			return writeSessionCheckpointInTx(db, request.input, request.maxPerSession);
 		});
 	}
+	if (request.kind === "transcript_read") {
+		const { executeTranscriptRead, isTranscriptReadDb } = await import("../../transcripts/store/transcript-reader");
+		return await invokeAccessorAsync(accessor, "withReadDbAsync", (db) => {
+			if (!isTranscriptReadDb(db)) throw new Error("Transcript reads require an owner transaction");
+			return executeTranscriptRead(db, request.input);
+		});
+	}
+	if (request.kind === "transcript_turn_stage") {
+		const { transitionTurnCaptureStageInTx } = await import("../../transcripts/capture/owner");
+		return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => {
+			if (!("exec" in db)) throw new Error("Transcript staging requires owner write access");
+			return transitionTurnCaptureStageInTx(db, request.input);
+		});
+	}
+	if (request.kind === "transcript_turn_cleanup") {
+		const { cleanTurnRowsBatch } = await import("../../transcripts/store/turn-rows");
+		const { isTranscriptReadDb } = await import("../../transcripts/store/transcript-reader");
+		return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => {
+			if (!isTranscriptReadDb(db)) throw new Error("Transcript cleanup requires an owner transaction");
+			return cleanTurnRowsBatch(db, request.after, request.open);
+		});
+	}
+	if (request.kind === "transcript_index_merge") {
+		return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => {
+			if (!("exec" in db)) throw new Error("Transcript index merge requires owner write access");
+			return forgetDeletedTurnWordsInTx(db, request.from);
+		});
+	}
 	if (request.kind === "session_transcript_write") {
 		const { writeSessionTranscriptRow } = await import("../../transcripts/store/session-transcripts");
 		return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) =>
@@ -288,18 +323,17 @@ async function executeInlineOwnerRequest(
 		});
 	}
 	if (request.kind === "transcript_bulk_commit") {
-		return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => {
-			return commitTranscriptImportBatchInTx(db as never, request.input);
-		});
+		return await commitTranscriptImportOwned(request.input, (operation) =>
+			invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => {
+				if (!("exec" in db)) throw new Error("Transcript import requires owner write access");
+				return operation(db);
+			}),
+		);
 	}
 	if (request.kind === "source_purge")
 		return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => {
-			const input = request.input;
-			const sourceInput = { sourceId: input.sourceId, agentId: input.agentId };
-			const purged = purgeSourceOwnedRowsInTx(db as never, sourceInput);
-			return {
-				purged: purged + purgeTranscriptImportSourceInTx(db as never, input.agentId, input.sourceId),
-			};
+			if (!("exec" in db)) throw new Error("Source purge requires owner write access");
+			return purgeSourceBatchInTx(db, request.input);
 		});
 	if (request.kind === "reflection_generate") {
 		const { txCreateDailyReflections } = await import("../../workers/reflection-owner");
@@ -373,6 +407,7 @@ async function executeInlineOwnerRequest(
 		case "session_start_candidates":
 		case "transcript_capture_transition":
 		case "transcript_capture_enqueue":
+		case "transcript_conversion":
 		case "fts_partition":
 		case "connector_errors":
 		case "organization_purge_plan":
@@ -813,6 +848,7 @@ export async function dbOwnerCaptureTransition(
 		import("../../transcripts/capture/owner").CaptureTransitionInput,
 		| import("../../transcripts/capture/owner").LiveTurnPlanInput
 		| import("../../transcripts/capture/owner").LiveTurnRecordInput
+		| import("../../transcripts/capture/owner").WaitingLiveTurnsInput
 	>,
 	options: DbOwnerSqlOptions,
 ): Promise<number> {
@@ -833,6 +869,18 @@ export async function dbOwnerRecordLiveTurn(
 		{ ...options, lane: "write", workloadClass: "foreground", estimatedWorkUnits: 1 },
 	);
 }
+export async function dbOwnerWaitingLiveTurns(
+	owner: DbOwnerClient,
+	input: import("../../transcripts/capture/owner").WaitingLiveTurnsInput,
+	options: DbOwnerSqlOptions,
+): Promise<readonly import("../../transcripts/capture/owner").WaitingLiveTurns[]> {
+	return submitWithAdmission(
+		owner,
+		{ kind: "transcript_capture_transition", input },
+		{ ...options, lane: "write", estimatedWorkUnits: 4096 },
+	);
+}
+
 export async function dbOwnerPlanLiveTurn(
 	owner: DbOwnerClient,
 	input: import("../../transcripts/capture/owner").LiveTurnPlanInput,
@@ -863,7 +911,29 @@ export async function dbOwnerTranscriptOperation<Result>(
 	>,
 	options: DbOwnerSqlOptions,
 ): Promise<Result> {
-	return await submitWithAdmission<Result>(owner, request, { ...options, lane: "write" });
+	const admission = { ...options, lane: "write" } as const;
+	if (request.kind !== "session_transcript_delete") return await submitWithAdmission<Result>(owner, request, admission);
+	const { computeStoredFence } = await import("../../transcripts/content/client");
+	for (;;) {
+		const result = await submitWithAdmission<
+			Result & { rowPrefix?: import("../../transcripts/store/session-transcripts").DeletionPrefixHead }
+		>(owner, request, admission);
+		if (!result.rowPrefix) return result;
+		const { key, generation, revision, harness, count, hash, bytes } = result.rowPrefix;
+		await computeStoredFence(
+			{ op: "deletion-fence", harness, count, hash },
+			bytes,
+			async (message) => {
+				if (message.kind !== "fence") throw new Error("Expected a transcript fence step");
+				const prefixStep = { key, generation, revision, ...message.step };
+				const page = await submitWithAdmission<
+					import("../../transcripts/store/session-transcripts").DeletionPrefixPage | null
+				>(owner, { ...request, prefixStep }, admission);
+				return page ?? undefined;
+			},
+			options.signal ?? new AbortController().signal,
+		);
+	}
 }
 
 export async function dbOwnerCommitCompactionSummary(
@@ -878,6 +948,59 @@ export async function dbOwnerCommitCompactionSummary(
 			input: { ...input, project: requireWriteProject(input.project).toOwnerMessage() },
 		},
 		{ ...options, lane: "write", workloadClass: "foreground", estimatedWorkUnits: 1 },
+	);
+}
+
+export async function dbOwnerReadTranscript(
+	owner: DbOwnerClient,
+	input: import("../../transcripts/store/transcript-reader").TranscriptReadRequest,
+	options: DbOwnerSqlOptions,
+): Promise<ReturnType<typeof import("../../transcripts/store/transcript-reader").executeTranscriptRead>> {
+	return await submitWithAdmission(owner, { kind: "transcript_read", input }, { ...options, lane: "read" });
+}
+
+export async function dbOwnerTurnCaptureStage(
+	owner: DbOwnerClient,
+	input: import("../../transcripts/capture/owner").TurnCaptureStageInput,
+	options: DbOwnerSqlOptions,
+): Promise<ReturnType<typeof import("../../transcripts/capture/owner").transitionTurnCaptureStageInTx>> {
+	return submitWithAdmission(owner, { kind: "transcript_turn_stage", input }, { ...options, lane: "write" });
+}
+
+export async function dbOwnerCleanTurnRows(
+	owner: DbOwnerClient,
+	after: import("../../transcripts/store/turn-rows").TurnCleanupCursor | null,
+	converting: import("../../transcripts/store/turn-rows").TurnCleanupCursor | null = null,
+): Promise<ReturnType<typeof import("../../transcripts/store/turn-rows").cleanTurnRowsBatch>> {
+	return submitWithAdmission(
+		owner,
+		{ kind: "transcript_turn_cleanup", after, open: [...openTurnWrites, ...(converting ? [converting] : [])] },
+		{
+			operation: "transcripts.turn-cleanup",
+			lane: "maintenance",
+		},
+	);
+}
+
+export async function dbOwnerForgetDeletedWords(owner: DbOwnerClient, from: number): Promise<number | null> {
+	return submitWithAdmission(
+		owner,
+		{ kind: "transcript_index_merge", from },
+		{ operation: "transcripts.index-merge", lane: "maintenance" },
+	);
+}
+
+export async function dbOwnerConvertTranscript(
+	owner: DbOwnerClient,
+	input: import("../../transcripts/store/turn-conversion-owner").ConversionRequest,
+	options: Pick<DbOwnerSqlOptions, "deadlineMs" | "signal">,
+): Promise<import("../../transcripts/store/turn-conversion-owner").ConversionReply> {
+	return submitWithAdmission(
+		owner,
+		{ kind: "transcript_conversion", input },
+		input.op === "backlog"
+			? { ...options, operation: "diagnostics.transcript-conversion", lane: "read" }
+			: { ...options, operation: `maintenance.transcript-conversion.${input.op}`, lane: "maintenance" },
 	);
 }
 
@@ -983,9 +1106,9 @@ export async function dbOwnerTranscriptBulkCommit(
 export async function dbOwnerSourcePurge(
 	input: DbOwnerSourcePurge,
 	options: DbOwnerSqlOptions,
-): Promise<{ readonly purged: number }> {
+): Promise<ReturnType<typeof purgeSourceBatchInTx>> {
 	const owner = await getDbOwner();
-	return await submitWithAdmission<{ readonly purged: number }>(
+	return await submitWithAdmission<ReturnType<typeof purgeSourceBatchInTx>>(
 		owner,
 		{ kind: "source_purge", input },
 		{ ...options, lane: options.lane ?? "write" },
@@ -1102,6 +1225,7 @@ export async function dbOwnerAgentRemove(
 	options: DbOwnerSqlOptions,
 ): Promise<AgentRemovalResult> {
 	const owner = await getDbOwner();
+	if (input.mode === "purge") await drainAgentTranscriptRows(input, Date.now() + (options.deadlineMs ?? 60_000));
 	return await submitWithAdmission<AgentRemovalResult>(
 		owner,
 		{ kind: "agent_remove", input },

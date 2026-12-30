@@ -1,7 +1,10 @@
 import { purgeFtsAgentPartitionsInTx } from "@signet/core";
 import type { WriteDb } from "../../db/owner/accessor";
+import { dbOwnerQuery, ownerStatement } from "../../db/owner/runtime";
+import { purgeSessionTranscript } from "../../transcripts/store/purge";
 import { syncVecDeleteByEmbeddingIds } from "../../db/owner/helpers";
 import { txDecrementEntityMentions } from "../../ontology/graph/transactions";
+import { z } from "zod";
 
 export type AgentRemovalMode = "archive" | "purge";
 
@@ -41,11 +44,39 @@ const MAX_SWEEP_PASSES = 4;
 
 type Rows = Record<string, number>;
 
+const PENDING_TRANSCRIPT = `SELECT session_key FROM session_transcripts WHERE agent_id=?1 AND turn_storage IN (1,2)
+	UNION SELECT session_key FROM session_transcript_deletions WHERE agent_id=?1 AND phase<>'complete' LIMIT 1`;
+
+const pendingTranscript = z.object({ session_key: z.string() }).nullish();
+
+export async function drainAgentTranscriptRows(input: AgentRemovalInput, deadline: number): Promise<void> {
+	while (Date.now() < deadline) {
+		const pending = pendingTranscript.parse(
+			await dbOwnerQuery(ownerStatement(PENDING_TRANSCRIPT, [input.agentId], "get"), {
+				operation: "agents.purge.next-transcript",
+				lane: "read",
+				deadlineMs: Math.max(1, Math.min(5000, deadline - Date.now())),
+			}),
+		);
+		if (!pending) return;
+		if (
+			!(await purgeSessionTranscript(
+				{ agentId: input.agentId, sessionKey: pending.session_key, changedBy: input.changedBy },
+				deadline,
+			))
+		)
+			break;
+	}
+	throw new Error("Agent transcript purge is incomplete");
+}
+
 export function removeAgentInTx(db: WriteDb, input: AgentRemovalInput): AgentRemovalResult {
 	if (!db.prepare("SELECT 1 FROM agents WHERE id = ?").get(input.agentId)) return { status: "not_found" };
 	const rows: Rows = {};
-	if (input.mode === "purge") purgeAgentRowsInTx(db, input, rows);
-	else archiveAgentRowsInTx(db, input, rows);
+	if (input.mode === "purge") {
+		if (db.prepare(PENDING_TRANSCRIPT).get(input.agentId)) throw new Error("Agent transcript purge is incomplete");
+		purgeAgentRowsInTx(db, input, rows);
+	} else archiveAgentRowsInTx(db, input, rows);
 	deleteCounted(db, rows, "classification_assignments", "agent_id = ?", [input.agentId]);
 	deleteCounted(db, rows, "agents", "id = ?", [input.agentId]);
 	return { status: "removed", mode: input.mode, rows };

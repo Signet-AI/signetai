@@ -78,6 +78,24 @@ Privacy-driven removal writes a tombstone and removes the linked rows. Migration
 
 Owner: `platform/daemon/src/sources/lifecycle/memory-lineage.ts`.
 
+The replay fence of a session stored as rows is built in a worker from pages
+(`platform/daemon/src/transcripts/content/deletion-fence.ts`), so that neither the
+daemon's event loop nor its memory depends on the session. It repeats the turn rules of
+`evidenceTurns` on a stream. The two must change together: a fence with other hashes lets
+deleted text back in. Only a line that starts with `{` or `[` is held as a whole, because
+JSON can be parsed only complete.
+
+A purge of stored turns removes a row, its search entry, its member row and its journal row in one
+statement, so "complete" covers the index. This holds only for statements of at most 100 rows
+(`HIDDEN_DELETE.stepRows` in `turn-rows.ts`): `synchronize` in `fts_writer.rs` leaves larger ones to
+the background journal. A search stops finding removed words at once, but their terms, never the
+text, stay in FTS5 segments until the next maintenance cycle merges them away: 30 minutes by
+default plus the merge, longer under system pressure, and for as long as autonomous maintenance is
+off or frozen. After that no segment holds them. The older indexes of whole-text sessions
+and of artifacts, `session_transcripts_fts` and `memory_artifacts_fts`, have no such step and keep
+their terms until FTS5 happens to merge that segment. This includes text that moved to turn rows.
+Freed pages are not overwritten in either case (`secure_delete` is off).
+
 ## Dependency history belongs to triggers
 
 SQLite triggers on `entity_dependencies` write `entity_dependency_history`. Application code must not write those rows, and removes them only in history compaction and agent purge.
@@ -148,6 +166,37 @@ Replay dedupe: a prompt row replays only when the session's trailing JSONL recor
 
 Owner: `platform/daemon/src/transcripts/capture/owner.ts`, `platform/daemon/src/transcripts/store/lifecycle.ts` (`commitLiveTurns`), `platform/daemon/src/transcripts/store/jsonl.ts` (gaps, fills, tail scan), `platform/daemon/src/transcripts/capture/worker.ts` (lease order).
 
+## A session is stored one row per turn
+
+New sessions keep their text in `session_transcript_turns`; `session_transcripts` is the head. `turn_storage` on the head says where the text is: `0` in `content` (sessions stored before turn rows, still written that way), `1` in rows, `2` hidden. A head is hidden while it is being deleted, and also from the first stage of a new session until that stage publishes (`turn_revision` 0). Hiding is what keeps a capture that never finished from showing up as an empty session. A retry takes the hidden head over; maintenance removes it when its job is gone. Deleting a hidden head must first raise its revision, otherwise an open stage could publish what the deletion left.
+
+A live turn is appended in the transaction that deletes its capture row. If it does not fit one bounded write, or a filled gap moves it into the middle, its rows are staged at the next revision, and the publish transaction deletes the capture row. An end snapshot is always planned in the content worker, staged, and published in the transaction that completes its capture row. A stage belongs to one capture lease and one deletion generation. A live turn that commits meanwhile wins: the snapshot is planned again, three times at most, and then waits like a contended capture.
+
+An uploaded snapshot replaces what was stored, because a client may correct or shorten its transcript (compaction does). It decides only about the time up to its declaration. A stored turn captured later stays, behind the turns of the snapshot, both in the rows and in the canonical file. It is dropped only if the snapshot itself has a new turn with the same words, which means the client already had it. What counts as new is measured against the turns captured before the declaration, so words that are said again are kept.
+
+Checkpoint extract, `remember` with a transcript, and other whole-text writes have no capture row. A write of up to 1 MiB onto up to 1 MiB of stored text runs in one transaction. A larger one, or one that touches many turns, answers `stage`: its rows are staged in bounded jobs, and the same transaction that would have written them (for `remember`, the one that saves the memory) publishes the stage. Such a stage has no lease that maintenance could check, so the daemon names its open writes (`open-turn-writes.ts`) on every cleanup. Sessions that are still text are written in one job, as before.
+
+Trap: the artifact row, the audit file, and the skill scan of an end snapshot run before the publish, because the publish completes the capture. If one of them fails, the turns are still published, without completing the capture, and a retry publishes them before it tries the rest again.
+
+Trap: rows left by an abandoned stage carry the next revision. A live append must check for them even when no stage is recorded on the head, because cleanup clears the stage before it has removed all its rows.
+
+Owner: `platform/daemon/src/transcripts/store/turn-rows.ts`, `platform/daemon/src/transcripts/store/session-transcripts.ts` (`openRowTranscriptInTx`, `commitLiveTurnRowsInTx`), `platform/daemon/src/transcripts/capture/turn-stage.ts`, `platform/daemon/src/transcripts/capture/owner.ts` (`transitionTurnCaptureStageInTx`).
+
+## A session's text is stored once
+
+Two tables used to hold the whole text of a session again: `memory_artifacts` (`source_kind` `transcript`) and `session_summaries` (`source_type` `transcript`). Their rows stay, because citations, `MEMORY.md`, purges, and the temporal index refer to them, with their hash, times, scope, and short sentence. Their `content` is empty, and `source_sha256` is still the hash of the normalized text.
+
+- **An empty copy is not an empty document.** A reader that needs its text uses `copyTextSql`, `readKnowledgeCopy`, or `readCopiedNode`, which read the session under the reader's own scope and apply the form the copy had (`copyText`). It has no full-text document. Recall finds the session in the transcript index and takes path, time, and project from the artifact row, so a session without that row is not recall evidence.
+- **Text is written only when there is no session to read it from:** a capture without a session key, or a Dreaming manifest whose session is gone.
+- **Older copies are emptied by the conversion job, one row at a time.** Only a copy that equals its session's text in the same form, or is the start of it up to a line end, is emptied, and only when agent, compartment, and project match. `copy_kept` marks a copy that was compared and holds other text, so that it is not read again. It is a column of its own because changing it does not rewrite a large row. Every other copy keeps its text, stays searchable, and is counted with a reason in the capture diagnostics.
+- **Emptying is not a change of evidence.** The freshness triggers ignore it, and they ignore the switch of a session to rows, or every conversion would mark `MEMORY.md` stale and stop a running Dreaming pass. For a session stored as rows they compare `content_hash`.
+
+Trap: a Markdown transcript from an older version is still on disk and is read again on every reindex. The upsert keeps an emptied row empty while the file's hash is the same.
+
+Trap: a released older build reads a session stored as rows as empty and would then store the hash of an empty text. The trigger `memory_artifacts_keep_transcript_hash` skips that update.
+
+Owner: `platform/daemon/src/transcripts/store/transcript-copy.ts` (the form and the comparison), `transcript-reader.ts` (reading), `turn-conversion.ts` (emptying), `platform/core/crates/signet-core/src/isolation_content/evidence.rs` (`transcript_fts_candidates`).
+
 ## A stored session is never merged with itself
 
 A session that ends without a transcript file is finished from its stored text. That text is not a new snapshot: only the completion is recorded. Normalizing it and merging it back can change one turn, and the merge then stores both copies, so the session doubles on every end.
@@ -164,7 +213,7 @@ Owner: `platform/daemon/src/transcripts/store/normalization.ts` (`extractMessage
 
 ## Live sessions are indexed when they go idle, not per prompt
 
-Committing a live turn also upserts the session's live-index row, the durable record that the stored transcript has turns the search index does not. The worker indexes all covered turns once the session is quiet, or after a maximum wait. The session barrier never waits for an index.
+Committing a live turn also upserts the session's live-index row, the durable record that the stored transcript has turns its artifact row does not cover. The worker refreshes the artifact row once for all covered turns when the session is quiet, or after a maximum wait. Search does not wait for it: turns are indexed when they are stored. The session barrier never waits for an index.
 
 Trap: a turn can commit while the row is being indexed. The upsert therefore moves a `processing` row back to `pending`, so the running pass's completion no longer matches and a second pass indexes the newer turn.
 
@@ -179,3 +228,37 @@ A Stop's live turns are admitted inside the canonical transcript lock, and a pro
 A single admission is enough only because live admission is monotone: once a live turn with a given `capturedAt` is refused, no later lifecycle transition admits it. Every transition that clears `blocked` or `ended` sets `opened_at` to the current time, which is after any `capturedAt` stamped earlier. A new transition that reopens a session without moving `opened_at`, or a `capturedAt` taken after admission, breaks that property.
 
 Owner: `platform/daemon/src/transcripts/store/lifecycle.ts`, `platform/daemon/src/transcripts/store/session-transcripts.ts` (`admitSessionTranscriptInDb`).
+
+## Older sessions become rows once, and only byte for byte
+
+The maintenance worker converts sessions stored as one text
+(`session_transcripts.turn_storage` 0) into turn rows, one session at a time.
+
+- **The split loses nothing.** `splitTranscriptText` keeps line endings, blank lines and
+  other label spellings in the turn they belong to. The snapshot planner uses the same
+  split, because a stored row must read back as the text the string merge would have
+  written. Do not use `transcriptTextToTurns` for stored text: it normalizes.
+- **Nothing is written to the head while a session is staged.** SQLite rewrites the whole
+  record on every update, so a progress marker on the head of a 250 MB session costs
+  seconds and its size in WAL each time. The fence is instead the number of staged parts
+  and their highest id, which `AUTOINCREMENT` never reuses.
+- **`content_hash` and `updated_at` do not change.** Dreaming compares them with what it
+  consumed. A conversion that touched either would make every session look new.
+- **Staged parts belong to the text head.** Every deletion path deletes that head, and a
+  trigger removes the staged parts with it. A newer write leaves them behind; they are
+  discarded because the text is checked again before the switch. The row cleanup
+  also deletes them, and has no lease on the head to look at, so the worker tells it which
+  session it is converting (`converting` in `cleanTurnRowsBatch`).
+- **A session with an unfinished hook upload is not converted.** An upload replaces only
+  what was said before it was declared. Converted rows have no capture times, so an upload
+  delivered after the switch would erase live turns stored since its declaration. This is
+  checked when a session is chosen and again in every step, including the switch.
+  Unlike other capture jobs, there is no limit after which the worker tries anyway.
+- **A refused session keeps its text.** The reason is a part without a role, tied to the
+  hash and time of the text, so it is tried again only after the text changed. Text over
+  the 256 MiB limit is refused, because the row writers accept no turn above it and the
+  text writer does.
+
+Owners: `platform/daemon/src/transcripts/store/turn-conversion.ts` (the job),
+`turn-conversion-owner.ts` (its owner operations),
+`platform/daemon/src/transcripts/content/turn-conversion.ts` (split and comparison).

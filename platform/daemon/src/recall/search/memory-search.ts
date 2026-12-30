@@ -24,8 +24,17 @@ import { ownerContentRead, type ContentReadOf } from "../scope/content-read";
 import { scopeReader } from "../scope/read-scope";
 import { vectorSearchThroughDbOwner } from "../../db/owner/recall";
 import { cancellableOwner, ownerBytesFromHex, ownerReadAll, ownerReadOne } from "../../db/owner/sql";
-import { getDbOwner, getDbRecallOwner } from "../../db/owner/runtime";
+import { dbOwnerReadTranscript, getDbOwner, getDbRecallOwner } from "../../db/owner/runtime";
 import { DB_OWNER_MAX_RESULT_BYTES, DB_OWNER_MAX_WORK_UNITS } from "../../db/owner/protocol";
+import { copyText } from "../../transcripts/store/transcript-copy";
+import {
+	readTranscriptPages,
+	retryTranscriptRead,
+	transcriptPageReader,
+	transcriptPagesText,
+	type TranscriptReadRequest,
+	transcriptReadableSql,
+} from "../../transcripts/store/transcript-reader";
 import type { EmbeddingFetchOptions } from "../../inference/embeddings/fetch";
 import {
 	embeddingProfileFingerprint,
@@ -435,8 +444,8 @@ function normalizeRecallLimit(raw: number | undefined): number {
 	if (typeof raw !== "number" || !Number.isFinite(raw)) return 10;
 	return Math.max(1, Math.min(50, Math.floor(raw)));
 }
-export function sanitizeFtsQuery(raw: string): string {
-	const tokens = raw
+function ftsWords(raw: string): string[] {
+	return raw
 		.replace(/'/g, " ")
 		.split(/\s+/)
 		.map((token) => {
@@ -444,15 +453,16 @@ export function sanitizeFtsQuery(raw: string): string {
 				.replace(/[":()^*?]/g, "")
 				.trim()
 				.toLowerCase();
-			if (!cleaned || cleaned.length < 2) return null;
-			if (FTS_STOP.has(cleaned)) return null;
-			return `"${cleaned}"`;
+			return cleaned.length < 2 || FTS_STOP.has(cleaned) ? null : cleaned;
 		})
-		.filter(Boolean) as string[];
+		.filter((word) => word !== null);
+}
 
-	if (tokens.length === 0) return "";
-	if (tokens.length <= 3) return tokens.join(" ");
-	return tokens.join(" OR ");
+const EVERY_WORD_LIMIT = 3;
+
+export function sanitizeFtsQuery(raw: string): string {
+	const words = ftsWords(raw);
+	return words.map((word) => `"${word}"`).join(words.length <= EVERY_WORD_LIMIT ? " " : " OR ");
 }
 
 function normalizeExpansionToken(raw: string): string {
@@ -1654,34 +1664,94 @@ export const TRANSCRIPT_PAGE_BYTES = Math.floor((DB_OWNER_MAX_RESULT_BYTES - 409
 export const TRANSCRIPT_EVIDENCE_MAX_PAGES = 16;
 const TRANSCRIPT_EVIDENCE_DEADLINE_MS = 30_000;
 
+async function transcriptEvidenceVisible(
+	owner: DbOwnerClient,
+	scope: ReadScope,
+	row: TranscriptEvidenceRow,
+	options: Parameters<typeof ownerReadOne>[3],
+	session?: { readonly compartmentId: number | null; readonly project: string | null },
+): Promise<boolean> {
+	const artifact = scopedRowSql("ma", scope, ARTIFACT_COLUMNS);
+	const access = scopedRowSql("t", scope, ARTIFACT_COLUMNS);
+	const active = await ownerReadOne<{ readonly active: number }>(
+		owner,
+		`SELECT 1 AS active FROM memory_artifacts ma
+		 WHERE ma.rowid = ?${artifact.sql} AND ma.source_kind = 'transcript'
+		   AND COALESCE(ma.is_deleted, 0) = 0
+		   AND (? IS NULL OR EXISTS(SELECT 1 FROM session_transcripts t WHERE t.agent_id = ma.agent_id AND t.session_key = ?
+		     AND (? = 0 OR (t.compartment_id IS ? AND t.project IS ?)) AND ${transcriptReadableSql("t")}${access.sql}))
+		   AND ma.source_path = ? AND ma.source_sha256 = ? AND ma.updated_at = ?
+		   AND ma.session_id IS ? AND ma.source_id IS ? AND ma.project IS ? AND ma.harness IS ?
+		   AND COALESCE(ma.started_at, ma.captured_at) = ?`,
+		[
+			row.artifactRowid,
+			...artifact.args,
+			row.transcriptKey,
+			row.transcriptKey,
+			session ? 1 : 0,
+			session?.compartmentId ?? null,
+			session?.project ?? null,
+			...access.args,
+			row.sourcePath,
+			row.sourceSha256,
+			row.updatedAt,
+			row.sessionId,
+			row.sourceId,
+			row.project,
+			row.harness,
+			row.capturedAt,
+		],
+		options,
+	);
+	return active !== null;
+}
+
 async function readTranscriptContent(
 	owner: DbOwnerClient,
 	scope: ReadScope,
-	rowid: number,
-	bytes: number,
+	row: TranscriptEvidenceRow,
 	deadlineAt: number,
 	workloadClass: "foreground" | "maintenance",
 	execution?: RecallExecutionOptions,
 ): Promise<{ readonly text: string; readonly complete: boolean } | null> {
-	const pages: Uint8Array[] = [];
 	const artifact = scopedRowSql("ma", scope, ARTIFACT_COLUMNS);
-	const readBytes = Math.min(bytes, TRANSCRIPT_PAGE_BYTES * TRANSCRIPT_EVIDENCE_MAX_PAGES);
-	for (let start = 1; start <= readBytes; start += TRANSCRIPT_PAGE_BYTES) {
+	const options = () => {
 		checkRecallCancellation(execution);
-		const remainingMs = deadlineAt - Date.now();
-		if (remainingMs <= 0) throw new Error("Transcript evidence read exceeded its deadline");
+		const deadlineMs = deadlineAt - Date.now();
+		if (deadlineMs <= 0) throw new Error("Transcript evidence read exceeded its deadline");
+		return {
+			operation: "memory-search.transcript-evidence.content",
+			workloadClass,
+			estimatedWorkUnits: 1,
+			deadlineMs,
+		} as const;
+	};
+	const limit = TRANSCRIPT_PAGE_BYTES * TRANSCRIPT_EVIDENCE_MAX_PAGES;
+	if (row.transcriptKey !== null) {
+		const { agentId, transcriptKey: sessionKey } = row;
+		return await retryTranscriptRead(async () => {
+			const read = (request: TranscriptReadRequest) => dbOwnerReadTranscript(owner, request, options());
+			const found = await read({ action: "metadata", agentId, sessionKey });
+			if (found.action !== "metadata" || !found.metadata) return null;
+			const { pin, project } = found.metadata;
+			const session = { compartmentId: pin.scope.compartmentId, project };
+			if (!(await transcriptEvidenceVisible(owner, scope, row, options(), session))) return null;
+			const bytes = Math.min(pin.bytes, limit);
+			const pages = readTranscriptPages(transcriptPageReader(read, pin), "forward", bytes);
+			return { text: copyText("artifact", await transcriptPagesText(pages)), complete: bytes === pin.bytes };
+		});
+	}
+	const pages: Uint8Array[] = [];
+	const bytes = row.contentBytes;
+	const readBytes = Math.min(bytes, limit);
+	for (let start = 1; start <= readBytes; start += TRANSCRIPT_PAGE_BYTES) {
 		const page = await ownerReadOne<{ readonly chunk: string | null }>(
 			owner,
 			`SELECT hex(substr(CAST(ma.content AS BLOB), ?, ?)) AS chunk FROM memory_artifacts ma
 			 WHERE ma.rowid = ?${artifact.sql} AND ma.source_kind = 'transcript'
 			   AND COALESCE(ma.is_deleted, 0) = 0 AND length(CAST(ma.content AS BLOB)) = ?`,
-			[start, Math.min(TRANSCRIPT_PAGE_BYTES, readBytes - start + 1), rowid, ...artifact.args, bytes],
-			{
-				operation: "memory-search.transcript-evidence.content",
-				workloadClass,
-				estimatedWorkUnits: 1,
-				deadlineMs: remainingMs,
-			},
+			[start, Math.min(TRANSCRIPT_PAGE_BYTES, readBytes - start + 1), row.artifactRowid, ...artifact.args, bytes],
+			options(),
 		);
 		if (page === null || page.chunk === null) return null;
 		pages.push(ownerBytesFromHex(page.chunk));
@@ -1705,7 +1775,7 @@ async function readTranscriptEvidenceRows(
 	scope: ReadScope,
 	project: string | undefined,
 	dateBounds: Pick<RecallParams, "since" | "until">,
-	fts: string,
+	words: readonly string[],
 	fetchLimit: number,
 	deadlineAt: number,
 	workloadClass: "foreground" | "maintenance",
@@ -1719,7 +1789,8 @@ async function readTranscriptEvidenceRows(
 		scopeReader(scope),
 		{
 			op: "transcript_fts_candidates",
-			match: fts,
+			words: [...words],
+			everyWord: words.length <= EVERY_WORD_LIMIT,
 			limit: fetchLimit,
 			project: project ?? null,
 			since: dateBounds.since ?? null,
@@ -1745,15 +1816,7 @@ async function readTranscriptEvidenceResult(
 	execution?: RecallExecutionOptions,
 ): Promise<RecallResult | null> {
 	checkRecallCancellation(execution);
-	const transcript = await readTranscriptContent(
-		owner,
-		scope,
-		row.artifactRowid,
-		row.contentBytes,
-		deadlineAt,
-		workloadClass,
-		execution,
-	);
+	const transcript = await readTranscriptContent(owner, scope, row, deadlineAt, workloadClass, execution);
 	if (transcript === null) return null;
 	const sessionId = row.sessionId ?? row.sourcePath;
 	const content = transcriptExcerpt(redactCredentials(transcript.text), query, 900);
@@ -1791,8 +1854,8 @@ export async function prefetchTranscriptEvidence(
 ): Promise<TranscriptEvidencePrefetch | null> {
 	checkRecallCancellation(execution);
 	const scope = readScope;
-	const fts = sanitizeFtsQuery(query);
-	if (fts.length === 0 || maxResults <= 0) return null;
+	const words = ftsWords(query);
+	if (words.length === 0 || maxResults <= 0) return null;
 	const owner = await recallOwner(execution);
 	const fetchLimit = maxResults + 2 * Math.max(0, resultLimit);
 	const rows = await readTranscriptEvidenceRows(
@@ -1800,7 +1863,7 @@ export async function prefetchTranscriptEvidence(
 		scope,
 		project,
 		dateBounds,
-		fts,
+		words,
 		fetchLimit,
 		deadlineAt,
 		"maintenance",
@@ -1828,8 +1891,8 @@ async function buildTranscriptEvidenceResults(
 	execution?: RecallExecutionOptions,
 ): Promise<{ results: RecallResult[]; failed: boolean }> {
 	checkRecallCancellation(execution);
-	const fts = sanitizeFtsQuery(query);
-	if (fts.length === 0 || maxResults <= 0) return { results: [], failed: false };
+	const words = ftsWords(query);
+	if (words.length === 0 || maxResults <= 0) return { results: [], failed: false };
 	const represented = new Set(
 		existing.flatMap((row) => [row.session_id, row.source_id]).filter((id): id is string => !!id),
 	);
@@ -1848,7 +1911,7 @@ async function buildTranscriptEvidenceResults(
 				scope,
 				project,
 				dateBounds,
-				fts,
+				words,
 				fetchLimit,
 				deadlineAt,
 				"foreground",
@@ -1870,35 +1933,13 @@ async function buildTranscriptEvidenceResults(
 			checkRecallCancellation(execution);
 			const remainingMs = deadlineAt - Date.now();
 			if (remainingMs <= 0) throw new Error("Transcript evidence read exceeded its deadline");
-			const artifact = scopedRowSql("ma", scope, ARTIFACT_COLUMNS);
-			const active = await ownerReadOne<{ readonly active: number }>(
-				owner,
-				`SELECT 1 AS active FROM memory_artifacts ma
-				 WHERE ma.rowid = ?${artifact.sql} AND ma.source_kind = 'transcript'
-				   AND COALESCE(ma.is_deleted, 0) = 0
-				   AND ma.source_path = ? AND ma.source_sha256 = ? AND ma.updated_at = ?
-				   AND ma.session_id IS ? AND ma.source_id IS ? AND ma.project IS ? AND ma.harness IS ?
-				   AND COALESCE(ma.started_at, ma.captured_at) = ?`,
-				[
-					row.artifactRowid,
-					...artifact.args,
-					row.sourcePath,
-					row.sourceSha256,
-					row.updatedAt,
-					row.sessionId,
-					row.sourceId,
-					row.project,
-					row.harness,
-					row.capturedAt,
-				],
-				{
-					operation: "memory-search.transcript-evidence.validate",
-					workloadClass: "foreground",
-					estimatedWorkUnits: 1,
-					deadlineMs: remainingMs,
-				},
-			);
-			return active === null ? null : prefetched;
+			const visible = await transcriptEvidenceVisible(owner, scope, row, {
+				operation: "memory-search.transcript-evidence.validate",
+				workloadClass: "foreground",
+				estimatedWorkUnits: 1,
+				deadlineMs: remainingMs,
+			});
+			return visible ? prefetched : null;
 		}),
 	);
 	checkRecallCancellation(execution);

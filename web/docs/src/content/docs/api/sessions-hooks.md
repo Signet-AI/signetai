@@ -427,7 +427,7 @@ storage.
 | `totalBytes` | integer | Required. Length of the bytes to upload. The whole snapshot can be at most 256 MiB. |
 | `sha256` | string | Required. Lowercase hex SHA-256 of the bytes to upload. |
 | `boundary` | string | `final` (default) closes the session when delivered; `turn` records the snapshot and keeps the session open. `pre-compaction` and `session-checkpoint-extract` accept only `turn` uploads. |
-| `baseOffset` | integer | Default `0`. Byte length of the session snapshot this upload extends. With `0`, the upload is a full snapshot. |
+| `baseOffset` | integer | Default `0`. Byte length of the session snapshot this upload extends. With `0`, the upload is a full snapshot. It replaces the stored transcript up to the time of the declaration; prompts and replies recorded later stay behind it. |
 | `baseSha256` | string | SHA-256 of that base. Defaults to the SHA-256 of empty input, which is the only accepted value when `baseOffset` is `0`. |
 
 To upload only new bytes after a turn, set `baseOffset` and `baseSha256` to
@@ -975,6 +975,10 @@ An OpenClaw sub-agent can send its own key (`agent:<id>:subagent:<name>`) as
 ```
 
 Hits also carry `authorUserId` and `speakerUserId`.
+
+A new or relabeled session is searchable at once. While more than 16 MiB of text
+in the reader's scope still waits for its index work, the request answers `503`
+with `"retryable": true` and `Retry-After: 1` instead of leaving that session out.
 
 ### GET /api/sessions/summaries
 

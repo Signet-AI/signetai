@@ -28,7 +28,7 @@ if os.path.exists(db):
                 pend += p or 0; n0 += (p == 0)
             except Exception:
                 pass
-        orig = c.execute("select sum(length(content))/3.6 from session_transcripts where agent_id like 'memorybench-%'").fetchone()[0] or 0
+        orig = c.execute("select sum(case turn_storage when 1 then content_bytes else length(content) end)/3.6 from session_transcripts where agent_id like 'memorybench-%'").fetchone()[0] or 0
         print(f"backlog: {pend:,.0f} evidence tokens pending of ~{orig:,.0f} ({100 * (1 - pend / max(orig, 1)):.0f}% consumed); agents drained {n0}/{len(agents)}")
 
 for port, tag in ((8091, "signet-dream"), (8092, "signet-qa"), (8093, "supermemory-extract"), (8094, "supermemory-qa")):

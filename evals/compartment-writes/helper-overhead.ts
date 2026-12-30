@@ -20,7 +20,7 @@ mock.module("../../platform/core/dist/index", () => ({
 }));
 const { txIngestEnvelope } = await import("../../platform/daemon/src/memory/transactions");
 const { WriteProject } = await import("../../platform/daemon/src/memory/write-project");
-const { writeSessionTranscriptRow } = await import("../../platform/daemon/src/transcripts/store/session-transcripts");
+const { commitLiveTurnRowsInTx } = await import("../../platform/daemon/src/transcripts/store/session-transcripts");
 const root = await mkdtemp(join(tmpdir(), "signet-bench-benchmark-"));
 process.env.SIGNET_PATH = root;
 process.env.SIGNET_WORKSPACE = root;
@@ -79,19 +79,23 @@ try {
 							createdAt: "2026-11-25T12:00:00.000Z",
 						});
 					} else {
+						db.prepare("UPDATE session_transcripts SET turn_storage=2 WHERE session_key='benchmark-session'").run();
+						db.prepare("DELETE FROM session_transcript_turns WHERE session_key='benchmark-session'").run();
 						db.prepare("DELETE FROM session_transcripts WHERE session_key='benchmark-session'").run();
 						assert.equal(
-							writeSessionTranscriptRow(db, {
+							commitLiveTurnRowsInTx(db, {
 								author,
 								agentId: "default",
 								sessionKey: "benchmark-session",
-								transcript: `User: Prompt evidence ${i}`,
+								turns: [{ role: "user", content: `Prompt evidence ${i}` }],
+								rebuild: null,
+								exact: false,
 								harness: "codex",
 								project: null,
-								append: true,
+								at: "2026-11-25T12:00:00.000Z",
 								capturedAt: "2026-11-25T12:00:00.000Z",
 							}),
-							"written",
+							"stored",
 						);
 					}
 				});

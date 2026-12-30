@@ -222,6 +222,13 @@ async function openNoninterferenceWorkspace(maintained: boolean) {
 					timestamp,
 					timestamp,
 				);
+				db.prepare(
+					"INSERT INTO session_transcripts(session_key,content,harness,agent_id,compartment_id,created_at,updated_at,completed_at,turn_storage,turn_revision,turn_count,content_bytes) VALUES (?,'','codex','default',?,?,?,?,1,0,1,?)",
+				).run(`${prefix}-rows`, compartment, timestamp, timestamp, timestamp, 44 + prefix.length);
+				db.prepare(
+					"INSERT INTO session_transcript_turns(agent_id,session_key,position,revision,role,content) VALUES ('default',?,x'80',1,'user',char(10)||?)",
+				).run(`${prefix}-rows`, `User: Atlas deployment pipeline ${prefix} row transcript`);
+				db.prepare("UPDATE session_transcripts SET turn_revision=1 WHERE session_key=?").run(`${prefix}-rows`);
 				for (const kind of ["transcript", "native_memory"])
 					db.prepare(
 						"INSERT INTO memory_artifacts(agent_id,source_path,source_sha256,source_kind,session_id,session_key,session_token,harness,captured_at,content,updated_at,compartment_id,source_node_id) VALUES ('default',?,?,?,?,?,?,'codex',?,?,?,?,?)",
@@ -369,13 +376,19 @@ test("hybrid recall and prompt injection cannot observe hidden corpus mutations"
 				["memories", "id", "content"],
 				["memory_hints", "id", "hint"],
 				["memory_artifacts", "source_path", "content"],
-				["session_transcripts", "session_key", "content"],
 				["entities", "id", "name"],
 				["entity_attributes", "id", "content"],
 			] as const)
 				db.prepare(
 					`UPDATE ${table} SET ${column}=${column}||' Atlas deployment altered secret' WHERE ${key} LIKE 'hidden%'`,
 				).run();
+			db.prepare(
+				"UPDATE session_transcripts SET content=content||' Atlas deployment altered secret' WHERE session_key='hidden-session'",
+			).run();
+			db.prepare(
+				"INSERT INTO session_transcript_turns(agent_id,session_key,position,revision,role,content) VALUES ('default','hidden-rows',x'81',2,'user',char(10)||'User: Atlas deployment altered secret')",
+			).run();
+			db.prepare("UPDATE session_transcripts SET turn_revision=2,turn_count=2 WHERE session_key='hidden-rows'").run();
 			db.prepare("UPDATE embeddings SET vector=? WHERE id='hidden-embedding'").run(vector);
 		});
 		expect(JSON.stringify(await snapshot())).toBe(JSON.stringify(before));

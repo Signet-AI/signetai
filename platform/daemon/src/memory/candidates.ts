@@ -10,6 +10,7 @@ import { activeMemoryStateSql } from "../recall/search/memory-search";
 import { derivedScopeSql, evidenceScopeSql } from "../recall/scope/tables";
 import { ownerContentRead } from "../recall/scope/content-read";
 import { scopeReader } from "../recall/scope/read-scope";
+import { transcriptRangeSql, transcriptReadableSql } from "../transcripts/store/transcript-reader";
 
 export interface ScoredMemory {
 	id: string;
@@ -285,9 +286,9 @@ export async function getPredictedContextMemories(
 			readonly transcript: string;
 		}>(
 			owner,
-			`SELECT st.session_key, CAST(substr(CAST(st.content AS BLOB), 1, ${PREDICTED_CONTEXT_TRANSCRIPT_CHARS * 3}) AS TEXT) AS transcript
+			`SELECT st.session_key, CAST(${transcriptRangeSql("st", "0", String(PREDICTED_CONTEXT_TRANSCRIPT_CHARS * 3))} AS TEXT) AS transcript
 			 FROM session_transcripts st
-			 WHERE st.project = ? AND st.completed_at IS NOT NULL${transcriptScope.sql}
+			 WHERE st.project = ? AND st.completed_at IS NOT NULL AND ${transcriptReadableSql("st")}${transcriptScope.sql}
 			 ORDER BY COALESCE(st.updated_at, st.created_at) DESC LIMIT 5`,
 			[project, ...transcriptScope.args],
 			{ ...readOptions, operation: "session-start.predicted-context.transcripts" },

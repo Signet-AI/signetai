@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { mkdir, open, readFile, rm, writeFile, type FileHandle } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { storedTranscript } from "../../../platform/daemon/test-support/transcript-evidence";
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { resolveWorkspaceLayout } from "../../../platform/core/src/workspace-layout";
@@ -205,14 +206,11 @@ test("a capture that keeps killing the daemon is quarantined with its evidence a
 			120_000,
 		);
 		expect(stored().job).toEqual({ status: "completed", attempts: 1, error: null });
+		await daemon.restart();
 		const transcript = new Database(dbPath, { readonly: true });
 		try {
-			const row = transcript
-				.query<{ size: number; tail: string }, [string]>(
-					"SELECT length(content) AS size, substr(content, -14) AS tail FROM session_transcripts WHERE session_key = ?",
-				)
-				.get("poison-session");
-			expect(row?.tail).toBe("User: LASTTURN");
+			const content = storedTranscript(transcript, "session_key = ?", "poison-session");
+			assert(content === snapshot.slice(0, -1), "the retried capture differs from its uploaded snapshot");
 		} finally {
 			transcript.close();
 		}
@@ -302,14 +300,15 @@ test("queued and quarantined live prompts keep their evidence across restarts an
 		const fixture = await Fixture.createIdentity(daemon),
 			user = fixture.user("audra");
 		const dbPath = join(daemon.workspace, "data/signet.db");
-		const query = <T>(sql: string, ...args: string[]): T[] => {
+		const inDb = <T>(read: (db: Database) => T): T => {
 			const db = new Database(dbPath, { readonly: true });
 			try {
-				return db.query<T, string[]>(sql).all(...args);
+				return read(db);
 			} finally {
 				db.close();
 			}
 		};
+		const query = <T>(sql: string, ...args: string[]): T[] => inDb((db) => db.query<T, string[]>(sql).all(...args));
 		const jsonl = join(resolveWorkspaceLayout(daemon.workspace).transcripts, "codex", "transcript.jsonl");
 		const holdCanonicalLock = async () => {
 			await mkdir(dirname(jsonl), { recursive: true });
@@ -341,9 +340,7 @@ test("queued and quarantined live prompts keep their evidence across restarts an
 				}),
 				`prompt ${userMessage}`,
 			);
-		const stored = (sessionKey: string) =>
-			query<{ content: string }>("SELECT content FROM session_transcripts WHERE session_key = ?", sessionKey)[0]
-				?.content;
+		const stored = (sessionKey: string) => inDb((db) => storedTranscript(db, "session_key = ?", sessionKey));
 		const turns = async (sessionKey: string) =>
 			(await readFile(jsonl, "utf8"))
 				.trim()
@@ -485,9 +482,7 @@ test("a Stop killed while appending its reply is recorded once after restart", a
 		const stored = () => {
 			const db = new Database(dbPath, { readonly: true });
 			try {
-				return db
-					.query<{ content: string }, [string]>("SELECT content FROM session_transcripts WHERE session_key = ?")
-					.get("killed-stop")?.content;
+				return storedTranscript(db, "session_key = ?", "killed-stop");
 			} finally {
 				db.close();
 			}

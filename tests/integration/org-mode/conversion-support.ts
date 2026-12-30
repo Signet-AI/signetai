@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { request as httpRequest } from "node:http";
 import { join } from "node:path";
+import { storedTranscripts } from "../../../platform/daemon/test-support/transcript-evidence";
 import { workspaceSocketPath } from "../../../platform/core/src/local-endpoint";
 import { resolveWorkspaceLayout } from "../../../platform/core/src/workspace-layout";
 import { OrgDaemon, repo } from "./daemon";
@@ -228,10 +229,13 @@ export function evidenceRows(daemon: OrgDaemon): Record<string, unknown[]> {
 		const result: Record<string, unknown[]> = {};
 		for (const table of EVIDENCE) {
 			if (!db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)) continue;
-			result[table] = db
-				.query(`SELECT * FROM ${table} ORDER BY rowid`)
-				.all()
-				.map((row) => Object.fromEntries(Object.entries(record(row)).filter(([column]) => !VOLATILE.has(column))));
+			const rows =
+				table === "session_transcripts"
+					? storedTranscripts(db)
+					: db.query(`SELECT * FROM ${table} ORDER BY rowid`).all();
+			result[table] = rows.map((row) =>
+				Object.fromEntries(Object.entries(record(row)).filter(([column]) => !VOLATILE.has(column))),
+			);
 		}
 		return result;
 	} finally {

@@ -25,6 +25,7 @@ import { registerNativeAssets } from "../../runtime/update/native-runtime-assets
 import { markSessionTranscriptCompleted, upsertSessionTranscript } from "../store/session-transcripts";
 import { enqueueTranscriptCaptureJob, runTranscriptCaptureOnce } from "../capture/worker";
 import { normalizeSessionTranscript } from "../store/normalization";
+import { transcriptTextSql } from "../store/transcript-reader";
 import {
 	runTranscriptRecoveryScan,
 	parseTranscriptRecoveryResult,
@@ -450,7 +451,9 @@ describe("transcript recovery worker", () => {
 		const row = getDbAccessor().withReadDb(
 			(db) =>
 				db
-					.prepare("SELECT content, completed_at FROM session_transcripts WHERE agent_id = ? AND session_key = ?")
+					.prepare(
+						`SELECT ${transcriptTextSql("t")} AS content, completed_at FROM session_transcripts t WHERE agent_id = ? AND session_key = ?`,
+					)
 					.get("agent-a", "completed-session") as { content: string; completed_at: string | null } | null,
 		);
 		expect(row).toEqual({ content: "canonical complete transcript", completed_at: "2099-01-01T00:00:00.000Z" });
@@ -477,7 +480,9 @@ describe("transcript recovery worker", () => {
 			getDbAccessor().withReadDb(
 				(db) =>
 					db
-						.prepare("SELECT content FROM session_transcripts WHERE agent_id = ? AND session_key = ?")
+						.prepare(
+							`SELECT ${transcriptTextSql("t")} AS content FROM session_transcripts t WHERE agent_id = ? AND session_key = ?`,
+						)
 						.get("agent-a", "growing-session") as { content: string },
 			),
 		).toEqual({ content: "User: first settled line\nAssistant: later settled line" });
@@ -507,7 +512,9 @@ describe("transcript recovery worker", () => {
 		const row = getDbAccessor().withReadDb(
 			(db) =>
 				db
-					.prepare("SELECT content, completed_at FROM session_transcripts WHERE agent_id = ? AND session_key = ?")
+					.prepare(
+						`SELECT ${transcriptTextSql("t")} AS content, completed_at FROM session_transcripts t WHERE agent_id = ? AND session_key = ?`,
+					)
 					.get("agent-a", "partial-session") as { content: string; completed_at: string | null } | null,
 		);
 		expect(row).not.toBeNull();

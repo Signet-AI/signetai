@@ -116,11 +116,11 @@ export function invoke<T>(operation: () => T): T {
 			"message" in parsed &&
 			typeof parsed.message === "string" &&
 			"code" in parsed &&
-			typeof parsed.code === "string" &&
-			"errno" in parsed &&
-			typeof parsed.errno === "number"
+			typeof parsed.code === "string"
 		) {
-			throw new SQLiteError(parsed.message, parsed.code, parsed.errno);
+			if (parsed.code === "DB_SCHEMA_TOO_NEW") throw Object.assign(new Error(parsed.message), { code: parsed.code });
+			if ("errno" in parsed && typeof parsed.errno === "number")
+				throw new SQLiteError(parsed.message, parsed.code, parsed.errno);
 		}
 		throw error;
 	}

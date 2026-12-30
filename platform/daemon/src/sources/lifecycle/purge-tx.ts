@@ -5,6 +5,13 @@ import { countChanges, syncVecDeleteByEmbeddingIds, tableExists } from "../../db
 import { reconcileOntologyContradictionsInTx } from "../../ontology/contradictions/state";
 import { purgeAttributeMemoryProjectionsInTx } from "./semantic-memory-projection";
 import { purgeSourceArtifactStructureInTx } from "./artifact-graph";
+import { purgeTranscriptImportSourceInTx, transcriptImportSourceRemains } from "../../transcripts/import/commit";
+
+export function purgeSourceBatchInTx(db: WriteDb, input: PurgeSourceOwnedRowsInput) {
+	const purged = purgeTranscriptImportSourceInTx(db, input.agentId, input.sourceId);
+	if (transcriptImportSourceRemains(db, input.agentId, input.sourceId)) return { purged, pending: true };
+	return { purged: purged + purgeSourceOwnedRowsInTx(db, input), pending: false };
+}
 
 export function derivedPurgeOutcome(
 	pinned: boolean,

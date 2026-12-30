@@ -1689,6 +1689,19 @@ describe("getDaemonStatus", () => {
 		expect(status.probe.readinessReasons).toBeUndefined();
 	});
 
+	it("reports why a live daemon refused a newer database", async () => {
+		const message = "Database schema version 206 is newer than this build supports (205). Update Signet.";
+		globalThis.fetch = Object.assign(async (input: Parameters<typeof fetch>[0]) => {
+			const url = String(input);
+			if (url.endsWith("/health/live")) return Response.json({ status: "failed", pid: 42 });
+			return Response.json({ status: "failed", error: "DB_SCHEMA_TOO_NEW", message }, { status: 503 });
+		}, fetch);
+		const status = await getDaemonStatus();
+		expect(status.running).toBe(false);
+		expect(status.probe).toMatchObject({ status: "start-failed", listenerPresent: true, processPid: 42 });
+		expect(status.probe.detail).toContain(message);
+	});
+
 	it("marks the probe degraded with reasons when /health/ready reports not_ready", async () => {
 		globalThis.fetch = async (input: string | URL) => {
 			const url = String(input);

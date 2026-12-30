@@ -15,9 +15,9 @@ export const rustTestExceptions: ReadonlyMap<string, { readonly markers: number;
 	[
 		"platform/core/crates/signet-core-sqlite/tests/vector_shard_plan.rs",
 		{
-			markers: 1,
+			markers: 2,
 			reason:
-				"Asserts that admitted vector partition selection plans through the covering idx_vector_shard_keys_admission index. The SQL runs inside the native connection, the bundled SQLite has no statement table and dropping the index changes no result, so no TypeScript test can observe the plan.",
+				"Asserts that admitted vector partition selection plans through the covering idx_vector_shard_keys_admission index. The SQL runs inside the native connection, the bundled SQLite has no statement table and dropping the index changes no result, so no TypeScript test can observe the plan. The second guard holds the plans that keep transcript recall fast, for the same reason: sessions in scope are matched through the covering idx_session_transcript_turns_revision index and candidates through idx_memory_artifacts_transcript_session.",
 		},
 	],
 ]);

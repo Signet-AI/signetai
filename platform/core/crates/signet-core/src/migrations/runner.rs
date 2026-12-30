@@ -53,6 +53,19 @@ fn ensure_meta(db: &mut dyn Connection) -> Result<()> {
  );")
 }
 pub fn current_version(db: &mut dyn Connection) -> Result<u32> {
+    Ok(u32::try_from(applied_version(db)?).unwrap_or(0))
+}
+fn applied_version(db: &mut dyn Connection) -> Result<i64> {
+    if db
+        .query(
+            "SELECT 1 AS present FROM sqlite_schema WHERE type='table' AND name='schema_migrations'",
+            Params::None,
+        )?
+        .first("present")
+        .is_none()
+    {
+        return Ok(0);
+    }
     Ok(db
         .query(
             "SELECT MAX(version) as version FROM schema_migrations",
@@ -60,8 +73,15 @@ pub fn current_version(db: &mut dyn Connection) -> Result<u32> {
         )?
         .first("version")
         .and_then(Value::as_i64)
-        .and_then(|v| u32::try_from(v).ok())
         .unwrap_or(0))
+}
+pub fn check_compatibility(db: &mut dyn Connection) -> Result<u32> {
+    let applied = applied_version(db)?;
+    let supported = latest_version();
+    if applied > i64::from(supported) {
+        return Err(Error::SchemaTooNew { applied, supported });
+    }
+    Ok(u32::try_from(applied).unwrap_or(0))
 }
 fn applied_versions(db: &mut dyn Connection) -> Result<BTreeSet<u32>> {
     Ok(db
@@ -144,6 +164,7 @@ fn phantoms(db: &mut dyn Connection, applied: &BTreeSet<u32>) -> Result<Vec<u32>
     Ok(missing)
 }
 pub fn has_pending(db: &mut dyn Connection) -> Result<bool> {
+    check_compatibility(db)?;
     ensure_meta(db)?;
     let applied = applied_versions(db)?;
     let bogus = applied.contains(&2) && !helpers::has_column(db, "memories", "content_hash")?;
@@ -177,8 +198,8 @@ pub fn run(
     clock: &Clock<'_>,
 ) -> Result<Outcome> {
     assert_sequence()?;
+    let from_version = check_compatibility(db)?;
     ensure_meta(db)?;
-    let from_version = current_version(db)?;
     if from_version >= 2 && !helpers::has_column(db, "memories", "content_hash")? {
         db.execute_batch("DELETE FROM schema_migrations WHERE version > 0")?;
     }

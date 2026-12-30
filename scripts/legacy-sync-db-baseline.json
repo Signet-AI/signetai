@@ -2,8 +2,8 @@
 	"version": 1,
 	"generatedFrom": "bun scripts/legacy-sync-db-baseline.ts",
 	"markedCallsites": {
-		"total": 85,
-		"withReadDb": 44,
+		"total": 82,
+		"withReadDb": 41,
 		"withWriteTx": 41
 	}
 }

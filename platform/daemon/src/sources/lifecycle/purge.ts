@@ -89,17 +89,8 @@ export async function purgeSourceOwnedRows(
 		let purged = originals.originals + originals.admissions;
 		for (;;) {
 			const result = await dbOwnerSourcePurge(input, { operation: "sources.purge", lane: "write" });
-			purged += typeof result === "number" ? result : result.purged;
-			const remains = await dbOwnerQuery(
-				{
-					sql: `SELECT 1 FROM source_import_files WHERE source_id = ? ${input.agentId === undefined ? "" : "AND agent_id = ?"} LIMIT 1`,
-					params: [input.sourceId, ...(input.agentId === undefined ? [] : [input.agentId])],
-					result: "get",
-					readonly: true,
-				},
-				{ operation: "sources.import.purge.remaining", lane: "read" },
-			);
-			if (!remains) return purged;
+			purged += result.purged;
+			if (!result.pending) return purged;
 		}
 	});
 }

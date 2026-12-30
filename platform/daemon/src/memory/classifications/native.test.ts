@@ -14,6 +14,18 @@ import {
 	type IsolationPrincipal,
 	type ReaderInput,
 } from "@signet/core-binding";
+import {
+	appendTranscriptTurn,
+	beginTurnStage,
+	cleanTurnRows,
+	deleteTurnRows,
+	publishTurnStage,
+	readTranscriptPage,
+	readTurnHead,
+	readTurnParts,
+	stageTurnBatch,
+	StaleTranscriptWrite,
+} from "../../transcripts/store/turn-rows";
 
 const now = "2026-12-19T12:00:00.000Z";
 const later = "2027-06-01T00:00:00.000Z";
@@ -223,6 +235,164 @@ function count(db: Db, sql: string, ...args: string[]): number {
 const memory = (id: string, agentId: string): ClassificationTarget => ({ kind: "memory", id, agentId });
 
 describe("classification transitions", () => {
+	test("classifying a head during cancellation never relabels or loses its turn parts", () => {
+		const { handle, db } = workspace();
+		const id = create(handle);
+		db.exec(`
+			INSERT INTO session_transcripts(agent_id,session_key,content,created_at,turn_storage)
+			VALUES ('agent-a','shared','','now',1),('agent-b','shared','','now',1);
+			INSERT INTO session_transcript_turns(id,agent_id,session_key,position,part,revision,content)
+			VALUES (1,'agent-b','shared',x'80',0,0,'other');
+		`);
+		const target = { kind: "session", id: "shared", agentId: "agent-a" } as const;
+		const scope = { agentId: target.agentId, sessionKey: target.id, compartmentId: null };
+		for (let i = 0; i < 600; i++) appendTranscriptTurn(db, scope, i, { role: "user", content: `t${i}` }, now);
+		const stage = beginTurnStage(db, scope, 600);
+		while (cleanTurnRows(db, scope, stage)) {}
+		let last = readTurnParts(db, scope, 600, null);
+		for (;;) {
+			const next = readTurnParts(db, scope, 600, last.at(-1) ?? null);
+			if (!next.length) break;
+			last = next;
+		}
+		stageTurnBatch(
+			db,
+			scope,
+			stage,
+			{
+				retire: last.slice(-3),
+				insert: [
+					{ position: Buffer.from([1]), part: 0, role: "user", digest: "11".repeat(32), content: "\nUser: staged" },
+				],
+			},
+			0,
+			now,
+		);
+		appendTranscriptTurn(db, scope, 600, { role: "user", content: "evidence" }, now);
+		const jobId = enqueue(handle, carol, id, target);
+		const principal: IsolationPrincipal = { kind: "systemJob", jobId, agentId: target.agentId };
+		const firstStep = mutate(handle, { op: "execute", principal, jobId });
+		if (firstStep.op !== "execute") throw new Error("Expected a classification step");
+		const c = db
+			.prepare("SELECT compartment_id FROM session_transcripts WHERE agent_id='agent-a'")
+			.get()?.compartment_id;
+		if (typeof c !== "number") throw new Error("Classification did not relabel the head");
+		const classified = { ...scope, compartmentId: c };
+		expect(readTurnHead(db, scope)).toBeUndefined();
+		const revision = 602;
+		const tail = () => readTranscriptPage(db, classified, revision, "backward", 512, null).bytes.toString();
+		expect(tail()).toEndWith("User: t597\nUser: t598\nUser: t599\nUser: evidence");
+		while (cleanTurnRows(db, classified))
+			expect(tail()).toEndWith("User: t597\nUser: t598\nUser: t599\nUser: evidence");
+		const starting = firstStep.result.status;
+		expect(starting === "running" || starting === "pending" ? drive(handle, jobId, target.agentId) : starting).toBe(
+			"complete",
+		);
+		expect(tail()).toEndWith("User: t597\nUser: t598\nUser: t599\nUser: evidence");
+		expect(count(db, "SELECT COUNT(*) AS n FROM session_transcript_turns WHERE agent_id='agent-a'")).toBe(601);
+		expect(() => publishTurnStage(db, classified, stage, { count: 0, bytes: 0, batches: [], change: "" }, now)).toThrow(
+			StaleTranscriptWrite,
+		);
+		expect(drive(handle, enqueue(handle, carol, id, target, true), target.agentId)).toBe("complete");
+		expect(readTurnHead(db, scope)?.turn_canceled).toBe(0);
+		expect(() =>
+			db.exec("DELETE FROM session_transcripts WHERE agent_id='agent-a' AND session_key='shared'"),
+		).toThrow();
+		while (deleteTurnRows(db, scope)) {}
+		expect(db.prepare("SELECT id FROM session_transcript_turns ORDER BY id").all()).toEqual([{ id: 1 }]);
+	});
+	test("classify, unclassify, and purge between every turn transaction", () => {
+		const { handle, db } = workspace();
+		const id = create(handle);
+		for (const cancel of [false, true]) {
+			for (const action of ["classify", "unclassify", "purge"] as const) {
+				for (let cut = 0; cut < (cancel ? 8 : 6); cut++) {
+					const target = { kind: "session", id: `step-${cancel}-${action}-${cut}`, agentId: "agent-a" } as const;
+					const scope: { agentId: string; sessionKey: string; compartmentId: number | null } = {
+						agentId: target.agentId,
+						sessionKey: target.id,
+						compartmentId: null,
+					};
+					const relabel = (remove: boolean) => {
+						expect(drive(handle, enqueue(handle, carol, id, target, remove), scope.agentId)).toBe("complete");
+						const c = db
+							.prepare("SELECT compartment_id FROM session_transcripts WHERE agent_id=? AND session_key=?")
+							.get(scope.agentId, scope.sessionKey)?.compartment_id;
+						if (remove ? c !== null : typeof c !== "number") throw new Error("Unexpected compartment after relabel");
+						scope.compartmentId = typeof c === "number" ? c : null;
+					};
+					db.prepare(
+						"INSERT INTO session_transcripts(agent_id,session_key,content,created_at,turn_storage) VALUES(?,?,'','now',1)",
+					).run(scope.agentId, scope.sessionKey);
+					appendTranscriptTurn(db, scope, 0, { role: "user", content: "old" }, now);
+					if (action === "unclassify") relabel(false);
+					const retire = readTurnParts(db, scope, 1, null);
+					const insert = [
+						{
+							position: Buffer.from([192]),
+							part: 0,
+							role: "user" as const,
+							digest: "11".repeat(32),
+							content: "\nUser: new",
+						},
+					];
+					const batches = [
+						{ retire, insert: [] },
+						{ retire: [], insert },
+					];
+					const plan = { count: 1, bytes: 9, batches, change: "new" };
+					let stage: ReturnType<typeof beginTurnStage> | undefined;
+					const currentStage = () => {
+						if (!stage) throw new Error("Stage is missing");
+						return stage;
+					};
+					const steps = [
+						() => {
+							stage = beginTurnStage(db, scope, 1);
+						},
+						() => expect(cleanTurnRows(db, scope, currentStage())).toBe(false),
+						() => stageTurnBatch(db, scope, currentStage(), { retire, insert: [] }, 0, now),
+						() => stageTurnBatch(db, scope, currentStage(), { retire: [], insert }, 1, now),
+						() =>
+							cancel
+								? appendTranscriptTurn(db, scope, 1, { role: "user", content: "live" }, now)
+								: publishTurnStage(db, scope, currentStage(), plan, now),
+						() => expect(cleanTurnRows(db, scope)).toBe(true),
+						...(cancel
+							? [() => expect(cleanTurnRows(db, scope)).toBe(true), () => expect(cleanTurnRows(db, scope)).toBe(false)]
+							: []),
+					];
+					for (const [i, step] of steps.entries()) {
+						if (i === cut) {
+							if (action === "purge") {
+								expect(deleteTurnRows(db, scope)).toBe(false);
+								expect(() => readTranscriptPage(db, scope, i <= 4 ? 1 : cancel ? 3 : 2, "forward", 1024, null)).toThrow(
+									StaleTranscriptWrite,
+								);
+								if (stage && i < 5) expect(step).toThrow(StaleTranscriptWrite);
+								while (deleteTurnRows(db, scope)) {}
+								expect(readTurnHead(db, scope)).toBeUndefined();
+								break;
+							}
+							const previous = { ...scope };
+							relabel(action === "unclassify");
+							expect(readTurnHead(db, previous)).toBeUndefined();
+						}
+						step();
+						const text = readTranscriptPage(
+							db,
+							scope,
+							i < 4 ? 1 : cancel ? 3 : 2,
+							"forward",
+							1024,
+							null,
+						).bytes.toString();
+						expect(text).toBe(i < 4 ? "User: old" : cancel ? "User: old\nUser: live" : "User: new");
+					}
+				}
+			}
+		}
+	}, 60000);
 	test("a costly classification fence yields before its row cap and resumes from committed progress", () => {
 		const { handle, db } = workspace();
 		const rowCount = 300;

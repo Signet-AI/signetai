@@ -4,6 +4,11 @@ import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+	assertTranscriptInShard,
+	storedTranscripts,
+	transcriptPlaces,
+} from "../../../platform/daemon/test-support/transcript-evidence";
 import { workspaceSocketPath } from "../../../platform/core/src/local-endpoint";
 import { socketFetch } from "../../../surfaces/cli/src/lib/socket-transport";
 import { findSqliteVecExtension } from "../../../platform/core/binding/test/sqlite-vec";
@@ -213,9 +218,10 @@ export class WriteSweep {
 	assertRows(table: string, where: string, params: string[], labels: string[], authorColumn?: string): number {
 		assert(/^[a-z_]+$/.test(table));
 		return this.read((db) => {
-			const rows = db
-				.query<Record<string, unknown>, string[]>(`SELECT rowid,* FROM ${table} WHERE ${where}`)
-				.all(...params);
+			const rows =
+				table === "session_transcripts"
+					? storedTranscripts(db, where, ...params)
+					: db.query<Record<string, unknown>, string[]>(`SELECT rowid,* FROM ${table} WHERE ${where}`).all(...params);
 			assert(rows.length > 0, `${table}: no durable evidence rows`);
 			for (const row of rows) {
 				assert.equal(
@@ -232,12 +238,8 @@ export class WriteSweep {
 					.all(Number(row.compartment_id))
 					.map((entry) => entry.classification_id);
 				assert.deepEqual(actual, [...labels].sort(), `${table}: wrong compartment union`);
-				const fts =
-					table === "session_transcripts"
-						? "session_transcripts_fts"
-						: table === "memory_artifacts"
-							? "memory_artifacts_fts"
-							: null;
+				if (table === "session_transcripts") assertTranscriptInShard(db, row, "L4");
+				const fts = table === "memory_artifacts" ? "memory_artifacts_fts" : null;
 				if (fts) {
 					assert.equal(
 						db.query(`SELECT rowid FROM ${fts} WHERE ${fts} MATCH 'L4' AND rowid=?`).get(Number(row.rowid)),
@@ -250,19 +252,34 @@ export class WriteSweep {
 						)
 						.all(fts, Number(row.rowid), this.agentId, Number(row.compartment_id))
 						.map((entry) => `${fts}__admission_${entry.partition_id}`);
-					assert(
-						shards.some((shard) =>
-							db.query(`SELECT rowid FROM ${shard} WHERE ${shard} MATCH 'L4' AND rowid=?`).get(Number(row.rowid)),
-						),
-						`${table}: evidence missing from shard`,
+					const indexed = shards.some((shard) =>
+						db.query(`SELECT rowid FROM ${shard} WHERE ${shard} MATCH 'L4' AND rowid=?`).get(Number(row.rowid)),
+					);
+					const sessionText = row.source_kind === "transcript" && row.source_id === null;
+					if (sessionText) assert.equal(row.content, "", `${table}: session text is stored twice`);
+					assert.equal(
+						indexed,
+						!sessionText,
+						sessionText ? `${table}: session text is indexed twice` : `${table}: evidence missing from shard`,
 					);
 				}
 			}
 			return rows.length;
 		});
 	}
+	transcriptText(where: string, ...params: string[]): string {
+		return this.read((db) => storedTranscripts(db, where, ...params))
+			.map((row) => row.content)
+			.join("\n");
+	}
 	assertAllChildren(): void {
 		this.read((db) => {
+			assert.notDeepEqual(transcriptPlaces(db, "L4"), []);
+			assert.deepEqual(
+				transcriptPlaces(db, "L4", (compartment) => compartment !== null),
+				[],
+				"classified transcript outside its compartment",
+			);
 			let checked = 0;
 			for (const table of ["memory_hints", "embeddings", "embeddings_staging"]) {
 				const rows = db

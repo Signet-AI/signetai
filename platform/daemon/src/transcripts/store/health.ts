@@ -2,6 +2,9 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { type WorkspaceLayoutVersion, currentArtifactRelativePath, resolveWorkspaceLayout } from "@signet/core";
 import type { DbAccessor } from "../../db/owner/accessor";
+import { getDbOwnerForAccessor } from "../../db/owner/runtime";
+import { readConversionStatus } from "./turn-conversion";
+import { countDeletionFailures } from "./deletion-failures";
 import {
 	type TranscriptCaptureHealth,
 	type TranscriptCaptureStatusSummary,
@@ -18,6 +21,8 @@ export interface TranscriptHealthReport {
 		readonly oldestUpdatedAt: string | null;
 		readonly newestUpdatedAt: string | null;
 	};
+	readonly deletions: { readonly cannotResume: number };
+	readonly conversion: Awaited<ReturnType<typeof readConversionStatus>>;
 	readonly artifacts: {
 		readonly manifests: number;
 		readonly transcriptArtifacts: number;
@@ -104,12 +109,12 @@ export async function getTranscriptHealthReport(
 	};
 	const sessionStore = await dbAccessor.withReadDbAsync(
 		async (db) => {
-			const where = agentId ? "WHERE agent_id = ?" : "";
+			const where = agentId ? "AND agent_id = ?" : "";
 			const params = agentId ? [agentId] : [];
 			const row = db
 				.prepare(
 					`SELECT COUNT(*) AS rows, MIN(updated_at) AS oldest_updated_at, MAX(updated_at) AS newest_updated_at
-				 FROM session_transcripts ${where}`,
+				 FROM session_transcripts WHERE turn_storage <> 2 ${where}`,
 				)
 				.get(...params) as Record<string, unknown> | undefined;
 			return {
@@ -120,6 +125,7 @@ export async function getTranscriptHealthReport(
 		},
 		{ siteToken: "db:transcript.health.session-store" },
 	);
+	const conversion = await readConversionStatus(await getDbOwnerForAccessor(dbAccessor), agentId ?? null);
 	const artifacts = await dbAccessor.withReadDbAsync(
 		async (db) => {
 			const andAgent = agentId ? "AND agent_id = ?" : "";
@@ -178,6 +184,8 @@ export async function getTranscriptHealthReport(
 		agentId: agentId ?? null,
 		capture,
 		sessionStore,
+		conversion,
+		deletions: { cannotResume: countDeletionFailures(agentId ?? null) },
 		artifacts,
 		audit: agentId
 			? {

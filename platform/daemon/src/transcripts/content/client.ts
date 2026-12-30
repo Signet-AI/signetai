@@ -6,11 +6,14 @@ import {
 	attachLargeStrings,
 	contentComputeChars,
 	detachLargeStrings,
+	needsTurnPlanExchange,
 	runContentCompute,
 	stringFields,
 	stringFrame,
 	type ContentComputeRequest,
 	type ContentComputeResult,
+	type TurnPlanMessage,
+	type TurnPlanExchange,
 } from "./compute";
 import { resolveEmbeddedWorkerPath } from "../../runtime/update/native-runtime-assets";
 import { type ClientTranscriptRefusal, ClientTranscriptRefusedError } from "../capture/client-file";
@@ -19,10 +22,12 @@ const IDLE_TERMINATE_MS = 5_000;
 const MEMORY_SAMPLE_MS = 25;
 const MEBIBYTE = 1024 * 1024;
 const DEFAULT_MEMORY_LIMIT_BYTES = Math.min(8 * 1024 * MEBIBYTE, Math.floor(totalmem() / 2));
+const TURN_PLAN_MEMORY_LIMIT_BYTES = 3 * 1024 * MEBIBYTE;
 
 type Reply<Value> =
 	| ({ readonly id: number; readonly kind: "strings"; readonly count: number } & Readonly<Record<string, unknown>>)
 	| { readonly id: number; readonly kind: "done"; readonly token: string; readonly holder: { result: Value } }
+	| { readonly id: number; readonly kind: "exchange"; readonly message: TurnPlanMessage }
 	| {
 			readonly id: number;
 			readonly kind: "error";
@@ -51,6 +56,7 @@ export interface ContentComputeClient {
 	compute<Request extends ContentComputeRequest>(
 		request: Request,
 		signal?: AbortSignal,
+		exchange?: TurnPlanExchange,
 	): Promise<ContentComputeResult<Request>>;
 	stop(): Promise<void>;
 }
@@ -138,12 +144,11 @@ export function createContentComputeClient(options: { readonly memoryLimitBytes:
 		return created;
 	};
 
-	const watchMemory = (target: Worker): void => {
+	const watchMemory = (target: Worker, limit: number): void => {
 		stopMemoryWatch();
 		const baseline = process.memoryUsage.rss();
 		memoryWatch = setInterval(() => {
-			if (process.memoryUsage.rss() - baseline > memoryLimitBytes)
-				workerFailed(target, new ContentComputeMemoryError(memoryLimitBytes));
+			if (process.memoryUsage.rss() - baseline > limit) workerFailed(target, new ContentComputeMemoryError(limit));
 		}, MEMORY_SAMPLE_MS);
 		memoryWatch.unref();
 	};
@@ -169,7 +174,12 @@ export function createContentComputeClient(options: { readonly memoryLimitBytes:
 		const target = activeWorker();
 		job.attached = target;
 		target.on("message", job.onMessage);
-		watchMemory(target);
+		watchMemory(
+			target,
+			needsTurnPlanExchange(job.request) && job.request.op !== "plan-live-turns"
+				? Math.min(memoryLimitBytes, TURN_PLAN_MEMORY_LIMIT_BYTES)
+				: memoryLimitBytes,
+		);
 		const token = `\u0000content-compute:${randomUUID()}:`;
 		const outgoing: string[] = [];
 		const holder = detachLargeStrings({ request: job.request }, token, outgoing);
@@ -197,14 +207,31 @@ export function createContentComputeClient(options: { readonly memoryLimitBytes:
 		compute<Request extends ContentComputeRequest>(
 			request: Request,
 			signal?: AbortSignal,
+			exchange?: TurnPlanExchange,
 		): Promise<ContentComputeResult<Request>> {
 			if (signal?.aborted) return Promise.reject(signal.reason);
+			if (needsTurnPlanExchange(request) !== (exchange !== undefined))
+				return Promise.reject(new TypeError("Turn snapshot planning requires an owner exchange"));
 			if (contentComputeChars(request) <= CONTENT_COMPUTE_INLINE_CHARS) return runContentCompute(request);
 			return new Promise<ContentComputeResult<Request>>((resolve, reject) => {
 				const id = ++nextId;
 				let strings: string[] = [];
 				const onMessage = (reply: Reply<ContentComputeResult<Request>>) => {
 					if (reply.id !== id || active !== job) return;
+					if (reply.kind === "exchange") {
+						const target = job.attached;
+						if (!target) return;
+						void (async () => {
+							try {
+								if (!exchange) throw new Error("Unexpected content worker owner exchange");
+								const value = await exchange(reply.message);
+								if (active === job) target.postMessage({ id, kind: "exchange-result", value });
+							} catch (error) {
+								if (active === job) workerFailed(target, error);
+							}
+						})();
+						return;
+					}
 					if (reply.kind === "strings") {
 						strings = stringFields(reply, reply.count);
 						return;
@@ -251,15 +278,30 @@ export function createContentComputeClient(options: { readonly memoryLimitBytes:
 	};
 }
 
+const fences = createContentComputeClient({
+	memoryLimitBytes: Math.min(DEFAULT_MEMORY_LIMIT_BYTES, TURN_PLAN_MEMORY_LIMIT_BYTES),
+});
+
+export async function computeStoredFence(
+	request: Extract<ContentComputeRequest, { op: "deletion-fence" }>,
+	bytes: number,
+	exchange: TurnPlanExchange,
+	signal: AbortSignal,
+): Promise<void> {
+	if (bytes > CONTENT_COMPUTE_INLINE_CHARS) await fences.compute(request, signal, exchange);
+	else await (await import("./deletion-fence")).computeDeletionFence(request, exchange, signal);
+}
+
 const shared = createContentComputeClient({ memoryLimitBytes: DEFAULT_MEMORY_LIMIT_BYTES });
 
 export function computeContent<Request extends ContentComputeRequest>(
 	request: Request,
 	signal?: AbortSignal,
+	exchange?: TurnPlanExchange,
 ): Promise<ContentComputeResult<Request>> {
-	return shared.compute(request, signal);
+	return shared.compute(request, signal, exchange);
 }
 
-export function stopContentCompute(): Promise<void> {
-	return shared.stop();
+export async function stopContentCompute(): Promise<void> {
+	await Promise.all([shared.stop(), fences.stop()]);
 }

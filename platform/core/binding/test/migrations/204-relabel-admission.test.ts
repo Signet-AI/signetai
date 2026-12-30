@@ -27,8 +27,8 @@ test("an upgraded database replaces its keyword-index triggers and matches a fre
 	const fresh = createMigrationDb();
 	try {
 		expect(unsettledIndex(upgraded)).toBeNull();
-		expect(upgraded.migrate({ now }).applied).toEqual([204]);
-		fresh.migrate({ now });
+		expect(upgraded.migrate({ targetVersion: 204, now }).applied).toEqual([204]);
+		fresh.migrate({ targetVersion: 204, now });
 		expect(unsettledIndex(upgraded)).not.toBeNull();
 		expect(triggers(upgraded)).toEqual(triggers(fresh));
 		for (const db of [upgraded, fresh]) {

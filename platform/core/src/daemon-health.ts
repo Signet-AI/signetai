@@ -113,7 +113,12 @@ export function describeDaemonPhase(state: LiveDaemonHealthState): string {
 			: "migrating the database";
 	}
 	if (state.kind === "starting") return "starting";
-	if (state.kind === "failed") return "failed to start";
+	if (state.kind === "failed") {
+		const message = state.body.message;
+		return state.body.error === "DB_SCHEMA_TOO_NEW" && typeof message === "string"
+			? `failed to start: ${message}`
+			: "failed to start";
+	}
 	if (state.kind === "shutting_down") return "shutting down";
 	return "ready";
 }

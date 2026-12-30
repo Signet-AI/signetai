@@ -4,11 +4,14 @@ import { getDbAccessor } from "../../db/owner/accessor";
 import { tableExists as tableExistsIn } from "../../db/owner/helpers";
 import { logger } from "../../runtime/logging/logger";
 import { escapeLike } from "../../db/owner/sql-utils";
+import { copyText } from "../../transcripts/store/transcript-copy";
+import { copyMatchSql, copyTextSql, emptyCopySql } from "../../transcripts/store/transcript-reader";
 import { deriveThreadKey, deriveThreadLabel } from "../../memory/thread-heads";
 
 interface TemporalRow {
 	readonly id: string;
 	readonly content: string;
+	readonly copied?: number;
 	readonly latest_at: string;
 	readonly project: string | null;
 	readonly session_key: string | null;
@@ -35,7 +38,7 @@ function tableExists(name: string): boolean {
 		// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
 		return getDbAccessor().withReadDb(
 			(db: import("../../db/owner/accessor").ReadDb) => tableExistsIn(db, name),
-			"recall/temporal/fallback.ts:36",
+			"recall/temporal/fallback.ts:39",
 		);
 	} catch (err) {
 		logger.warn("temporal-fallback", "tableExists failed", {
@@ -111,7 +114,7 @@ function toHits(
 							sessionKey: row.session_key ?? null,
 							harness: row.harness ?? null,
 						}),
-			excerpt: buildExcerpt(redactCredentials(row.content), query),
+			excerpt: buildExcerpt(redactCredentials(row.copied ? copyText("summary", row.content) : row.content), query),
 			rank: typeof row.rank === "number" ? row.rank : 0,
 		}))
 		.filter((row) => row.excerpt.length > 0)
@@ -172,7 +175,7 @@ function searchFromThreadHeads(params: {
 			parts.push("ORDER BY rank DESC, latest_at DESC LIMIT ?");
 			args.push(params.limit * 4);
 			return db.prepare(parts.join("\n")).all(...args) as TemporalRow[];
-		}, "recall/temporal/fallback.ts:153");
+		}, "recall/temporal/fallback.ts:156");
 
 		return toHits(rows, params.query, params.project, params.termCount, params.anchorCount, params.limit);
 	} catch (err) {
@@ -201,28 +204,28 @@ function searchFromSessionSummaries(params: {
 		// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
 		const rows = getDbAccessor().withReadDb((db: import("../../db/owner/accessor").ReadDb) => {
 			const score = params.termPatterns
-				.map(() => "CASE WHEN LOWER(content) LIKE ? ESCAPE '\\' THEN 1 ELSE 0 END")
+				.map(() => `CASE WHEN ${copyMatchSql("summary", "session_summaries")} THEN 1 ELSE 0 END`)
 				.join(" + ");
-			const any = params.termPatterns.map(() => "LOWER(content) LIKE ? ESCAPE '\\'").join(" OR ");
+			const any = params.termPatterns.map(() => copyMatchSql("summary", "session_summaries")).join(" OR ");
 			const parts = [
-				`SELECT id, content, latest_at, project, session_key, source_ref, harness, ${score} AS rank`,
+				`SELECT id, ${copyTextSql("summary", "session_summaries")} AS content, ${emptyCopySql("summary", "session_summaries")} AS copied, latest_at, project, session_key, source_ref, harness, ${score} AS rank`,
 				"FROM session_summaries",
 				"WHERE agent_id = ?",
 				"AND COALESCE(source_type, kind) != 'chunk'",
 			];
 			const args: unknown[] = [];
 			for (const pattern of params.termPatterns) {
-				args.push(pattern);
+				args.push(pattern, pattern);
 			}
 			args.push(params.agentId);
 			parts.push(`AND (${any})`);
 			for (const pattern of params.termPatterns) {
-				args.push(pattern);
+				args.push(pattern, pattern);
 			}
 			parts.push("ORDER BY rank DESC, latest_at DESC LIMIT ?");
 			args.push(params.limit * 4);
 			return db.prepare(parts.join("\n")).all(...args) as TemporalRow[];
-		}, "recall/temporal/fallback.ts:202");
+		}, "recall/temporal/fallback.ts:205");
 
 		return toHits(rows, params.query, params.project, params.termCount, params.anchorCount, params.limit);
 	} catch (err) {

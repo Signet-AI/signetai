@@ -1,5 +1,14 @@
 import type { ReadDb } from "../../db/owner/accessor";
 import { readScopeSql, type ReadScope } from "../../recall/scope/read-scope";
+import { copyText } from "../../transcripts/store/transcript-copy";
+import {
+	copyTextSql,
+	emptyCopySql,
+	transcriptBytesSql,
+	transcriptMatchSql,
+	transcriptReadableSql,
+	transcriptTextSql,
+} from "../../transcripts/store/transcript-reader";
 export type EpisodicSourceKind = "memory" | "artifact" | "transcript" | "summary";
 export const EPISODIC_CAPTURED_AT_FLOOR = "2000-01-01T00:00:00.000Z";
 export function utcTimestampMs(value: string): number {
@@ -191,6 +200,7 @@ function managedSourcePath(meta: string | null): string | null {
 
 export const ARTIFACT_IS_DREAMING_INPUT = `NOT (
 	ma.source_kind = 'manifest'
+	OR (ma.source_kind = 'transcript' AND ma.content = '')
 	OR (
 		ma.source_kind = 'transcript' AND ma.session_key IS NOT NULL
 		AND EXISTS (
@@ -365,12 +375,13 @@ export function readEpisodicArtifact(
 	options: EpisodicSourceScopeOptions = {},
 ): EpisodicSourceRecord | null {
 	const scope = sourceScopeSql("artifact", "", options);
+	const session = sourceScopeSql("transcript", "copied", options);
 	const ids = sourceIdCandidates(id);
 	const placeholders = ids.map(() => "?").join(", ");
 	const row = db
 		.prepare(
 			`SELECT compartment_id, author_user_id, source_path, source_sha256, source_kind, source_id, source_node_id, session_id, session_key, session_token,
-			        project, harness, content, captured_at, updated_at, ended_at
+			        project, harness, ${copyTextSql("artifact", "memory_artifacts", session.sql)} AS content, ${emptyCopySql("artifact", "memory_artifacts")} AS copied, captured_at, updated_at, ended_at
 			 FROM memory_artifacts
 			 WHERE agent_id = ? ${scope.sql}
 			   AND COALESCE(is_deleted, 0) = 0
@@ -384,7 +395,7 @@ export function readEpisodicArtifact(
 			 ORDER BY ${sourcePreferenceSql("", options)} captured_at DESC
 			 LIMIT 1`,
 		)
-		.get(agentId, ...scope.args, id, ...ids, ...ids, ...ids, ...ids) as
+		.get(...session.args, agentId, ...scope.args, id, ...ids, ...ids, ...ids, ...ids) as
 		| {
 				readonly source_path: string;
 				readonly author_user_id: string | null;
@@ -399,6 +410,7 @@ export function readEpisodicArtifact(
 				readonly project: string | null;
 				readonly harness: string | null;
 				readonly content: string;
+				readonly copied: number;
 				readonly captured_at: string;
 				readonly updated_at: string;
 				readonly ended_at: string | null;
@@ -410,7 +422,7 @@ export function readEpisodicArtifact(
 		speakerUserId: row.author_user_id,
 		compartmentId: row.compartment_id,
 		id: row.source_path,
-		content: row.content,
+		content: row.copied === 1 ? copyText("artifact", row.content) : row.content,
 		sourceKind: row.source_kind,
 		sourceId: row.source_node_id ?? row.session_key ?? row.session_id ?? row.session_token,
 		sourceEntryId: readNonEmptyTrimmed(row.source_id),
@@ -450,11 +462,11 @@ export function readEpisodicTranscript(
 	const completed = hasCompleted ? "st.completed_at IS NOT NULL" : "0";
 	const row = db
 		.prepare(
-			`SELECT st.compartment_id, st.speaker_user_id, st.session_key, st.content, st.harness, st.project, st.created_at, ${updatedAt} AS updated_at,
+			`SELECT st.compartment_id, st.speaker_user_id, st.session_key, ${transcriptTextSql("st")} AS content, st.harness, st.project, st.created_at, ${updatedAt} AS updated_at,
 			        ${completedAt} AS completed_at, ${completed} AS completed, ${sourceId} AS source_id,
 			        ${sourceRecordId} AS source_record_id, ${sourceMeta} AS source_meta_json, ${contentHash} AS content_hash
 			 FROM session_transcripts AS st
-			 WHERE st.agent_id = ? ${scope.sql} AND st.session_key IN (${placeholders})
+			 WHERE st.agent_id = ? AND ${transcriptReadableSql("st")} ${scope.sql} AND st.session_key IN (${placeholders})
 			 ORDER BY ${orderBy}
 			 LIMIT 1`,
 		)
@@ -709,13 +721,13 @@ export function readRecentEpisodicSources(
 	const transcripts: EpisodicSourceRecord[] = wants("transcript")
 		? db
 				.prepare(
-					`SELECT st.compartment_id, st.speaker_user_id, st.session_key, st.content, st.harness, st.project, st.created_at,
+					`SELECT st.compartment_id, st.speaker_user_id, st.session_key, ${transcriptTextSql("st")} AS content, st.harness, st.project, st.created_at,
 					        ${transcriptUpdatedAt} AS updated_at, ${transcriptCompletedAt} AS completed_at,
 					        ${transcriptTime} AS captured_at, ${transcriptCompleted} AS completed,
 					        ${transcriptSourceId} AS source_id, ${transcriptSourceRecordId} AS source_record_id,
 					        ${transcriptSourceMeta} AS source_meta_json, ${transcriptContentHash} AS content_hash
 				 FROM session_transcripts AS st
-				 WHERE st.agent_id = ? ${transcriptScope.sql}
+				 WHERE st.agent_id = ? AND ${transcriptReadableSql("st")} ${transcriptScope.sql}
 				   AND ${transcriptCompleted}
 				   AND ${transcriptCursor.sql}
 				   ${transcriptCandidate.sql}
@@ -854,7 +866,7 @@ export function countEpisodicDreamingEvidenceSources(
 		branches.push(`SELECT 'transcript' AS kind, session_key AS id FROM session_transcripts
 		 WHERE agent_id = ? ${scope.sql}
 		   AND ${completed}
-		   AND length(content) > 0`);
+		   AND ${transcriptBytesSql("session_transcripts")} > 0`);
 	}
 	if (wants.has("summary")) {
 		const scope = sourceScopeSql("summary", "", options);
@@ -982,7 +994,7 @@ export function findEpisodicSourceAgentIds(
 			.prepare(
 				`SELECT DISTINCT agent_id
 				 FROM session_transcripts
-				 WHERE 1 ${scope.sql} AND session_key IN (${placeholders})`,
+				 WHERE ${transcriptReadableSql("session_transcripts")} ${scope.sql} AND session_key IN (${placeholders})`,
 			)
 			.all(...scope.args, ...ids) as Array<{ agent_id: string | null }>;
 	} else if (kind === "summary") {
@@ -1062,12 +1074,12 @@ function selectEpisodicSourceRefs(
 	const query = params.query.trim();
 	const limit = params.limit === null ? null : Math.max(1, Math.min(Math.floor(params.limit ?? 20), 51));
 	const terms = query === "" ? [] : episodicQueryTerms(query);
-	const matchScore = (column: string): string =>
+	const matchScore = (column: string, matches = `${column} LIKE ? ESCAPE '\\'`): string =>
 		query === ""
 			? `(${column} IS NOT NULL)`
 			: terms.length === 0
 				? "0"
-				: `(${terms.map(() => `(${column} LIKE ? ESCAPE '\\')`).join(" + ")})`;
+				: `(${terms.map(() => `(${matches})`).join(" + ")})`;
 	const contentArgs: unknown[] = terms.map((term) => `%${term.replace(/[\\%_]/g, "\\$&")}%`);
 	const sinceArgs: unknown[] = params.since !== undefined ? [params.since, EPISODIC_CAPTURED_AT_FLOOR] : [];
 	const beforeArgs: unknown[] = params.before !== undefined ? [params.before] : [];
@@ -1236,9 +1248,9 @@ function selectEpisodicSourceRefs(
 		branches.push({
 			sql: `SELECT 'transcript' AS kind, session_key AS id, ${transcriptSearchTime} AS captured_at,
 			             ${transcriptSearchTime} AS arrived_at,
-			             ${matchScore("session_transcripts.content")} AS match_score, ${sourcePreferenceSql("session_transcripts", params).replace(/, $/, "") || "0"} AS label_rank
+			             ${matchScore("session_transcripts.content", transcriptMatchSql("session_transcripts"))} AS match_score, ${sourcePreferenceSql("session_transcripts", params).replace(/, $/, "") || "0"} AS label_rank
 			      FROM session_transcripts
-			      WHERE agent_id = ? AND ${transcriptCompleted}
+			      WHERE agent_id = ? AND ${transcriptCompleted} AND ${transcriptReadableSql("session_transcripts")}
 			        ${params.since ? `AND (julianday(${transcriptSearchTime}) >= julianday(?) OR julianday(${transcriptSearchTime}) < julianday(?))` : ""}
 			        ${params.before ? `AND julianday(${transcriptSearchTime}) <= julianday(?)` : ""}
 			        ${deliveredPredicate("transcript", "session_key", transcriptSearchTime, transcriptEntryId, transcriptRevision)}

@@ -32,6 +32,8 @@ The maintenance worker checks storage health on a timer and, by default, repairs
 - run a retention sweep;
 - merge memories with the same content.
 
+After an update, the worker also moves older sessions to the current storage format, one at a time in the background. They stay readable and searchable throughout. The step pauses when the disk has less free space than four times the session plus 1 GiB; [`GET /api/diagnostics/transcripts`](/api/operations/#get-apidiagnosticstranscripts) shows what is left. It runs in every maintenance mode.
+
 Set `autonomous.maintenanceMode: observe` to log recommendations without running them. Settings are under [Maintenance](/configuration/pipeline/#maintenance), and [Diagnostics](/diagnostics/) covers running repairs by hand.
 
 ## Embedding tracker

@@ -1,9 +1,15 @@
 use crate::compartments::{self as c, query, run};
 use crate::executor::{RepairTurn, Tx};
 use crate::shard_ops::Step;
+use crate::turn_text::{uncut_text_sql, whole_words};
 use crate::{Error, Result, Rows, Value};
 
 const PAGE: i64 = 100;
+const IMMEDIATE_PARTS: i64 = 24;
+const IMMEDIATE_BYTES: i64 = 1024 * 1024;
+const MERGE_PAGES: i64 = 4;
+const REBUILD_ROWS: i64 = 1000;
+const REBUILD_BYTES: i64 = 256 * 1024;
 
 fn invalid(message: &str) -> Error {
     Error::Invalid(message.into())
@@ -190,22 +196,30 @@ fn move_member(
             r#"(?i)CREATE VIRTUAL TABLE\s+(?:IF NOT EXISTS\s+)?["`\[]?\w+["`\]]?"#,
         )
         .map_err(|e| Error::Invalid(e.to_string()))?;
-        let content = regex::Regex::new(r",\s*content(?:_rowid)?\s*=\s*'[^']*'")
+        let content = regex::Regex::new(r",\s*content(?:_rowid)?\s*=\s*'[^']+'")
             .map_err(|e| Error::Invalid(e.to_string()))?;
         let schema = name.replace(
             schema,
             format!("CREATE VIRTUAL TABLE {}", partition(base, id)?),
         );
         conn.execute_batch(&content.replace_all(&schema, ""))?;
+        if base == c::TURNS_FTS {
+            let table = partition(base, id)?;
+            conn.execute_batch(&format!(
+                "INSERT INTO {table}({table},rank) VALUES('deletemerge',0),('usermerge',2)"
+            ))?;
+        }
     }
     let id = number(&key, "id")?;
     let key_generation = number(&key, "generation")?;
     let mut args = vec![rowid.into()];
-    args.extend(
-        columns
-            .iter()
-            .map(|column| row.first(column).cloned().unwrap_or(Value::Null)),
-    );
+    for column in columns {
+        args.push(match row.first(column) {
+            Some(Value::Null) if base == c::TURNS_FTS => whole_words(tx, rowid)?.into(),
+            value => value.cloned().unwrap_or(Value::Null),
+        });
+    }
+    let conn = &mut *tx.conn;
     run(
         conn,
         &format!(
@@ -292,8 +306,9 @@ fn synchronize(
     if rows.len() > 100 {
         return Ok(0);
     }
-    let mut updated = 0;
-    for i in (0..rows.len()).take_while(|_| turn.take()) {
+    let gone = forget_turn_parts(tx, &rows, turn)?;
+    let mut updated = gone.len();
+    for i in 0..rows.len() {
         let base = base_name(
             rows.value(i, "base")
                 .and_then(Value::as_str)
@@ -303,8 +318,190 @@ fn synchronize(
             .value(i, "rowid")
             .and_then(Value::as_i64)
             .ok_or_else(|| invalid("invalid_fts_dirty_row"))?;
-        synchronize_row(tx, base, rowid)?;
+        if base == c::TURNS_FTS && gone.contains(&rowid) {
+            continue;
+        }
+        if base == c::TURNS_FTS && rowid < 0 {
+            updated += synchronize_turn_head(tx, -rowid, turn, repair.is_none())?;
+        } else if turn.take() {
+            synchronize_row(tx, base, rowid)?;
+            updated += 1;
+        }
+        if !turn.has_work() {
+            break;
+        }
+    }
+    Ok(updated)
+}
+
+fn forget_turn_parts(tx: &mut Tx<'_>, dirty: &Rows, turn: &mut RepairTurn) -> Result<Vec<i64>> {
+    let parts: Vec<i64> = (0..dirty.len())
+        .filter(|i| dirty.value(*i, "base").and_then(Value::as_str) == Some(c::TURNS_FTS))
+        .filter_map(|i| dirty.value(i, "rowid").and_then(Value::as_i64))
+        .filter(|id| *id > 0)
+        .collect();
+    if parts.is_empty() {
+        return Ok(parts);
+    }
+    let error = "invalid_fts_turn_part";
+    let gone = integers(
+        &query(
+            &mut *tx.conn,
+            "SELECT value id FROM json_each(?) WHERE NOT EXISTS(SELECT 1 FROM session_transcript_turns WHERE id=value)",
+            &[serde_json::json!(parts).to_string().into()],
+        )?,
+        "id",
+        error,
+    )?;
+    let gone: Vec<i64> = gone.into_iter().take_while(|_| turn.take()).collect();
+    if gone.is_empty() {
+        return Ok(gone);
+    }
+    let ids: Value = serde_json::json!(gone).to_string().into();
+    let base: Value = c::TURNS_FTS.into();
+    let members = query(
+        &mut *tx.conn,
+        "SELECT partition_id id,COUNT(*) parts FROM fts_shard_members WHERE base=? AND rowid IN (SELECT value FROM json_each(?)) GROUP BY partition_id",
+        &[base.clone(), ids.clone()],
+    )?;
+    for (id, count) in integers(&members, "id", error)?
+        .into_iter()
+        .zip(integers(&members, "parts", error)?)
+    {
+        run(
+            &mut *tx.conn,
+            &format!(
+                "DELETE FROM {} WHERE rowid IN (SELECT rowid FROM fts_shard_members WHERE partition_id=? AND rowid IN (SELECT value FROM json_each(?)))",
+                partition(c::TURNS_FTS, id)?
+            ),
+            &[id.into(), ids.clone()],
+        )?;
+        run(
+            &mut *tx.conn,
+            "UPDATE fts_shard_keys SET row_count=row_count-? WHERE id=?",
+            &[count.into(), id.into()],
+        )?;
+    }
+    for table in ["fts_shard_members", "fts_shard_dirty"] {
+        run(
+            &mut *tx.conn,
+            &format!(
+                "DELETE FROM {table} WHERE base=? AND rowid IN (SELECT value FROM json_each(?))"
+            ),
+            &[base.clone(), ids.clone()],
+        )?;
+    }
+    Ok(gone)
+}
+
+fn turn_parts_after(
+    tx: &mut Tx<'_>,
+    head: i64,
+    revision: i64,
+    part: i64,
+    limit: i64,
+) -> Result<Vec<(i64, i64, i64)>> {
+    let mut parts = Vec::new();
+    for (condition, args) in [
+        (
+            "p.revision=? AND p.id>?",
+            [revision.into(), part.into()].to_vec(),
+        ),
+        ("p.revision>?", [revision.into()].to_vec()),
+    ] {
+        let wanted = limit - i64::try_from(parts.len()).unwrap_or(limit);
+        if wanted < 1 {
+            break;
+        }
+        let mut values: Vec<Value> = vec![head.into()];
+        values.extend(args);
+        values.push(wanted.into());
+        let rows = query(
+            &mut *tx.conn,
+            &format!(
+                "SELECT p.revision,p.id,octet_length(p.content) bytes FROM session_transcripts h CROSS JOIN session_transcript_turns p INDEXED BY idx_session_transcript_turns_revision ON p.agent_id=h.agent_id AND p.session_key=h.session_key WHERE h.rowid=? AND h.turn_storage=1 AND {condition} AND p.revision<=h.turn_revision ORDER BY p.revision,p.id LIMIT ?"
+            ),
+            &values,
+        )?;
+        let error = "invalid_fts_turn_part";
+        let revisions = integers(&rows, "revision", error)?;
+        let ids = integers(&rows, "id", error)?;
+        let bytes = integers(&rows, "bytes", error)?;
+        parts.extend(
+            revisions
+                .into_iter()
+                .zip(ids)
+                .zip(bytes)
+                .map(|((revision, id), bytes)| (revision, id, bytes)),
+        );
+    }
+    Ok(parts)
+}
+
+fn synchronize_turn_head(
+    tx: &mut Tx<'_>,
+    head: i64,
+    turn: &mut RepairTurn,
+    immediate: bool,
+) -> Result<usize> {
+    let state = query(
+        &mut *tx.conn,
+        "SELECT turn_indexed_revision,turn_indexed_part FROM session_transcripts WHERE rowid=? AND turn_storage=1",
+        &[head.into()],
+    )?;
+    let limit = turn.remaining();
+    let parts = if state.is_empty() {
+        Vec::new()
+    } else {
+        turn_parts_after(
+            tx,
+            head,
+            number(&state, "turn_indexed_revision")?,
+            number(&state, "turn_indexed_part")?,
+            if immediate {
+                IMMEDIATE_PARTS + 1
+            } else {
+                limit
+            },
+        )?
+    };
+    let count = i64::try_from(parts.len()).unwrap_or(i64::MAX);
+    let complete = if immediate {
+        let bytes: i64 = parts.iter().map(|(_, _, bytes)| bytes).sum();
+        if count > IMMEDIATE_PARTS.min(limit) || bytes > IMMEDIATE_BYTES {
+            return Ok(0);
+        }
+        true
+    } else {
+        count < limit
+    };
+    let mut done = None;
+    let mut updated = 0;
+    for (revision, id, _) in &parts {
+        if !turn.take() {
+            break;
+        }
+        synchronize_row(tx, c::TURNS_FTS, *id)?;
+        done = Some((*revision, *id));
         updated += 1;
+    }
+    if let Some((revision, id)) = done {
+        run(
+            &mut *tx.conn,
+            "UPDATE session_transcripts SET turn_indexed_revision=?,turn_indexed_part=? WHERE rowid=?",
+            &[revision.into(), id.into(), head.into()],
+        )?;
+    }
+    if complete && updated == parts.len() {
+        run(
+            &mut *tx.conn,
+            "DELETE FROM fts_shard_dirty WHERE base=? AND rowid=?",
+            &[c::TURNS_FTS.into(), (-head).into()],
+        )?;
+        if updated == 0 {
+            turn.take();
+            updated = 1;
+        }
     }
     Ok(updated)
 }
@@ -451,6 +648,158 @@ fn cleanup(
         }
     }
     Ok(updated)
+}
+
+#[derive(Default)]
+struct Segments {
+    merging: bool,
+    tombstones: bool,
+}
+
+fn segments(block: &[u8]) -> Result<Segments> {
+    const WITH_TOMBSTONES: [u8; 4] = [0xff, 0, 0, 1];
+    let mut found = Segments::default();
+    let Some(record) = block
+        .get(4..)
+        .and_then(|rest| rest.strip_prefix(&WITH_TOMBSTONES))
+    else {
+        return Ok(found);
+    };
+    let mut bytes = record.iter();
+    let mut next = || -> Result<u64> {
+        let mut number = 0;
+        for _ in 0..9 {
+            let byte = bytes
+                .next()
+                .ok_or_else(|| invalid("invalid_fts_structure"))?;
+            number = number << 7 | u64::from(byte & 0x7f);
+            if byte & 0x80 == 0 {
+                return Ok(number);
+            }
+        }
+        Err(invalid("invalid_fts_structure"))
+    };
+    let levels = next()?;
+    let (_segments, _writes) = (next()?, next()?);
+    for _ in 0..levels {
+        found.merging |= next()? > 0;
+        for _ in 0..next()? {
+            let [
+                _id,
+                _first,
+                _last,
+                _oldest,
+                _newest,
+                tombstones,
+                _dead,
+                _entries,
+            ] = [
+                next()?,
+                next()?,
+                next()?,
+                next()?,
+                next()?,
+                next()?,
+                next()?,
+                next()?,
+            ];
+            found.tombstones |= tombstones > 0;
+        }
+    }
+    Ok(found)
+}
+
+fn structure(tx: &mut Tx<'_>, table: &str) -> Result<Vec<u8>> {
+    let rows = query(
+        &mut *tx.conn,
+        &format!("SELECT block FROM {table}_data WHERE id=10"),
+        &[],
+    )?;
+    match rows.first("block") {
+        Some(Value::Blob(block)) => Ok(block.clone()),
+        _ => Err(invalid("invalid_fts_structure")),
+    }
+}
+
+fn rebuild_small_partition(tx: &mut Tx<'_>, table: &str, id: i64) -> Result<bool> {
+    let source = "FROM fts_shard_members m CROSS JOIN session_transcript_turns p ON p.id=m.rowid WHERE m.partition_id=?";
+    let size = query(
+        &mut *tx.conn,
+        &format!("SELECT COALESCE(sum(octet_length(p.content)),0) bytes {source}"),
+        &[id.into()],
+    )?;
+    if number(&size, "bytes")? > REBUILD_BYTES {
+        return Ok(false);
+    }
+    let parts = query(
+        &mut *tx.conn,
+        &format!(
+            "SELECT p.id,{} content {source} ORDER BY p.id",
+            uncut_text_sql("p")
+        ),
+        &[id.into()],
+    )?;
+    tx.conn.execute_batch(&format!(
+        "INSERT INTO {table}({table}) VALUES('delete-all')"
+    ))?;
+    for (at, part) in integers(&parts, "id", "invalid_fts_turn_part")?
+        .into_iter()
+        .enumerate()
+    {
+        let content = match parts.value(at, "content") {
+            Some(Value::Text(text)) => text.clone(),
+            _ => whole_words(tx, part)?,
+        };
+        run(
+            &mut *tx.conn,
+            &format!("INSERT INTO {table}(rowid,content) VALUES(?,?)"),
+            &[part.into(), content.into()],
+        )?;
+    }
+    Ok(true)
+}
+
+fn merge(tx: &mut Tx<'_>, table: &str, pages: i64) -> Result<bool> {
+    let before = structure(tx, table)?;
+    tx.conn.execute_batch(&format!(
+        "INSERT INTO {table}({table},rank) VALUES('merge',{pages})"
+    ))?;
+    Ok(structure(tx, table)? != before)
+}
+
+fn forget_deleted_words(tx: &mut Tx<'_>, from: i64, turn: &mut RepairTurn) -> Result<Option<i64>> {
+    let keys = query(
+        &mut *tx.conn,
+        "SELECT id,row_count FROM fts_shard_keys WHERE base=? AND id>=? AND retired_generation IS NULL ORDER BY id",
+        &[c::TURNS_FTS.into(), from.into()],
+    )?;
+    let error = "invalid_fts_admission_key";
+    for (id, rows) in
+        integers(&keys, "id", error)?
+            .into_iter()
+            .zip(integers(&keys, "row_count", error)?)
+    {
+        if !turn.take() {
+            return Ok(Some(id));
+        }
+        let table = partition(c::TURNS_FTS, id)?;
+        let mut found = segments(&structure(tx, &table)?)?;
+        if !found.tombstones || (rows <= REBUILD_ROWS && rebuild_small_partition(tx, &table, id)?) {
+            continue;
+        }
+        while found.tombstones {
+            if !(found.merging && merge(tx, &table, MERGE_PAGES)?)
+                && !merge(tx, &table, -MERGE_PAGES)?
+            {
+                return Err(invalid("fts_merge_stalled"));
+            }
+            found = segments(&structure(tx, &table)?)?;
+            if found.tombstones && turn.expired() {
+                return Ok(Some(id));
+            }
+        }
+    }
+    Ok(None)
 }
 
 fn drop_partition(tx: &mut Tx<'_>, base: &str, id: i64) -> Result<()> {
@@ -618,6 +967,9 @@ fn verify_member(tx: &mut Tx<'_>, base: &str, building: i64, rowid: i64) -> Resu
     {
         return Err(failed());
     }
+    if base == c::TURNS_FTS {
+        return Ok(());
+    }
     let indexed = query(
         &mut *tx.conn,
         &format!("SELECT {} FROM {table} WHERE rowid=?", columns.join(",")),
@@ -672,7 +1024,7 @@ fn advance(tx: &mut Tx<'_>, base: &str, turn: &mut RepairTurn) -> Result<Step> {
         let (table, _) = c::fts_source(base)?;
         let rows = query(
             &mut *tx.conn,
-            &format!("SELECT rowid FROM {table} WHERE rowid>? ORDER BY rowid LIMIT ?"),
+            &format!("SELECT rowid AS rowid FROM {table} WHERE rowid>? ORDER BY rowid LIMIT ?"),
             &[cursor.into(), limit.into()],
         )?;
         (integers(&rows, "rowid", "invalid_fts_repair_cursor")?, None)
@@ -1007,22 +1359,11 @@ fn purge_agent(tx: &mut Tx<'_>, agent: &str) -> Result<usize> {
             .map(base_name)
             .transpose()?
             .ok_or_else(|| invalid("invalid_fts_admission_key"))?;
-        let members = query(
+        run(
             &mut *tx.conn,
-            "SELECT generation,rowid FROM fts_shard_members WHERE partition_id=?",
+            "DELETE FROM fts_shard_members WHERE partition_id=?",
             &[id.into()],
         )?;
-        for j in 0..members.len() {
-            let generation = members
-                .value(j, "generation")
-                .and_then(Value::as_i64)
-                .ok_or_else(|| invalid("invalid_fts_admission_key"))?;
-            let rowid = members
-                .value(j, "rowid")
-                .and_then(Value::as_i64)
-                .ok_or_else(|| invalid("invalid_fts_admission_key"))?;
-            remove(tx, base, generation, rowid)?;
-        }
         drop_partition(tx, base, id)?;
     }
     Ok(keys.len())
@@ -1241,6 +1582,15 @@ impl Tx<'_> {
         }
         let mut turn = RepairTurn::new(self, limit, budget)?;
         repair_step(self, base, &mut turn, agent)
+    }
+
+    pub(crate) fn fts_forget_deleted_words(
+        &mut self,
+        from: i64,
+        budget: std::time::Duration,
+    ) -> Result<Option<i64>> {
+        let mut turn = RepairTurn::new(self, i64::MAX, budget)?;
+        forget_deleted_words(self, from, &mut turn)
     }
 
     pub(crate) fn fts_synchronize_writes(&mut self) -> Result<usize> {

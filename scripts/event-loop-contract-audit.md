@@ -4,23 +4,23 @@ This report is generated from the deterministic migration ledger in `scripts/eve
 
 ## Current inventory
 
-- Exact ledger inventory: 564 sites
+- Exact ledger inventory: 560 sites
 - Synchronous `withWriteTx()` sites: 41
-- Synchronous `withReadDb()` sites: 44
-- Async-named DB sites: 103
-- Async-named ON-PARENT DB sites: 102
+- Synchronous `withReadDb()` sites: 41
+- Async-named DB sites: 102
+- Async-named ON-PARENT DB sites: 101
 - Async-named OFF-PARENT DB sites: 1
 - Synchronous filesystem/process sites: 376
-- Compile-visible legacy DB sites remaining: 85
+- Compile-visible legacy DB sites remaining: 82
   - `withWriteTx`: 41
-  - `withReadDb`: 44
+  - `withReadDb`: 41
 
-The 564-site inventory excludes test, benchmark, generated, and `__tests__` fixtures and includes every synchronous filesystem, process, and database call, including async-named DB callbacks. The 41 synchronous writes, 44 synchronous reads, and 103 async-named DB sites are the complete database-call inventory; 85 compatibility DB operations remain transitional callers for the later migration phase. The async-named DB counts above separate the 102 ON-PARENT callbacks from the 1 OFF-PARENT callbacks. Those compatibility calls are marked with `@ts-expect-error LEGACY_SYNC_DB_ACCESS`, so the compiler reports every remaining site without forcing this phase to migrate them.
+The 560-site inventory excludes test, benchmark, generated, and `__tests__` fixtures and includes every synchronous filesystem, process, and database call, including async-named DB callbacks. The 41 synchronous writes, 41 synchronous reads, and 102 async-named DB sites are the complete database-call inventory; 82 compatibility DB operations remain transitional callers for the later migration phase. The async-named DB counts above separate the 101 ON-PARENT callbacks from the 1 OFF-PARENT callbacks. Those compatibility calls are marked with `@ts-expect-error LEGACY_SYNC_DB_ACCESS`, so the compiler reports every remaining site without forcing this phase to migrate them.
 
 ## Execution-home inventory
 
-- Database accessor sites classified: 188
-- ON-PARENT callback execution: 187
+- Database accessor sites classified: 184
+- ON-PARENT callback execution: 183
 - OFF-PARENT callback execution: 1
 - Ratchet: new ON-PARENT async-named sites fail the audit; the campaign target is ON-PARENT → 0
 
@@ -129,10 +129,10 @@ The classifier follows execution home, not API spelling. A direct accessor callb
 - `db:recall.final-candidates.hydrate` (withReadDbAsync)
 - `recall/search/session-memories.ts:108` (withWriteTx)
 - `recall/search/session-memories.ts:195` (withWriteTx)
-- `recall/temporal/fallback.ts:36` (withReadDb)
-- `recall/temporal/fallback.ts:153` (withReadDb)
-- `recall/temporal/fallback.ts:202` (withReadDb)
-- `recall/temporal/recall.ts:462` (withReadDb)
+- `recall/temporal/fallback.ts:39` (withReadDb)
+- `recall/temporal/fallback.ts:156` (withReadDb)
+- `recall/temporal/fallback.ts:205` (withReadDb)
+- `recall/temporal/recall.ts:469` (withReadDb)
 - `db:session-checkpoints.site.247` (withReadDb)
 - `db:session-checkpoints.site.262` (withReadDb)
 - `db:session-checkpoints.site.276` (withReadDb)
@@ -157,7 +157,6 @@ The classifier follows execution home, not API spelling. A direct accessor callb
 - `db:memory.manifest.find` (withReadDbAsync)
 - `db:memory.session.paths` (withReadDbAsync)
 - `db:memory.noise.sessions` (withReadDbAsync)
-- `db:sources.snapshot.export.read` (withReadDb)
 - `db:discord-source-provider.site.573` (withReadDbAsync)
 - `db:discord-source-provider.site.630` (withReadDbAsync)
 - `db:discord-source-provider.site.875` (withReadDbAsync)
@@ -193,16 +192,13 @@ The classifier follows execution home, not API spelling. A direct accessor callb
 - `db:transcript.updated-at.exists` (withReadDb)
 - `db:transcript.row.upsert` (withWriteTx)
 - `db:transcript.row.complete` (withWriteTx)
-- `db:transcript.info.read` (withReadDb)
-- `db:transcript.info.read-async` (withReadDbAsync)
-- `db:transcript.content.read` (withReadDb)
 - `db:transcript.stale.list` (withReadDb)
 - `db:pipeline.document-worker.site.236` (withReadDbAsync)
 - `db:pipeline.document-worker.site.531` (withReadDbAsync)
 - `db:pipeline.document-worker.site.559` (withReadDbAsync)
 - `db:pipeline.document-worker.site.573` (withReadDbAsync)
 - `db:maintenance.graph-agent-scopes.read` (withReadDbAsync)
-- `workers/maintenance.ts:334` (withReadDbAsync)
+- `workers/maintenance.ts:340` (withReadDbAsync)
 - `db:maintenance.dead-memory-count.read` (withReadDbAsync)
 - `db:pipeline.skill-graph.site.55` (withReadDbAsync)
 - `db:pipeline.skill-graph.site.145` (withWriteTxAsync)
@@ -235,4 +231,4 @@ The converted async sites are distributed as follows: document-worker (18), drea
 
 The structural boundary makes statically-resolved imports from the production source tree impossible: TypeScript reports TS6059 before aliases or computed member calls can use the compatibility type. The production bundle also only starts from source entrypoints, so this compatibility module is not a shipped production artifact.
 
-A runtime-computed require() or import() can still reach a source-tree file when a development process deliberately constructs the path. TypeScript cannot prove an unresolved runtime string, and the AST audit remains the supplementary guard for that source-execution residual. This Phase A boundary intentionally leaves the synchronous methods on the runtime accessor so the 85 transitional callers keep working. The deferred final cleanup is explicit: first land the six A3 caller-migration slices that convert all 41 write and 44 read markers to async, then remove the runtime synchronous methods and compatibility module in a follow-up.
+A runtime-computed require() or import() can still reach a source-tree file when a development process deliberately constructs the path. TypeScript cannot prove an unresolved runtime string, and the AST audit remains the supplementary guard for that source-execution residual. This Phase A boundary intentionally leaves the synchronous methods on the runtime accessor so the 82 transitional callers keep working. The deferred final cleanup is explicit: first land the six A3 caller-migration slices that convert all 41 write and 41 read markers to async, then remove the runtime synchronous methods and compatibility module in a follow-up.

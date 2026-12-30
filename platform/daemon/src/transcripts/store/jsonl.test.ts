@@ -1489,6 +1489,84 @@ await writeCanonicalTranscriptSnapshot({
 		expect(records).toHaveLength(103);
 	});
 
+	test.each([
+		["shortened", "User: yes\nAssistant: ok"],
+		["extended", "User: yes\nAssistant: ok\nUser: yes\nAssistant: done"],
+	])("a repeated upload of a %s transcript keeps the same words said again later", async (name, transcript) => {
+		const root = makeRoot(`upload-repeat-${name}`);
+		const identity = { basePath: root, agentId: "default", harness: "claude-code", sessionKey: "upload" };
+		const live = (minute: number, content: string) =>
+			appendCanonicalTranscriptTurns({
+				...identity,
+				capturedAt: `2026-01-01T00:0${minute}:00.000Z`,
+				sourceFormat: "live",
+				turns: [{ role: "user", content }],
+				exact: true,
+			});
+		await live(1, "yes");
+		if (name === "extended") await live(2, "yes");
+		await live(4, "yes");
+		for (let attempt = 0; attempt < 3; attempt++) {
+			await writeCanonicalTranscriptSnapshot({
+				...identity,
+				capturedAt: "2026-01-01T00:03:00.000Z",
+				sourceFormat: "jsonl",
+				sourcePath: "signet-upload:test",
+				replaceSourceSnapshot: true,
+				transcript,
+			});
+			const contents = readFileSync(canonicalTranscriptPath(root, "claude-code"), "utf8")
+				.trim()
+				.split("\n")
+				.map((line) => JSON.parse(line).content);
+			expect(contents).toEqual([...transcript.split("\n").map((line) => line.replace(/^\w+: /, "")), "yes"]);
+		}
+		rmSync(root, { recursive: true, force: true });
+	});
+
+	test("an uploaded snapshot keeps later live turns behind its own turns", async () => {
+		const root = makeRoot("upload-later");
+		const identity = { basePath: root, agentId: "default", harness: "claude-code", sessionKey: "upload" };
+		const live = (minute: number, content: string) =>
+			appendCanonicalTranscriptTurns({
+				...identity,
+				capturedAt: `2026-01-01T00:0${minute}:00.000Z`,
+				sourceFormat: "live",
+				turns: [{ role: "user", content }],
+				exact: true,
+			});
+		const upload = (minute: number, transcript: string) =>
+			writeCanonicalTranscriptSnapshot({
+				...identity,
+				capturedAt: `2026-01-01T00:0${minute}:00.000Z`,
+				sourceFormat: "jsonl",
+				sourcePath: "signet-upload:test",
+				replaceSourceSnapshot: true,
+				transcript,
+			});
+		const contents = () =>
+			readFileSync(canonicalTranscriptPath(root, "claude-code"), "utf8")
+				.trim()
+				.split("\n")
+				.map((line) => JSON.parse(line))
+				.map(({ seq, content, source_format }) => [seq, content, source_format]);
+		await live(1, "first");
+		await live(3, "later");
+		await live(4, "in the upload");
+		for (let attempt = 0; attempt < 2; attempt++) {
+			await upload(2, "User: first, corrected\nUser: in  the upload\nAssistant: reply");
+			expect(contents()).toEqual([
+				[1, "first, corrected", "jsonl"],
+				[2, "in  the upload", "jsonl"],
+				[3, "reply", "jsonl"],
+				[4, "later", "live"],
+			]);
+		}
+		await upload(5, "User: compacted");
+		expect(contents()).toEqual([[1, "compacted", "jsonl"]]);
+		rmSync(root, { recursive: true, force: true });
+	});
+
 	test("refuses a whitespace-poorer source for a completed session in the current format", async () => {
 		const root = makeRoot("current-format-whitespace");
 		const sourcePath = join(root, "session.jsonl");

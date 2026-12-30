@@ -65,6 +65,96 @@ Traps:
 
 Owner: `compartments.rs`, `platform/core/binding/compartments.ts`.
 
+## Transcripts stored as rows have one index, journaled by session
+
+`session_transcripts_fts` indexes a session whose text is one value, and
+`session_transcript_turns_fts` one whose text is rows (`turn_storage` decides, so
+a session is in exactly one). The turn base differs from the others in four ways:
+
+- It has admission partitions only. The table itself stays empty and is the schema
+  for its partitions; there are no `__cN` shards. Local readers search the
+  partitions too. A second physical copy would double the index work of every
+  publish and add nothing: the ranking no longer depends on partition statistics.
+- The journal entry of a publish or a relabel is the session, not its rows, so
+  either costs the same for one row and for 100,000. In `fts_shard_dirty` and
+  `fts_shard_pending_rows` a negative rowid is a session head and a positive one a
+  part to remove. The repair worker walks the parts behind
+  `turn_indexed_revision` and `turn_indexed_part` on the head. That position is
+  only sound because part ids are never reused (`AUTOINCREMENT`) and a part that
+  was invisible at its revision never becomes visible later.
+- Staged parts are not indexed. Retired and canceled parts are hidden by the
+  visibility check in the query and leave the index when cleanup deletes the row.
+- Its partitions are contentless, so they cannot be compared with the text. Verify
+  one by rebuilding the base.
+
+A long turn without spaces is cut into parts inside a word. The stored parts stay as
+they are; `turn_text.rs` decides what the index sees. A word belongs to the part it
+starts in, and that part is completed from the following ones, so every word of a
+session is indexed once and whole. FTS5's own tokenizer says where a word ends; a
+second set of rules would drift from the index. Two cases are left out: a query word
+of several tokens (`foo-bar.ts`) is not found where a part boundary separates its
+tokens, and more than 32 KiB of nothing but combining marks counts as the end of a word.
+
+Readers do not fail while a session of up to 16 MiB waits for its index work:
+`isolation_content/transcript_search.rs` reads the unindexed parts itself, with the
+same text and the same tokenizer as the index, so the answer does not change when the
+work is done. The limit is on text only: a turn has at least six bytes, which bounds
+the number of parts. Above that they get `fts_shard_repair_pending` like readers of
+the other bases. A search that names one session, or leaves one out, counts only the text it
+asks for. A job that
+converts stored sessions to rows must wait for the index to drain before it takes the
+next session, so that a normal workspace does not reach this limit.
+
+## Transcript ranking takes its statistics from the reader's sessions
+
+`bm25()` of the two transcript bases cannot be compared: one counts sessions, the
+other parts, and a word is rarer among parts. The search therefore takes only the
+term frequency from FTS5 and computes the weight of a word from the sessions the
+reader may see. The frequency of a word is its sum over the visible parts of a session;
+saturation and length damping are applied once, with the length of the session, as for
+a whole text. The excerpt comes from the best part. FTS5 does not report a term frequency to SQL, so `signet-core-sqlite/src/phrase_counts.rs`
+registers an FTS5 function that does. One query per partition asks for all words of a
+prompt at once.
+
+Recall matches the text of a stored transcript copy, not its path: path words such as `transcript`
+matched every session.
+
+Common words match most turns, and recall runs for every prompt, so the search must not
+do any work per match that reads the turn or its session:
+
+- Index matches are only part ids and counts. Scope and visibility are decided once per
+  query, in one SQL statement over the sessions in scope, and a match that is not in its
+  result is dropped. A few matches are looked up by id with the same conditions. Do not
+  add a check outside that statement.
+- That pass stays off the turn text because `idx_session_transcript_turns_revision` ends
+  in `id, retired`. `id` must come before `retired`: the drain reads parts in the order
+  of revision and id.
+- During a relabel a part can be found both unindexed and in its old partition, so
+  matches are made unique by part before they are counted.
+- An index on an expression has no text affinity. Joining
+  `idx_memory_artifacts_transcript_session` with a column needs `+column`; without it
+  SQLite silently uses only the agent and reads every artifact for every candidate.
+
+`signet-core-sqlite/tests/vector_shard_plan.rs` holds these query plans.
+
+## Deleted words leave the turn index in a separate step
+
+FTS5 can rewrite segments while entries are deleted (`deletemerge`). With varied text that
+made a purge of 250 MB take two minutes, so partitions of `session_transcript_turns_fts` are
+created with it off, and the maintenance worker merges before it returns free pages
+(`forget_deleted_words` in `fts_writer.rs`). Nothing records that work is due: the structure
+record of a partition (`_data`, id 10) lists the tombstone pages of each segment, and the
+step ends when there are none.
+
+- `'merge'` with a negative number starts over whenever a write has added a segment, so
+  alone it need not end. A started merge is continued with the positive form, which needs
+  `usermerge=2` to get past small segments in lower levels.
+- FTS5 checks the page limit of a merge only when it writes a page. Where little text is
+  left, one call would read the whole deleted index, so a small partition is emptied and
+  indexed again from its member rows instead.
+- One deleted turn in the oldest segment costs a rewrite of the whole partition, at most once
+  per cycle.
+
 ## Duplicate memberships are repaired once, from evidence
 
 A bounded, resumable scan finds rows with more than one published membership, left by an old SQLite null-miss bug. Repair rebuilds membership from evidence and never picks one conflicting partition as authority. Classification fences never run this cross-agent scan.

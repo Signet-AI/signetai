@@ -1,38 +1,43 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 use regex::Regex;
 
 use super::credentials::redact_credentials;
 use super::named::scoped;
-use super::{Reader, count, decode, decode_one, limited, object, predicate, query};
+use super::{
+    Reader, count, decode, decode_one, json_text, limited, object, predicate, query, transcript,
+    transcript_search,
+};
 
 use crate::executor::Tx;
 use crate::isolation_contract::{
     AuthoredExportRow, AuthoredExportTable, CheckpointRow, ContentRead, ContentReadResponse,
     DocumentChunk, DocumentRow, DocumentsMode, DocumentsResponse, DreamingReviewedEvidence,
-    ExportContentResponse, ExportResponse, FtsBase, ImportFileResponse, MAX_EXPORT_RECHECK_BATCH,
+    ExportContentResponse, ExportResponse, ImportFileResponse, MAX_EXPORT_RECHECK_BATCH,
     ReaderInput, ScopeFingerprint, SnapshotSource, SourceSnapshotArtifact, SourceSnapshotResponse,
     SourceSnapshotSkipped, SummariesResponse, SummaryExpandResponse, TemporalExpandMemory,
     TemporalExpandNode, TemporalExpandTranscript, TranscriptFtsCandidate, TranscriptRow,
     TranscriptSearchHit, TranscriptsMode, TranscriptsResponse,
 };
-use crate::isolation_search::fts_tables;
 use crate::maintenance_contract::{
     MaintenancePrincipal, MaintenanceScope, MaintenanceVisibility, PortableExportRow,
 };
 use crate::read_scope::{
-    ClassificationColumns, ScopeColumns, ScopeKind, in_flight_classification_labels_sql,
-    missing_classification_audience_sql, scope_kind_sql,
+    ClassificationColumns, ScopeColumns, ScopeKind, ScopePredicate,
+    in_flight_classification_labels_sql, missing_classification_audience_sql, scope_kind_sql,
 };
 use crate::{Error, Result, Rows, Value};
 
 const SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 const EXPORT_PAGE_BYTES: usize = 4 * 1024 * 1024;
 const SOURCE_SNAPSHOT_VERSION: u32 = 1;
-const EXCERPT_SCAN_CHARS: i64 = 2 * 1024 * 1024;
+const EXCERPT_SCAN_CHARS: usize = 2 * 1024 * 1024;
+const EXCERPT_START_CHARS: usize = 1000;
 const PASSAGE_BYTES: usize = 160;
 const PASSAGE_LEAD_BYTES: usize = 40;
+const CANDIDATE_BATCH: usize = 64;
+pub(super) const COPIED_KEY: &str = "COALESCE(NULLIF(ma.session_key,''),ma.session_id)";
 
 pub fn read(tx: &mut Tx<'_>, reader: &Reader, read: &ContentRead) -> Result<ContentReadResponse> {
     use ContentRead as R;
@@ -46,6 +51,7 @@ pub fn read(tx: &mut Tx<'_>, reader: &Reader, read: &ContentRead) -> Result<Cont
             length,
             expected_bytes,
             expected_updated_at,
+            expected_revision,
             expected_scope_fingerprint,
         } => {
             let fingerprint = current_fingerprint(tx, reader, Some(expected_scope_fingerprint))?;
@@ -61,6 +67,7 @@ pub fn read(tx: &mut Tx<'_>, reader: &Reader, read: &ContentRead) -> Result<Cont
                         length: *length,
                         expected_bytes: *expected_bytes,
                         expected_updated_at: expected_updated_at.as_deref(),
+                        expected_revision: expected_revision.as_deref(),
                     },
                 )?,
                 scope_fingerprint: fingerprint,
@@ -161,7 +168,8 @@ pub fn read(tx: &mut Tx<'_>, reader: &Reader, read: &ContentRead) -> Result<Cont
             *limit,
         )?),
         R::TranscriptFtsCandidates {
-            r#match,
+            words,
+            every_word,
             limit,
             project,
             since,
@@ -169,7 +177,7 @@ pub fn read(tx: &mut Tx<'_>, reader: &Reader, read: &ContentRead) -> Result<Cont
         } => O::TranscriptFtsCandidates(transcript_fts_candidates(
             tx,
             reader,
-            r#match,
+            (words, *every_word),
             *limit,
             [project, since, until].map(|value| value.as_deref().filter(|v| !v.is_empty())),
         )?),
@@ -214,21 +222,11 @@ fn current_fingerprint(
     }
 }
 
-fn export_names(table: AuthoredExportTable) -> (&'static str, &'static str, bool, &'static str) {
+fn export_names(table: AuthoredExportTable) -> (&'static str, &'static str) {
     match table {
-        AuthoredExportTable::Memories => ("memories", "author_user_id", true, "memories"),
-        AuthoredExportTable::SessionTranscripts => (
-            "session_transcripts",
-            "speaker_user_id",
-            false,
-            "session_transcripts",
-        ),
-        AuthoredExportTable::MemoryArtifacts => (
-            "memory_artifacts",
-            "author_user_id",
-            true,
-            "memory_artifacts",
-        ),
+        AuthoredExportTable::Memories => ("memories", "author_user_id"),
+        AuthoredExportTable::SessionTranscripts => ("session_transcripts", "speaker_user_id"),
+        AuthoredExportTable::MemoryArtifacts => ("memory_artifacts", "author_user_id"),
     }
 }
 
@@ -256,6 +254,7 @@ struct ByteRange<'a> {
     length: u32,
     expected_bytes: u64,
     expected_updated_at: Option<&'a str>,
+    expected_revision: Option<&'a str>,
 }
 
 fn export_content(
@@ -268,8 +267,67 @@ fn export_content(
     if range.offset > SAFE_INTEGER || !(1..=1024 * 1024).contains(&range.length) {
         return Err(Error::Invalid("Invalid export byte range".into()));
     }
-    let (name, author_column, deletable, _) = export_names(table);
+    let (name, author_column) = export_names(table);
     let access = export_access(reader, table)?;
+    if table == AuthoredExportTable::SessionTranscripts {
+        let mut args: Vec<Value> = vec![
+            range.row.into(),
+            author.into(),
+            author.into(),
+            range.expected_revision.into(),
+        ];
+        args.extend(access.params);
+        let current = query(
+            tx,
+            &format!(
+                "SELECT r.rowid AS rowid FROM session_transcripts r WHERE r.rowid=? AND (? IS NULL OR r.speaker_user_id=?) AND {}=? AND {}{}",
+                transcript::revision("r"),
+                transcript::readable("r"),
+                access.sql
+            ),
+            &args,
+        )?;
+        if current.is_empty() {
+            return Ok(None);
+        }
+        return Ok(match transcript::head(tx, range.row)? {
+            Some(head) => Some(super::hex(&transcript::page(
+                tx,
+                &head,
+                range.offset,
+                range.length.into(),
+            )?)),
+            None => None,
+        });
+    }
+    if table == AuthoredExportTable::MemoryArtifacts
+        && let Some(head) = copied_head(tx, reader, range.row)?
+    {
+        let mut args: Vec<Value> = vec![
+            range.row.into(),
+            author.into(),
+            author.into(),
+            range.expected_updated_at.into(),
+        ];
+        args.extend(access.params);
+        let current = query(
+            tx,
+            &format!(
+                "SELECT 1 FROM memory_artifacts r WHERE r.rowid=? AND (? IS NULL OR r.author_user_id=?) AND r.updated_at IS ?{}",
+                access.sql
+            ),
+            &args,
+        )?;
+        if current.is_empty() || head.bytes != range.expected_bytes {
+            return Ok(None);
+        }
+        return Ok(Some(super::hex(&transcript::page(
+            tx,
+            &head,
+            range.offset,
+            range.length.into(),
+        )?)));
+    }
     let mut args: Vec<Value> = vec![
         i64::try_from(range.offset + 1).unwrap_or(i64::MAX).into(),
         i64::from(range.length).into(),
@@ -285,12 +343,7 @@ fn export_content(
     let rows = query(
         tx,
         &format!(
-            "SELECT hex(substr(CAST(r.content AS BLOB),?,?)) AS content FROM {name} r WHERE r.rowid=? AND (? IS NULL OR r.{author_column}=?) AND length(CAST(r.content AS BLOB))=? AND r.updated_at IS ?{}{}",
-            if deletable {
-                " AND COALESCE(r.is_deleted,0)=0"
-            } else {
-                ""
-            },
+            "SELECT hex(substr(CAST(r.content AS BLOB),?,?)) AS content FROM {name} r WHERE r.rowid=? AND (? IS NULL OR r.{author_column}=?) AND length(CAST(r.content AS BLOB))=? AND r.updated_at IS ? AND COALESCE(r.is_deleted,0)=0{}",
             access.sql
         ),
         &args,
@@ -301,6 +354,25 @@ fn export_content(
         .map(str::to_owned))
 }
 
+fn copied_head(
+    tx: &mut Tx<'_>,
+    reader: &Reader,
+    artifact: i64,
+) -> Result<Option<transcript::TranscriptHead>> {
+    let rows = query(
+        tx,
+        "SELECT agent_id,COALESCE(NULLIF(session_key,''),session_id) AS session_key FROM memory_artifacts WHERE rowid=? AND source_kind='transcript' AND content='' AND COALESCE(is_deleted,0)=0",
+        &[artifact.into()],
+    )?;
+    match (
+        rows.first("agent_id").and_then(Value::as_str),
+        rows.first("session_key").and_then(Value::as_str),
+    ) {
+        (Some(agent), Some(key)) => transcript::readable_head(tx, reader, agent, key),
+        _ => Ok(None),
+    }
+}
+
 fn export(
     tx: &mut Tx<'_>,
     reader: &Reader,
@@ -309,34 +381,43 @@ fn export(
     cursor: i64,
     limit: u32,
 ) -> Result<Vec<AuthoredExportRow>> {
-    let (name, author_column, deletable, tag) = export_names(table);
+    let (name, author_column) = export_names(table);
     let access = export_access(reader, table)?;
+    let transcripts = table == AuthoredExportTable::SessionTranscripts;
     let columns = match table {
         AuthoredExportTable::Memories => {
-            "r.id,r.type,r.importance,r.tags,r.pinned,r.agent_id,r.project,r.created_at,r.updated_at"
+            "r.id,r.type,r.importance,r.tags,r.pinned,r.agent_id,r.project,r.created_at,r.updated_at".into()
         }
-        AuthoredExportTable::SessionTranscripts => {
-            "r.session_key,r.agent_id,r.project,r.harness,r.created_at,r.updated_at"
-        }
+        AuthoredExportTable::SessionTranscripts => format!(
+            "r.session_key,r.agent_id,r.project,r.harness,r.created_at,r.updated_at,{} AS export_revision",
+            transcript::revision("r")
+        ),
         AuthoredExportTable::MemoryArtifacts => {
-            "r.agent_id,r.source_kind,r.source_path,r.captured_at,r.updated_at"
+            "r.agent_id,r.source_kind,r.source_path,r.captured_at,r.updated_at".into()
         }
     };
+    let (content, content_bytes, readable) = if transcripts {
+        ("", transcript::bytes("r"), transcript::readable("r"))
+    } else {
+        (
+            ",r.content",
+            "length(CAST(r.content AS BLOB))".into(),
+            "COALESCE(r.is_deleted,0)=0".into(),
+        )
+    };
     let filter = format!(
-        "FROM {name} r WHERE (? IS NULL OR r.{author_column}=?) AND r.rowid>?{}{} ORDER BY r.rowid LIMIT 1",
-        if deletable {
-            " AND COALESCE(r.is_deleted,0)=0"
-        } else {
-            ""
-        },
+        "FROM {name} r WHERE (? IS NULL OR r.{author_column}=?) AND r.rowid>? AND {readable}{} ORDER BY r.rowid LIMIT 1",
         access.sql
     );
-    let decode_row = |rows: &Rows| -> Result<Option<AuthoredExportRow>> {
+    let decode_row = |rows: &Rows, content: Option<String>| -> Result<Option<AuthoredExportRow>> {
         if rows.is_empty() {
             return Ok(None);
         }
         let mut fields = object(rows, 0, &["pinned"]);
-        fields.insert("table".into(), serde_json::Value::from(tag));
+        fields.insert("table".into(), name.into());
+        if let Some(content) = content {
+            fields.insert("content".into(), content.into());
+        }
         serde_json::from_value(serde_json::Value::Object(fields))
             .map(Some)
             .map_err(|error| Error::Invalid(format!("invalid export row: {error}")))
@@ -349,30 +430,44 @@ fn export(
         args.extend(access.params.iter().cloned());
         let meta = query(
             tx,
-            &format!("SELECT length(CAST(r.content AS BLOB)) AS bytes {filter}"),
+            &format!("SELECT r.rowid AS rowid,{content_bytes} AS bytes {filter}"),
             &args,
         )?;
-        if count(&meta, "bytes") > EXPORT_PAGE_BYTES as u64 {
+        let head = match meta.first("rowid").and_then(Value::as_i64) {
+            Some(rowid) if transcripts => transcript::head(tx, rowid)?,
+            Some(rowid) if table == AuthoredExportTable::MemoryArtifacts => {
+                copied_head(tx, reader, rowid)?
+            }
+            _ => None,
+        };
+        let content_size = head
+            .as_ref()
+            .map_or_else(|| count(&meta, "bytes"), |head| head.bytes);
+        if content_size > EXPORT_PAGE_BYTES as u64 {
             if !out.is_empty() {
                 break;
             }
             let large = query(
                 tx,
                 &format!(
-                    "SELECT {columns},r.rowid AS export_cursor,r.{author_column} AS author_user_id,length(CAST(r.content AS BLOB)) AS export_content_bytes {filter}"
+                    "SELECT {columns},r.rowid AS export_cursor,r.{author_column} AS author_user_id,{content_size} AS export_content_bytes {filter}"
                 ),
                 &args,
             )?;
-            return Ok(decode_row(&large)?.into_iter().collect());
+            return Ok(decode_row(&large, None)?.into_iter().collect());
         }
         let row = query(
             tx,
             &format!(
-                "SELECT {columns},r.content,r.rowid AS export_cursor,r.{author_column} AS author_user_id {filter}"
+                "SELECT {columns}{content},r.rowid AS export_cursor,r.{author_column} AS author_user_id {filter}"
             ),
             &args,
         )?;
-        let Some(decoded) = decode_row(&row)? else {
+        let body = match head {
+            Some(head) => Some(transcript::text(tx, &head)?),
+            None => None,
+        };
+        let Some(decoded) = decode_row(&row, body)? else {
             break;
         };
         let size = serde_json::to_vec(&decoded).map_or(usize::MAX, |encoded| encoded.len());
@@ -887,14 +982,22 @@ fn summary_expand(
         let rows = query(
             tx,
             &format!(
-                "SELECT session_key, harness, project, content, {seen} AS seen_at FROM session_transcripts WHERE session_key = ?{}",
+                "SELECT rowid AS rowid, session_key, harness, project, {seen} AS seen_at FROM session_transcripts WHERE session_key = ? AND {}{}",
+                transcript::readable("session_transcripts"),
                 transcript_scope.sql
             ),
             &args,
         )?;
-        if let Some(content) = rows.first("content").and_then(Value::as_str) {
+        let head = match rows.first("rowid").and_then(Value::as_i64) {
+            Some(rowid) => transcript::head(tx, rowid)?,
+            None => None,
+        };
+        if let Some(head) = head {
+            let content = transcript::text(tx, &head)?;
             let limit = char_limit.unwrap_or(2000).clamp(400, 12000) as usize;
-            let raw = clean(&redact_credentials(content)?);
+            let raw = clean(&redact_credentials(&content)?);
+            let copied =
+                node.source_type.as_deref() == Some("transcript") && node.content.is_empty();
             let chars: Vec<char> = raw.chars().collect();
             let body = if chars.len() <= limit {
                 raw.clone()
@@ -920,7 +1023,7 @@ fn summary_expand(
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .into(),
-                excerpt: excerpt(&raw, &node.content),
+                excerpt: excerpt(&raw, if copied { &raw } else { &node.content }),
                 content: Some(body),
             });
         }
@@ -934,23 +1037,15 @@ fn summary_expand(
     }))
 }
 
-const TRANSCRIPT_COLUMNS: &str = "t.session_key AS id, t.session_key AS sessionKey, t.agent_id AS agentId, t.project, t.harness, t.created_at AS createdAt, t.updated_at AS updatedAt, t.completed_at AS completedAt, t.speaker_user_id AS authorUserId, t.speaker_user_id AS speakerUserId";
-
-#[derive(serde::Deserialize)]
-struct HitMeta {
-    excerpt: Option<String>,
-    rank: f64,
-}
+const TRANSCRIPT_COLUMNS: &str = "t.rowid AS rowid, t.session_key AS id, t.session_key AS sessionKey, t.agent_id AS agentId, t.project, t.harness, t.created_at AS createdAt, t.updated_at AS updatedAt, t.completed_at AS completedAt, t.speaker_user_id AS authorUserId, t.speaker_user_id AS speakerUserId";
 
 #[derive(serde::Deserialize)]
 struct RankedMatch {
-    rank: f64,
     rowid: i64,
-}
-
-#[derive(serde::Deserialize)]
-struct ScannedText {
-    head: Option<String>,
+    #[serde(skip)]
+    rank: f64,
+    #[serde(skip)]
+    part: Option<i64>,
 }
 
 fn words() -> Result<&'static Regex> {
@@ -1014,31 +1109,80 @@ fn passage(text: &str, search: &str) -> Result<String> {
     ))
 }
 
-fn match_excerpt(tx: &mut Tx<'_>, rowid: i64, search: &str) -> Result<String> {
-    let rows = query(
-        tx,
-        "SELECT substr(content,1,?) AS head FROM session_transcripts WHERE rowid=?",
-        &[EXCERPT_SCAN_CHARS.into(), rowid.into()],
-    )?;
-    let head = decode::<ScannedText>(&rows, &[])?
-        .into_iter()
-        .next()
-        .and_then(|found| found.head)
-        .unwrap_or_default();
-    passage(&head, search)
+fn matches(rows: &Rows) -> Result<Vec<(TranscriptRow, RankedMatch)>> {
+    let transcripts: Vec<TranscriptRow> = decode(rows, &[])?;
+    let matches: Vec<RankedMatch> = decode(rows, &[])?;
+    Ok(transcripts.into_iter().zip(matches).collect())
 }
 
-fn hits(rows: &Rows) -> Result<Vec<TranscriptSearchHit>> {
-    let rows_out: Vec<TranscriptRow> = decode(rows, &[])?;
-    let meta: Vec<HitMeta> = decode(rows, &[])?;
-    Ok(rows_out
+fn hits(
+    tx: &mut Tx<'_>,
+    matches: Vec<(TranscriptRow, RankedMatch)>,
+    chars: usize,
+    search: Option<&str>,
+) -> Result<Vec<TranscriptSearchHit>> {
+    matches
         .into_iter()
-        .zip(meta)
-        .map(|(transcript, meta)| TranscriptSearchHit {
-            transcript,
-            excerpt: meta.excerpt.unwrap_or_default(),
-            rank: meta.rank,
+        .map(|(transcript, found)| {
+            let text = match found.part {
+                Some(part) => crate::turn_text::whole_words(tx, part)?,
+                None => match transcript::head(tx, found.rowid)? {
+                    Some(head) => transcript::start(tx, &head, chars)?,
+                    None => String::new(),
+                },
+            };
+            Ok(TranscriptSearchHit {
+                transcript,
+                excerpt: match search {
+                    Some(search) => passage(&text, search)?,
+                    None => text,
+                },
+                rank: found.rank,
+            })
         })
+        .collect()
+}
+
+fn best_matches(
+    tx: &mut Tx<'_>,
+    mut found: Vec<transcript_search::Found>,
+    limit: usize,
+) -> Result<Vec<(TranscriptRow, RankedMatch)>> {
+    found.sort_by(|a, b| a.rank.total_cmp(&b.rank));
+    if let Some(last) = limit.checked_sub(1).and_then(|last| found.get(last)) {
+        let last = last.rank;
+        found.retain(|found| found.rank <= last);
+    }
+    let heads: Vec<i64> = found.iter().map(|found| found.head).collect();
+    let rows = query(
+        tx,
+        &format!(
+            "SELECT {TRANSCRIPT_COLUMNS} FROM json_each(?) wanted CROSS JOIN session_transcripts t ON t.rowid=wanted.value ORDER BY t.updated_at DESC,t.session_key"
+        ),
+        &[json_text(&heads)?],
+    )?;
+    let ranked: HashMap<i64, &transcript_search::Found> =
+        found.iter().map(|found| (found.head, found)).collect();
+    let mut matches = matches(&rows)?;
+    for (_, matched) in &mut matches {
+        if let Some(found) = ranked.get(&matched.rowid) {
+            matched.rank = found.rank;
+            matched.part = found.part;
+        }
+    }
+    matches.sort_by(|(_, a), (_, b)| a.rank.total_cmp(&b.rank));
+    matches.truncate(limit);
+    Ok(matches)
+}
+
+fn heads_with_key(tx: &mut Tx<'_>, keys: &[Value]) -> Result<HashSet<i64>> {
+    let rows = query(
+        tx,
+        "SELECT t.rowid AS rowid FROM session_transcripts t WHERE t.session_key IN (?,?)",
+        keys,
+    )?;
+    Ok((0..rows.len())
+        .filter_map(|index| rows.value(index, "rowid").and_then(Value::as_i64))
         .collect())
 }
 
@@ -1061,7 +1205,7 @@ fn transcripts(
     exclude: Option<&str>,
     limit: u32,
 ) -> Result<TranscriptsResponse> {
-    let access = predicate(
+    let mut access = predicate(
         "t",
         &reader.scope,
         &ScopeColumns {
@@ -1072,6 +1216,8 @@ fn transcripts(
             ..ScopeColumns::default()
         },
     )?;
+    let scoped = access.sql;
+    access.sql = format!(" AND {}{scoped}", transcript::readable("t"));
     let session_key = session_key.filter(|k| !k.is_empty());
     let exclude = exclude.filter(|k| !k.is_empty());
     let key_sql = if session_key.is_some() {
@@ -1099,121 +1245,133 @@ fn transcripts(
         let exact = query(
             tx,
             &format!(
-                "SELECT {TRANSCRIPT_COLUMNS},substr(t.content,1,1000) AS excerpt,0 AS rank FROM session_transcripts t WHERE t.session_key IN (?,?){}{key_sql}{exclude_sql} ORDER BY COALESCE(t.updated_at,t.created_at) DESC,t.rowid LIMIT ?",
+                "SELECT {TRANSCRIPT_COLUMNS} FROM session_transcripts t WHERE t.session_key IN (?,?){}{key_sql}{exclude_sql} ORDER BY COALESCE(t.updated_at,t.created_at) DESC,t.rowid LIMIT ?",
                 access.sql
             ),
             &args,
         )?;
         if !exact.is_empty() {
             return Ok(TranscriptsResponse::Search {
-                hits: hits(&exact)?,
+                hits: hits(tx, matches(&exact)?, EXCERPT_START_CHARS, None)?,
             });
         }
         let words: Vec<&str> = raw.split_whitespace().take(32).collect();
         if words.is_empty() {
             return Ok(TranscriptsResponse::Search { hits: Vec::new() });
         }
-        let searched = words.join(" ");
-        let terms: Vec<String> = words
-            .iter()
-            .map(|word| format!("\"{}\"", word.replace('"', "\"\"")))
-            .collect();
-        let fts = terms.join(" OR ");
-        let tables = fts_tables(tx, FtsBase::SessionTranscriptsFts, &reader.scope)?;
-        if tables.is_empty() {
-            return Ok(TranscriptsResponse::Search { hits: Vec::new() });
+        let filter = ScopePredicate {
+            sql: scoped,
+            params: access.params,
+        };
+        let asked = ScopePredicate {
+            sql: format!("{}{key_sql}{exclude_sql}", filter.sql),
+            params: [&filter.params[..], &keys, &excludes].concat(),
+        };
+        let mut found = transcript_search::rank(tx, &reader.scope, &filter, &asked, None, &words)?;
+        if !keys.is_empty() {
+            let wanted = heads_with_key(tx, &keys)?;
+            found.retain(|found| wanted.contains(&found.head));
         }
-        let mut args: Vec<Value> = Vec::new();
-        let branches: Vec<String> = tables
-            .iter()
-            .map(|table| {
-                args.push(fts.as_str().into());
-                args.extend(access.params.iter().cloned());
-                args.extend(keys.iter().cloned());
-                args.extend(excludes.iter().cloned());
-                format!(
-                    "SELECT {TRANSCRIPT_COLUMNS}, bm25({table}) AS rank, {table}.rowid AS rowid FROM {table} JOIN session_transcripts t ON t.rowid={table}.rowid WHERE {table} MATCH ?{}{key_sql}{exclude_sql}",
-                    access.sql
-                )
-            })
-            .collect();
-        args.push(i64::from(limit.clamp(1, 20)).into());
-        let ranked = query(
-            tx,
-            &format!(
-                "SELECT * FROM ({}) ORDER BY rank, updatedAt DESC, id LIMIT ?",
-                branches.join(" UNION ALL ")
-            ),
-            &args,
-        )?;
-        let found: Vec<TranscriptRow> = decode(&ranked, &[])?;
-        let matches: Vec<RankedMatch> = decode(&ranked, &[])?;
-        let hits = found
-            .into_iter()
-            .zip(matches)
-            .map(|(transcript, found)| {
-                Ok(TranscriptSearchHit {
-                    transcript,
-                    excerpt: match_excerpt(tx, found.rowid, &searched)?,
-                    rank: found.rank,
-                })
-            })
-            .collect::<Result<_>>()?;
-        return Ok(TranscriptsResponse::Search { hits });
+        if !excludes.is_empty() {
+            let unwanted = heads_with_key(tx, &excludes)?;
+            found.retain(|found| !unwanted.contains(&found.head));
+        }
+        let matches = best_matches(tx, found, limit.clamp(1, 20) as usize)?;
+        return Ok(TranscriptsResponse::Search {
+            hits: hits(tx, matches, EXCERPT_SCAN_CHARS, Some(&words.join(" ")))?,
+        });
     }
     let detail = mode == TranscriptsMode::Detail;
     let mut args = access.params;
     args.extend(keys);
     args.push(i64::from(if detail { 1 } else { limit.clamp(1, 500) }).into());
-    let rows: Vec<TranscriptRow> = decode(
-        &query(
-            tx,
-            &format!(
-                "SELECT {TRANSCRIPT_COLUMNS}{} FROM session_transcripts t WHERE 1=1{}{key_sql} ORDER BY COALESCE(t.updated_at,t.created_at) DESC,t.rowid LIMIT ?",
-                if detail { ",t.content" } else { "" },
-                access.sql
-            ),
-            &args,
-        )?,
-        &[],
+    let rows = query(
+        tx,
+        &format!(
+            "SELECT {TRANSCRIPT_COLUMNS} FROM session_transcripts t WHERE 1=1{}{key_sql} ORDER BY COALESCE(t.updated_at,t.created_at) DESC,t.rowid LIMIT ?",
+            access.sql
+        ),
+        &args,
     )?;
-    Ok(if detail {
-        TranscriptsResponse::Detail {
-            transcript: rows.into_iter().next().map(Box::new),
-        }
-    } else {
-        TranscriptsResponse::List { transcripts: rows }
+    let mut transcripts: Vec<TranscriptRow> = decode(&rows, &[])?;
+    if !detail {
+        return Ok(TranscriptsResponse::List { transcripts });
+    }
+    if let (Some(transcript), Some(rowid)) = (
+        transcripts.first_mut(),
+        rows.first("rowid").and_then(Value::as_i64),
+    ) && let Some(head) = transcript::head(tx, rowid)?
+    {
+        transcript.content = Some(transcript::text(tx, &head)?);
+    }
+    Ok(TranscriptsResponse::Detail {
+        transcript: transcripts.into_iter().next().map(Box::new),
+    })
+}
+
+fn holds_every_word(
+    found: &transcript_search::Found,
+    phrases: &[Vec<Vec<u8>>],
+    path: &[Vec<u8>],
+) -> bool {
+    phrases.iter().enumerate().all(|(word, phrase)| {
+        found.words.contains(&word)
+            || (!phrase.is_empty() && path.windows(phrase.len()).any(|part| part == phrase))
     })
 }
 
 fn transcript_fts_candidates(
     tx: &mut Tx<'_>,
     reader: &Reader,
-    text: &str,
+    (words, every_word): (&[String], bool),
     limit: u32,
     [project, since, until]: [Option<&str>; 3],
 ) -> Result<Vec<TranscriptFtsCandidate>> {
     if !(1..=4096).contains(&limit) {
         return Err(limited("transcript_fts_admission_limit"));
     }
-    let tables = fts_tables(tx, FtsBase::MemoryArtifactsFts, &reader.scope)?;
-    if tables.is_empty() {
-        return Ok(Vec::new());
+    let limit = limit as usize;
+    let columns = ScopeColumns {
+        memory: Some(None),
+        session: Some(Some("session_key")),
+        source: Some(Some("source_id")),
+        ..ScopeColumns::default()
+    };
+    let sessions = scope_kind_sql("t", &reader.scope, ScopeKind::Evidence, &columns)?;
+    let access = scope_kind_sql("ma", &reader.scope, ScopeKind::Evidence, &columns)?;
+    let artifacts = format!(
+        " AND ma.source_kind='transcript' AND COALESCE(ma.is_deleted,0)=0{}",
+        access.sql
+    );
+    let copies = ScopePredicate {
+        sql: format!(" AND ma.content<>''{artifacts}"),
+        params: access.params.clone(),
+    };
+    let mut unique: Vec<&str> = Vec::new();
+    for word in words {
+        if !unique.contains(&word.as_str()) {
+            unique.push(word);
+        }
     }
-    let access = scope_kind_sql(
-        "ma",
+    let mut tokenizer = tx.tokenizer()?;
+    let phrases = unique
+        .iter()
+        .map(|word| transcript_search::tokens(tokenizer.as_mut(), word))
+        .collect::<Result<Vec<_>>>()?;
+    let wanted: Vec<&str> = words.iter().map(String::as_str).collect();
+    let mut found = transcript_search::rank(
+        tx,
         &reader.scope,
-        ScopeKind::Evidence,
-        &ScopeColumns {
-            memory: Some(None),
-            session: Some(Some("session_key")),
-            source: Some(Some("source_id")),
-            ..ScopeColumns::default()
-        },
+        &sessions,
+        &sessions,
+        Some(&copies),
+        &wanted,
     )?;
+    found.sort_by(|a, b| a.rank.total_cmp(&b.rank).then_with(|| b.head.cmp(&a.head)));
+    let by_head: HashMap<i64, &transcript_search::Found> =
+        found.iter().map(|found| (found.head, found)).collect();
     let mut filter = String::new();
-    let mut parameters: Vec<Value> = vec![text.into()];
-    parameters.extend(access.params);
+    let mut filters: Vec<Value> = access.params;
     for (sql, value) in [
         (" AND (ma.project=? OR ma.project IS NULL)", project),
         (" AND COALESCE(ma.started_at,ma.captured_at)>=?", since),
@@ -1221,40 +1379,58 @@ fn transcript_fts_candidates(
     ] {
         if let Some(value) = value {
             filter.push_str(sql);
-            parameters.push(value.into());
+            filters.push(value.into());
         }
     }
-    parameters.push(i64::from(limit).into());
-    let statement = |table: &str| {
-        format!(
-            "SELECT ma.session_id,ma.source_id,ma.source_path,ma.source_sha256,ma.updated_at,ma.harness,ma.project,COALESCE(ma.started_at,ma.captured_at) AS captured_at,ma.agent_id,ma.rowid AS artifact_rowid,length(CAST(ma.content AS BLOB)) AS content_bytes,bm25({table}) AS rank FROM {table} JOIN memory_artifacts ma ON ma.rowid={table}.rowid WHERE {table} MATCH ?{} AND ma.source_kind='transcript' AND COALESCE(ma.is_deleted,0)=0{filter} ORDER BY rank ASC LIMIT ?",
-            access.sql
-        )
-    };
+    let fields = "ma.session_id,ma.source_id,ma.source_path,ma.source_sha256,ma.updated_at,ma.harness,ma.project,COALESCE(ma.started_at,ma.captured_at) AS captured_at,ma.agent_id,ma.rowid AS artifact_rowid,0.0 AS rank";
+    let sql = format!(
+        "SELECT wanted.key AS place,t.rowid AS stored,t.session_key AS transcript_key,{COPIED_KEY} AS copied_key,{} AS content_bytes,{fields} FROM json_each(?) wanted CROSS JOIN session_transcripts t ON t.rowid=wanted.value CROSS JOIN memory_artifacts ma INDEXED BY idx_memory_artifacts_transcript_session ON ma.agent_id=t.agent_id AND {COPIED_KEY}=+t.session_key WHERE wanted.value>0{artifacts}{filter} UNION ALL SELECT wanted.key,(SELECT s.rowid FROM session_transcripts s WHERE s.agent_id=ma.agent_id AND s.session_key={COPIED_KEY}),NULL,{COPIED_KEY},octet_length(ma.content),{fields} FROM json_each(?) wanted CROSS JOIN memory_artifacts ma ON ma.rowid=-wanted.value WHERE wanted.value<0{artifacts}{filter} ORDER BY place,updated_at DESC,source_path",
+        transcript::bytes("t")
+    );
+    let mut seen: HashSet<(String, String)> = HashSet::new();
     let mut candidates: Vec<TranscriptFtsCandidate> = Vec::new();
-    for batch in tables.chunks(256) {
-        let sql = batch
-            .iter()
-            .enumerate()
-            .map(|(index, table)| {
-                format!(
-                    "SELECT shard.*,{index} AS fts_ordinal FROM ({}) shard",
-                    statement(table)
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(" UNION ALL ");
-        let mut args: Vec<Value> = batch.iter().flat_map(|_| parameters.clone()).collect();
-        args.push(i64::from(limit).into());
-        let rows = query(
-            tx,
-            &format!("SELECT * FROM ({sql}) ORDER BY rank,fts_ordinal LIMIT ?"),
-            &args,
-        )?;
-        candidates.extend(decode::<TranscriptFtsCandidate>(&rows, &[])?);
+    for ranked in found.chunks(CANDIDATE_BATCH) {
+        if candidates.len() >= limit {
+            break;
+        }
+        let ids = json_text(&ranked.iter().map(|found| found.head).collect::<Vec<_>>())?;
+        let mut args = Vec::new();
+        for _ in 0..2 {
+            args.push(ids.clone());
+            args.extend(filters.iter().cloned());
+        }
+        let rows = query(tx, &sql, &args)?;
+        let batch: Vec<TranscriptFtsCandidate> = decode(&rows, &[])?;
+        for (index, mut candidate) in batch.into_iter().enumerate() {
+            let place = rows.value(index, "place").and_then(Value::as_i64);
+            let Some(hit) = place
+                .and_then(|place| usize::try_from(place).ok())
+                .and_then(|place| ranked.get(place))
+            else {
+                continue;
+            };
+            let path = transcript_search::tokens(tokenizer.as_mut(), &candidate.source_path)?;
+            let holds = |found| !every_word || holds_every_word(found, &phrases, &path);
+            let stored = rows
+                .value(index, "stored")
+                .and_then(Value::as_i64)
+                .and_then(|head| by_head.get(&head));
+            if !holds(hit)
+                || (candidate.transcript_key.is_none() && stored.is_some_and(|found| holds(found)))
+            {
+                continue;
+            }
+            let key = rows
+                .value(index, "copied_key")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if seen.insert((candidate.agent_id.clone(), key.to_owned())) {
+                candidate.rank = hit.rank;
+                candidates.push(candidate);
+            }
+        }
     }
-    candidates.sort_by(|left, right| left.rank.total_cmp(&right.rank));
-    candidates.truncate(limit as usize);
+    candidates.truncate(limit);
     Ok(candidates)
 }
 

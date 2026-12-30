@@ -18,7 +18,7 @@ import { workspaceLayoutFilePath } from "@signet/core";
 import { Hono } from "hono";
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { parseAuthConfig } from "../../auth";
-import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor, prepareTypedStatement } from "../../db/owner/accessor";
 import { registerRepairRoutes } from "../../http/routes/repair-routes";
 import { enqueueTranscriptCaptureJob, runTranscriptCaptureOnce } from "../capture/worker";
 import { canonicalTranscriptPath } from "../store/jsonl";
@@ -240,13 +240,23 @@ describe("background agent sessions", () => {
 		const first = await running;
 		expect(await stored()).toEqual(["agent-a/second"]);
 		expect(first).toMatchObject({ ...unfinished, message: expect.stringContaining("1 remaining") });
-		expect(await repair({})).toMatchObject({ totalMatching: 1, preview: ["first"] });
+		expect(await repair({})).toMatchObject({ totalMatching: 0, preview: [] });
 		const move = (from: string, to: string, project: string): Promise<unknown> =>
-			getDbAccessor().withWriteTxAsync((db) =>
-				db
-					.prepare("UPDATE session_transcripts SET session_key = ?, project = ? WHERE session_key = ?")
-					.run(to, project, from),
-			);
+			getDbAccessor().withWriteTxAsync((db) => {
+				const guard = prepareTypedStatement<{ sql: string }>(
+					db,
+					"SELECT sql FROM sqlite_master WHERE name = 'session_transcript_turns_restrict_key'",
+				).get();
+				if (!guard) throw new Error("Missing session key guard");
+				db.exec("DROP TRIGGER session_transcript_turns_restrict_key");
+				db.prepare("UPDATE session_transcripts SET session_key = ?, project = ? WHERE session_key = ?").run(
+					to,
+					project,
+					from,
+				);
+				db.prepare("UPDATE session_transcript_turns SET session_key = ? WHERE session_key = ?").run(to, from);
+				db.exec(guard.sql);
+			});
 		const other = mkdtempSync(join(tmpdir(), "signet-linked-"));
 		symlinkSync(other, own);
 		expect(await backgroundRunDirectories()).toEqual([own, realpathSync(other)]);

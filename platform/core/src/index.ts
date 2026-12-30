@@ -722,7 +722,7 @@ export {
 } from "./signet-installation";
 export { DAEMON_DERIVED_MEMORY_SOURCE_TYPES, isDaemonDerivedMemorySourceType } from "./memory-provenance";
 export { SOURCE_NATIVE_TOPOLOGY_ENTITY_TYPES } from "./ontology-topology";
-export { parseTranscriptMessages, buildExportTranscriptRecord } from "./transcript-export";
+export { parseMessageArray, parseTranscriptMessages, buildExportTranscriptRecord } from "./transcript-export";
 
 export { parseAssistantChatEvent } from "./assistant-chat";
 export type { AssistantChatEvent, AssistantChatMessage } from "./assistant-chat";
@@ -740,6 +740,7 @@ export {
 	bindVectorAdmissionWriters,
 	hasPendingFtsAdmissionRepair,
 	repairFtsAdmissionStepInTx,
+	forgetDeletedTurnWordsInTx,
 	syncEmbeddingCompartment,
 	resetVectorAdmissionProjection,
 	rebuildCompartmentFtsShards,

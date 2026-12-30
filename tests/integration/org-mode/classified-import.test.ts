@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { join } from "node:path";
+import { storedTranscripts, transcriptPlaces } from "../../../platform/daemon/test-support/transcript-evidence";
 import { OrgDaemon } from "./daemon";
 import { device, Fixture } from "./fixture";
 import { record, request, success, text, until } from "./http";
@@ -114,6 +115,7 @@ test.each(["document", "transcript"] as const)(
 			expect(purged.status, JSON.stringify(purged.body)).toBe(200);
 			for (const table of ["import_content_registry", "source_import_files", "memory_artifacts", "session_transcripts"])
 				expect(database.query(`SELECT COUNT(*) AS n FROM ${table} WHERE source_id=?`).get(sourceId)).toEqual({ n: 0 });
+			expect(transcriptPlaces(database, "Reclassification", (compartment) => compartment === null)).toEqual([]);
 			expect(database.query("SELECT source_id FROM import_content_registry WHERE source_id=?").get(outsiderId)).toEqual(
 				{ source_id: outsiderId },
 			);
@@ -399,6 +401,19 @@ test("classified imports stay hidden from admission through worker completion", 
 						)
 						.get(sourceId, author.agentId, fixture.hrId),
 				).toEqual({ n: 0 });
+				const labeled = new Set(
+					snapshot
+						.query<{ id: number }, [string]>(
+							"SELECT compartment_id AS id FROM compartment_members WHERE classification_id=?",
+						)
+						.all(fixture.hrId)
+						.map((row) => row.id),
+				);
+				expect(
+					transcriptPlaces(snapshot, "importHRconfidential", (id) => id !== null && labeled.has(id)).filter(
+						(place) => !place.startsWith("fts_shard_dirty:"),
+					),
+				).toEqual([]);
 				const state = record(snapshot.query("SELECT state,error FROM source_import_jobs WHERE id=?").get(jobId));
 				expect(state.state, String(state.error)).not.toBe("failed");
 				return state.state === "completed";
@@ -416,10 +431,10 @@ test("classified imports stay hidden from admission through worker completion", 
 			404,
 		);
 		expect(
-			snapshot
-				.query("SELECT COUNT(*) AS n FROM session_transcripts WHERE source_id=? AND agent_id=?")
-				.get(sourceId, author.agentId),
-		).toEqual({ n: 320 });
+			storedTranscripts(snapshot, "source_id=? AND agent_id=?", sourceId, author.agentId).filter((row) =>
+				row.content.includes("importHRconfidential"),
+			),
+		).toHaveLength(320);
 		await assertInvisible();
 		const form = (classificationId?: string) => {
 			const value = new FormData();

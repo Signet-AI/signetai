@@ -27,6 +27,7 @@ import * as contentClient from "../../transcripts/content/client";
 import type { ContentComputeRequest, ContentComputeResult } from "../../transcripts/content/compute";
 import * as capture from "../../transcripts/capture/worker";
 import { TranscriptCapturePressureError } from "../../transcripts/capture/queue";
+import { transcriptTextSql } from "../../transcripts/store/transcript-reader";
 import { logger } from "../../runtime/logging/logger";
 import * as skillScans from "../../transcripts/capture/skill-transcript-scan";
 import { listAgentPresenceForSession, upsertAgentPresence } from "../../agents/cross-agent/messages";
@@ -958,7 +959,9 @@ memory:
 		expect(response.status).toBe(200);
 		expect(
 			await getDbAccessor?.().withReadDbAsync((db) =>
-				db.prepare("SELECT content FROM session_transcripts WHERE session_key = ?").all(sessionKey),
+				db
+					.prepare(`SELECT ${transcriptTextSql("t")} AS content FROM session_transcripts t WHERE session_key = ?`)
+					.all(sessionKey),
 			),
 		).toEqual([{ content: "Assistant: This is not a final session boundary." }]);
 		releaseSession?.(sessionKey);
@@ -1383,7 +1386,9 @@ memory:
 
 	function storedTranscript(sessionKey: string): unknown {
 		return getSyncDbAccessor().withReadDb((db) =>
-			db.prepare("SELECT content FROM session_transcripts WHERE session_key = ?").get(sessionKey),
+			db
+				.prepare(`SELECT ${transcriptTextSql("t")} AS content FROM session_transcripts t WHERE session_key = ?`)
+				.get(sessionKey),
 		);
 	}
 
@@ -1560,7 +1565,11 @@ memory:
 			expect(resp.status).toBe(200);
 			expect(await resp.json()).toEqual({ recorded: true });
 			const row = getSyncDbAccessor().withReadDb((db) =>
-				db.prepare("SELECT agent_id, content FROM session_transcripts WHERE session_key = ?").all(sessionKey),
+				db
+					.prepare(
+						`SELECT agent_id, ${transcriptTextSql("t")} AS content FROM session_transcripts t WHERE session_key = ?`,
+					)
+					.all(sessionKey),
 			);
 			expect(row).toEqual([{ agent_id: "default", content: "User: admin prompt\nAssistant: admin reply" }]);
 		} finally {

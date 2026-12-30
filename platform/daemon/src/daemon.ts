@@ -1844,20 +1844,20 @@ async function startPipelineRuntime(memoryCfg: ResolvedMemoryConfig, telemetry?:
 		...DEFAULT_RETENTION,
 		telemetryRetentionMs: memoryCfg.pipelineV2.telemetry.retentionDays * 86400000,
 	};
+	startPipeline(
+		getDbAccessor(),
+		memoryCfg.pipelineV2,
+		activeEmbeddingCfg,
+		fetchEmbedding,
+		memoryCfg.search,
+		defaultAgentId,
+		providerTracker,
+		analyticsCollector,
+		telemetry,
+		dbOwnerMaintenanceHandle ?? undefined,
+		retentionConfig,
+	);
 	if (memoryCfg.pipelineV2.enabled && !pipelinePaused) {
-		startPipeline(
-			getDbAccessor(),
-			memoryCfg.pipelineV2,
-			activeEmbeddingCfg,
-			fetchEmbedding,
-			memoryCfg.search,
-			defaultAgentId,
-			providerTracker,
-			analyticsCollector,
-			telemetry,
-			dbOwnerMaintenanceHandle ?? undefined,
-			retentionConfig,
-		);
 		if (activeEmbeddingCfg.provider === "native" && activeEmbeddingCfg.warmNative !== false) {
 			const { configureNativeEmbeddingAssets } = await import("./inference/embeddings/native");
 			configureNativeEmbeddingAssets({
@@ -2330,7 +2330,16 @@ async function main() {
 	reloadAuthState(AGENTS_DIR);
 	dbOwnerClient = recallOwner;
 	await registerDbOwnerClient(MEMORY_DB, dbOwnerClient);
-	await dbOwnerClient.start();
+	let schemaRefusal: { readonly error: "DB_SCHEMA_TOO_NEW"; readonly message: string } | null = null;
+	const refuseFutureSchema = (error: unknown): boolean => {
+		if (!(error instanceof Error) || !("code" in error) || error.code !== "DB_SCHEMA_TOO_NEW") return false;
+		schemaRefusal = { error: error.code, message: error.message };
+		logger.error("daemon", error.message, undefined, { code: error.code });
+		return true;
+	};
+	await dbOwnerClient.start().catch((error: unknown) => {
+		if (!refuseFutureSchema(error)) throw error;
+	});
 	const owner = dbOwnerClient;
 	const { createServer: nodeCreateServer } = await import("node:http");
 	const BIND_MAX_DELAY_MS = 30_000;
@@ -2341,7 +2350,8 @@ async function main() {
 	const bootstrapAuth = createAuthMiddleware(authConfig, authSecret);
 	bootstrapApp.use("*", async (c, next) => {
 		if (c.req.method === "GET" && diagnosticPaths.has(c.req.path)) return next();
-		if (c.req.header("authorization") || c.req.header("cookie")) return c.json({ error: "database_initializing" }, 503);
+		if (c.req.header("authorization") || c.req.header("cookie"))
+			return c.json(schemaRefusal ?? { error: "database_initializing" }, 503);
 		return bootstrapAuth(c, next);
 	});
 	bootstrapApp.all("*", (c) => {
@@ -2362,7 +2372,7 @@ async function main() {
 				agentsDir: AGENTS_DIR,
 				db: false,
 				dbOwner: health,
-				...(readable ? {} : { error: "database_initializing" }),
+				...(schemaRefusal ?? (readable ? {} : { error: "database_initializing" })),
 			},
 			answers ? 200 : 503,
 		);
@@ -2421,6 +2431,7 @@ async function main() {
 		recordDaemonListen(plan, [...listenerAddresses.values()]);
 		return { bound: [...listenerAddresses.values()], failed };
 	};
+	if (schemaRefusal !== null) return;
 	const retainedMigrationBackupPath = pendingMigrationBackupPath(MEMORY_DB);
 	let retainedMigrationCorrupt = false;
 	let retainedMigrationStatus: string | null = null;
@@ -2434,6 +2445,7 @@ async function main() {
 			);
 			retainedMigrationCorrupt = retainedMigrationStatus === MIGRATION_VERIFY_FAILED_STATUS;
 		} catch (error) {
+			if (refuseFutureSchema(error)) return;
 			retainedMigrationReadFailed = true;
 			logger.warn(
 				"startup-recovery",
@@ -2444,7 +2456,13 @@ async function main() {
 	}
 
 	const initResult =
-		retainedMigrationCorrupt || retainedMigrationReadFailed ? null : await owner.initialize(AGENTS_DIR);
+		retainedMigrationCorrupt || retainedMigrationReadFailed
+			? null
+			: await owner.initialize(AGENTS_DIR).catch((error: unknown) => {
+					if (!refuseFutureSchema(error)) throw error;
+					return null;
+				});
+	if (schemaRefusal !== null) return;
 	const initExtensionPath = initResult?.extensionPath ?? getVectorRuntimeStatus().extensionPath ?? "builtin:sqlite-vec";
 	const deferredMigrationVerification = initResult?.deferredMigrationVerification === true;
 	if (retainedMigrationCorrupt) {

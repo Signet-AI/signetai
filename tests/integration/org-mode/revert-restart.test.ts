@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
+import { storedTranscript } from "../../../platform/daemon/test-support/transcript-evidence";
 import { isTailnetAddress } from "../../../platform/core/src/network";
 import { resolveWorkspaceLayout } from "../../../platform/core/src/workspace-layout";
 import {
@@ -63,13 +64,17 @@ function watch(url: string, credential: Credential = {}) {
 	};
 }
 
-function query<T>(daemon: OrgDaemon, sql: string, ...args: string[]): T[] {
+function inDb<T>(daemon: OrgDaemon, read: (db: Database) => T): T {
 	const db = new Database(resolveWorkspaceLayout(daemon.workspace).database, { readonly: true });
 	try {
-		return db.query(sql).all(...args) as T[];
+		return read(db);
 	} finally {
 		db.close();
 	}
+}
+
+function query<T>(daemon: OrgDaemon, sql: string, ...args: string[]): T[] {
+	return inDb(daemon, (db) => db.query(sql).all(...args) as T[]);
 }
 
 for (const phase of PHASES)
@@ -222,11 +227,7 @@ for (const phase of PHASES)
 					),
 				).toEqual([]);
 				const content =
-					query<{ content: string }>(
-						daemon,
-						"SELECT content FROM session_transcripts WHERE agent_id='default' AND session_key=?",
-						sessionKey,
-					)[0]?.content ?? "";
+					inDb(daemon, (db) => storedTranscript(db, "agent_id='default' AND session_key=?", sessionKey)) ?? "";
 				const positions = admitted.map((text) => content.indexOf(text));
 				for (const [index, text] of admitted.entries()) {
 					expect(positions[index], text).toBeGreaterThanOrEqual(0);

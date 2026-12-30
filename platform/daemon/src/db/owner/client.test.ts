@@ -953,6 +953,29 @@ describe("DB owner client", () => {
 		}
 	});
 
+	test("a future database fails initialization without retrying or changing bytes", async () => {
+		const database = makeDb();
+		directory = database.directory;
+		const connection = openConnection(database.path, {
+			now: new Date().toISOString(),
+			networkFilesystem: true,
+			deferMigrations: true,
+		});
+		try {
+			connection.exec("INSERT INTO schema_migrations VALUES (206,'now','future')");
+		} finally {
+			connection.close();
+		}
+		const before = readFileSync(database.path);
+		client = createDbOwnerClient({ dbPath: database.path });
+		const refusal = { code: "DB_SCHEMA_TOO_NEW", message: expect.stringContaining("Update Signet") };
+		await expect(client.initialize()).rejects.toMatchObject(refusal);
+		const generation = client.health().generation;
+		await expect(client.start()).rejects.toMatchObject(refusal);
+		expect(client.health()).toMatchObject({ generation, state: "failed", databaseReady: false });
+		expect(readFileSync(database.path).equals(before)).toBe(true);
+	});
+
 	test("publishes protocol readiness before synchronous database startup", async () => {
 		const database = makeDb();
 		directory = database.directory;

@@ -1,6 +1,7 @@
 import type { Principal } from "../../auth/principal";
 import {
 	HookUploadBusy,
+	hookUploadCapturedAt,
 	hookUploadScope,
 	hookUploadStaging,
 	hookUploadResult,
@@ -538,12 +539,12 @@ async function getSessionGapSummary(scope: ReadScope): Promise<string | undefine
 		}>(
 			await getDbOwner(),
 			`WITH last_session AS (
-				SELECT MAX(st.completed_at) AS last_end FROM session_transcripts st WHERE 1 = 1${sessions.sql}
+				SELECT MAX(st.completed_at) AS last_end FROM session_transcripts st WHERE st.turn_storage <> 2${sessions.sql}
 			)
 			SELECT
 				last_end,
 				(SELECT COUNT(*) FROM memories m WHERE m.created_at > last_end AND m.is_deleted = 0${memories.sql}) AS memory_count,
-				(SELECT COUNT(*) FROM session_transcripts st WHERE st.completed_at > last_end${sessions.sql}) AS session_count
+				(SELECT COUNT(*) FROM session_transcripts st WHERE st.completed_at > last_end AND st.turn_storage <> 2${sessions.sql}) AS session_count
 			FROM last_session`,
 			[...sessions.args, ...memories.args, ...sessions.args],
 			{
@@ -2172,7 +2173,9 @@ async function captureSessionEndEvidence(
 ): Promise<SessionEndResponse> {
 	const sessionKey = req.sessionKey || req.sessionId;
 	const agentId = resolveAgentId({ agentId: req.agentId, sessionKey });
-	const capturedAt = req.capturedAt ?? new Date().toISOString();
+	const capturedAt = upload
+		? hookUploadCapturedAt(upload, req.capturedAt)
+		: (req.capturedAt ?? new Date().toISOString());
 	await ensureAgentRegistered(agentId);
 	const rawTranscript = req.transcriptPath ? "" : (req.transcript ?? "");
 	const transcript = rawTranscript ? normalizeSessionTranscript(req.harness, rawTranscript) : "";
@@ -2521,12 +2524,20 @@ export async function handleCheckpointExtract(
 				});
 			}
 		}
-		if (!transcript) {
-			transcript = (await getStoredSessionTranscriptInfoAsync(req.sessionKey, agentId))?.content ?? "";
+		let available = transcript.length > 0;
+		if (!available) {
+			const stored = await getStoredSessionTranscriptInfoAsync(
+				req.sessionKey,
+				agentId,
+				getDbAccessor(),
+				undefined,
+				false,
+			);
+			available = (stored?.contentBytes ?? 0) > 0;
 			fromStore = true;
 		}
 
-		if (!transcript) {
+		if (!available) {
 			logger.info("hooks", "Checkpoint extract skipped — no transcript available", {
 				sessionKey: req.sessionKey,
 			});

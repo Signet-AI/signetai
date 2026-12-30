@@ -5,13 +5,29 @@ pub use crate::isolation_admission::{CompartmentWriteScope, classifications_for_
 use crate::maintenance_contract::{MaintenanceProjection, MaintenanceVectorStore};
 use crate::{Connection, Error, Params, Result, Rows, Value};
 
-pub const FTS_BASES: [&str; 5] = [
+pub const FTS_BASES: [&str; 6] = [
     "memories_fts",
     "memory_hints_fts",
-    "session_transcripts_fts",
+    WHOLE_TEXT_FTS,
     "memory_artifacts_fts",
     "entities_fts",
+    TURNS_FTS,
 ];
+pub(crate) const TURNS_FTS: &str = "session_transcript_turns_fts";
+const WHOLE_TEXT_FTS: &str = "session_transcripts_fts";
+const TURN_HEAD_SCOPE: [&str; 5] = [
+    "agent_id",
+    "session_key",
+    "project",
+    "compartment_id",
+    "source_id",
+];
+
+pub(crate) fn visible_turn_sql(part: &str, head: &str) -> String {
+    format!(
+        "{part}.revision<={head}.turn_revision AND {part}.revision<>{head}.turn_canceled AND ({part}.retired IS NULL OR {part}.retired>{head}.turn_revision OR {part}.retired={head}.turn_canceled)"
+    )
+}
 
 pub fn fts_source(base: &str) -> Result<(&'static str, &'static [&'static str])> {
     match base {
@@ -20,6 +36,7 @@ pub fn fts_source(base: &str) -> Result<(&'static str, &'static [&'static str])>
         "session_transcripts_fts" => Ok(("session_transcripts", &["content"])),
         "memory_artifacts_fts" => Ok(("memory_artifacts", &["content", "source_path"])),
         "entities_fts" => Ok(("entities", &["name", "canonical_name"])),
+        TURNS_FTS => Ok(("session_transcript_turns", &["content"])),
         _ => Err(Error::Invalid("Invalid FTS base".into())),
     }
 }
@@ -89,11 +106,35 @@ pub fn validate_compartment(c: i64) -> Result<i64> {
     Ok(c)
 }
 
+const COPIES_FTS: &str = "memory_artifacts_fts";
+
+type IndexedText = (&'static str, fn(&str) -> String);
+
+fn indexed_text(base: &str, fields: &BTreeSet<String>) -> Option<IndexedText> {
+    match base {
+        WHOLE_TEXT_FTS if fields.contains("turn_storage") => {
+            Some(("turn_storage", |row| format!("{row}.turn_storage=0")))
+        }
+        COPIES_FTS if fields.contains("copy_kept") => Some(("source_kind", |row| {
+            format!("({row}.source_kind<>'transcript' OR {row}.content<>'')")
+        })),
+        _ => None,
+    }
+}
+
+fn whole_text_condition(base: &str, fields: &BTreeSet<String>, row: &str) -> String {
+    indexed_text(base, fields)
+        .map_or_else(String::new, |(_, stored)| format!(" AND {}", stored(row)))
+}
+
 pub fn install_compartment_fts(
     conn: &mut dyn Connection,
     base: &str,
     c: Option<i64>,
 ) -> Result<()> {
+    if base == TURNS_FTS {
+        return Ok(());
+    }
     let Some(schema) = definition(conn, base)? else {
         return Ok(());
     };
@@ -105,10 +146,14 @@ pub fn install_compartment_fts(
     if c.is_some() {
         conn.execute_batch(&rename_virtual(&schema, "IF NOT EXISTS ", &name)?)?;
     }
+    let fields = columns(conn, table)?;
+    let storage =
+        indexed_text(base, &fields).map_or_else(String::new, |(column, _)| format!(",{column}"));
     let condition = |row: &str| {
         format!(
-            "{row}.compartment_id IS {}",
-            c.map_or_else(|| "NULL".into(), |c| c.to_string())
+            "{row}.compartment_id IS {}{}",
+            c.map_or_else(|| "NULL".into(), |c| c.to_string()),
+            whole_text_condition(base, &fields, row)
         )
     };
     let names = cols.join(", ");
@@ -127,7 +172,7 @@ pub fn install_compartment_fts(
  INSERT INTO {name}(rowid, {names}) VALUES(new.rowid, {}); END;
  CREATE TRIGGER {name}_ad AFTER DELETE ON {table} WHEN {} BEGIN
  INSERT INTO {name}({name}, rowid, {names}) VALUES('delete', old.rowid, {}); END;
- CREATE TRIGGER {name}_au AFTER UPDATE OF {names},compartment_id ON {table} BEGIN
+ CREATE TRIGGER {name}_au AFTER UPDATE OF {names},compartment_id{storage} ON {table} BEGIN
  INSERT INTO {name}({name}, rowid, {names}) SELECT 'delete', old.rowid, {} WHERE {};
  INSERT INTO {name}(rowid, {names}) SELECT new.rowid, {} WHERE {}; END;
  ",
@@ -145,7 +190,7 @@ pub fn install_compartment_fts(
 pub fn rebuild_base_compartment_fts(conn: &mut dyn Connection) -> Result<()> {
     for base in FTS_BASES {
         let (table, cols) = fts_source(base)?;
-        if !exists(conn, base)? {
+        if base == TURNS_FTS || !exists(conn, base)? {
             continue;
         }
         let triggers = query(
@@ -169,7 +214,8 @@ pub fn rebuild_base_compartment_fts(conn: &mut dyn Connection) -> Result<()> {
         }
         install_compartment_fts(conn, base, None)?;
         let names = cols.join(",");
-        conn.execute_batch(&format!("INSERT INTO {base}({base}) VALUES('delete-all'); INSERT INTO {base}(rowid,{names}) SELECT rowid,{names} FROM {table} WHERE compartment_id IS NULL"))?;
+        let stored = whole_text_condition(base, &columns(conn, table)?, table);
+        conn.execute_batch(&format!("INSERT INTO {base}({base}) VALUES('delete-all'); INSERT INTO {base}(rowid,{names}) SELECT rowid,{names} FROM {table} WHERE compartment_id IS NULL{stored}"))?;
     }
     if exists(conn, "memories_fts_state")? {
         conn.execute_batch("UPDATE memories_fts_state SET memory_count=(SELECT COUNT(*) FROM memories WHERE compartment_id IS NULL), indexed_count=(SELECT COUNT(*) FROM memories_fts_docsize)")?;
@@ -214,7 +260,8 @@ pub fn rebuild_compartment_fts_shards(conn: &mut dyn Connection) -> Result<()> {
             install_compartment_fts(conn, base, Some(c))?;
             let shard = format!("{base}__c{c}");
             let names = cols.join(",");
-            conn.execute_batch(&format!("INSERT INTO {shard}({shard}) VALUES('delete-all');INSERT INTO {shard}(rowid,{names}) SELECT rowid,{names} FROM {table} WHERE compartment_id={}", validate_compartment(c)?))?;
+            let stored = whole_text_condition(base, &columns(conn, table)?, table);
+            conn.execute_batch(&format!("INSERT INTO {shard}({shard}) VALUES('delete-all');INSERT INTO {shard}(rowid,{names}) SELECT rowid,{names} FROM {table} WHERE compartment_id={}{stored}", validate_compartment(c)?))?;
         }
     }
     Ok(())
@@ -314,6 +361,12 @@ pub fn compartment_for_write(
 pub fn fts_source_ready(conn: &mut dyn Connection, base: &str) -> Result<bool> {
     let (table, cols) = fts_source(base)?;
     let fields = columns(conn, table)?;
+    if base == TURNS_FTS {
+        let head = columns(conn, "session_transcripts")?;
+        return Ok(fields.contains("content")
+            && head.contains("turn_indexed_part")
+            && TURN_HEAD_SCOPE.iter().all(|c| head.contains(*c)));
+    }
     if !cols
         .iter()
         .chain(["agent_id", "compartment_id"].iter())
@@ -342,7 +395,14 @@ pub fn fts_admission_rows_sql(
     let (table, cols) = fts_source(base)?;
     let fields = columns(conn, table)?;
     let hints = base == "memory_hints_fts";
-    let parent = if hints { "m" } else { "r" };
+    let turns = base == TURNS_FTS;
+    let row = if turns { "h" } else { "r" };
+    let fields = if turns {
+        columns(conn, "session_transcripts")?
+    } else {
+        fields
+    };
+    let parent = if hints { "m" } else { row };
     let parent_fields = if hints {
         columns(conn, "memories")?
     } else {
@@ -353,7 +413,7 @@ pub fn fts_admission_rows_sql(
         && columns(conn, "org_jobs")?.contains("params_json")
         && !query(conn, &crate::read_scope::removals_pending_sql(), &[])?.is_empty();
     let own = in_flight_classification_jobs_sql(
-        "r",
+        row,
         &ClassificationColumns {
             memory: Some(if base == "memories_fts" {
                 Some("id")
@@ -409,15 +469,26 @@ pub fn fts_admission_rows_sql(
     } else {
         "NULL".into()
     };
-    let names = cols
-        .iter()
-        .map(|c| format!("r.{c}"))
-        .collect::<Vec<_>>()
-        .join(",");
+    let names = if turns {
+        format!(
+            "r.id rowid,{} content",
+            crate::turn_text::uncut_text_sql("r")
+        )
+    } else {
+        cols.iter()
+            .fold("r.rowid".to_owned(), |names, c| format!("{names},r.{c}"))
+    };
     let join = if hints {
         " JOIN memories m ON m.id=r.memory_id AND m.agent_id=r.agent_id"
+    } else if turns {
+        " JOIN session_transcripts h ON h.agent_id=r.agent_id AND h.session_key=r.session_key"
     } else {
         ""
+    };
+    let stored = if turns {
+        format!(" AND h.turn_storage=1 AND {}", visible_turn_sql("r", "h"))
+    } else {
+        whole_text_condition(base, &fields, "r")
     };
     let preparation = if job == "NULL" {
         String::new()
@@ -425,13 +496,21 @@ pub fn fts_admission_rows_sql(
         format!(" JOIN fts_shard_repairs _fts_build ON _fts_build.base='{base}'")
     };
     Ok(format!(
-        "SELECT r.rowid,{names},r.agent_id,{visibility} visibility,{project} project,{parent}.compartment_id,r.compartment_id embedding_compartment_id,{jobs} in_flight_jobs,0 recall_kind FROM {table} r{join}{preparation} WHERE r.agent_id IS NOT NULL AND length(r.agent_id)>0 AND ({condition})"
+        "SELECT {names},r.agent_id,{visibility} visibility,{project} project,{parent}.compartment_id,{row}.compartment_id embedding_compartment_id,{jobs} in_flight_jobs,0 recall_kind FROM {table} r{join}{preparation} WHERE r.agent_id IS NOT NULL AND length(r.agent_id)>0{stored} AND ({condition})"
     ))
 }
 
 pub fn admission_fingerprint(alias: &str) -> String {
     format!(
         "json_array({alias}.agent_id,{alias}.visibility,{alias}.project,{alias}.compartment_id,{alias}.embedding_compartment_id,json({alias}.in_flight_jobs),{alias}.recall_kind)"
+    )
+}
+
+fn turn_heads_journal_sql(whole_text_rows: &str, condition: &str) -> String {
+    let heads = whole_text_rows.replace(" AND r.turn_storage=0", " AND r.turn_storage=1");
+    format!(
+        "INSERT INTO fts_shard_dirty(base,rowid) SELECT '{TURNS_FTS}',-r.rowid FROM session_transcripts r WHERE r.turn_storage=1 AND ({condition}) ON CONFLICT(base,rowid) DO UPDATE SET rowid=excluded.rowid;INSERT OR IGNORE INTO fts_shard_pending_rows(base,rowid,fingerprint,agent_id,visibility,project,compartment_id,embedding_compartment_id,in_flight_jobs) SELECT '{TURNS_FTS}',-r.rowid,{},r.agent_id,r.visibility,r.project,r.compartment_id,r.embedding_compartment_id,r.in_flight_jobs FROM ({heads}) r WHERE 1 ON CONFLICT(base,rowid,fingerprint) DO NOTHING;",
+        admission_fingerprint("r")
     )
 }
 
@@ -483,9 +562,15 @@ pub fn initialize_fts_partition_repairs(conn: &mut dyn Connection) -> Result<()>
         {
             continue;
         }
-        conn.execute_batch(&format!("INSERT OR IGNORE INTO fts_shard_dirty SELECT '{base}',rowid FROM {table};INSERT OR IGNORE INTO fts_shard_dirty SELECT base,rowid FROM fts_shard_members WHERE base='{base}';"))?;
-        let sql = fts_pending_rows_sql(conn, base, "1")?;
-        conn.execute_batch(&sql)?;
+        if base == TURNS_FTS {
+            let heads = fts_admission_rows_sql(conn, WHOLE_TEXT_FTS, "1", "NULL", false)?;
+            let journal = turn_heads_journal_sql(&heads, "1");
+            conn.execute_batch(&format!("UPDATE session_transcripts SET turn_indexed_revision=0,turn_indexed_part=0 WHERE turn_storage=1;{journal}"))?;
+        } else {
+            conn.execute_batch(&format!("INSERT OR IGNORE INTO fts_shard_dirty SELECT '{base}',rowid FROM {table};INSERT OR IGNORE INTO fts_shard_dirty SELECT base,rowid FROM fts_shard_members WHERE base='{base}';"))?;
+            let sql = fts_pending_rows_sql(conn, base, "1")?;
+            conn.execute_batch(&sql)?;
+        }
         run(
             conn,
             "UPDATE fts_shard_keys SET retired_generation=0 WHERE base=?",
@@ -498,6 +583,44 @@ pub fn initialize_fts_partition_repairs(conn: &mut dyn Connection) -> Result<()>
         )?;
     }
     Ok(())
+}
+
+fn turn_admission_triggers(journal: &str) -> [(String, String); 3] {
+    let changed = |columns: &[&str]| {
+        columns
+            .iter()
+            .map(|column| format!("old.{column} IS NOT new.{column}"))
+            .collect::<Vec<_>>()
+            .join(" OR ")
+    };
+    let moved = changed(&TURN_HEAD_SCOPE);
+    let published = changed(&["turn_storage", "turn_revision"]);
+    let scope = TURN_HEAD_SCOPE.join(",");
+    [
+        (
+            "ad",
+            format!(
+                "AFTER DELETE ON session_transcript_turns WHEN EXISTS(SELECT 1 FROM fts_shard_members WHERE base='{TURNS_FTS}' AND rowid=old.id) BEGIN INSERT INTO fts_shard_dirty(base,rowid) VALUES('{TURNS_FTS}',old.id) ON CONFLICT(base,rowid) DO UPDATE SET rowid=excluded.rowid; END"
+            ),
+        ),
+        (
+            "parent_au",
+            format!(
+                "AFTER UPDATE OF {scope},turn_storage,turn_revision ON session_transcripts WHEN (old.turn_storage=1 OR new.turn_storage=1) AND ({moved} OR {published}) BEGIN UPDATE session_transcripts SET turn_indexed_revision=0,turn_indexed_part=0 WHERE rowid=new.rowid AND ({moved});DELETE FROM fts_shard_dirty WHERE base='{TURNS_FTS}' AND rowid=-new.rowid AND new.turn_storage<>1;{journal} END"
+            ),
+        ),
+        (
+            "parent_ad",
+            format!(
+                "AFTER DELETE ON session_transcripts BEGIN DELETE FROM fts_shard_dirty WHERE base='{TURNS_FTS}' AND rowid=-old.rowid; END"
+            ),
+        ),
+    ]
+    .map(|(suffix, body)| {
+        let name = format!("fts_admission_{TURNS_FTS}_{suffix}");
+        let sql = format!("CREATE TRIGGER {name} {body}");
+        (name, sql)
+    })
 }
 
 pub fn install_fts_admission_triggers(conn: &mut dyn Connection) -> Result<()> {
@@ -518,7 +641,16 @@ pub fn install_fts_admission_triggers(conn: &mut dyn Connection) -> Result<()> {
         if !exists(conn, table)? || !exists(conn, base)? || !fts_source_ready(conn, base)? {
             continue;
         }
+        if base == TURNS_FTS {
+            let changed = "r.rowid=new.rowid";
+            let heads = fts_admission_rows_sql(conn, WHOLE_TEXT_FTS, changed, "NULL", false)?;
+            expected.extend(turn_admission_triggers(&turn_heads_journal_sql(
+                &heads, changed,
+            )));
+            continue;
+        }
         let fields = columns(conn, table)?;
+        let stored = indexed_text(base, &fields);
         let mut updates = Vec::new();
         for col in cols.iter().copied().chain([
             "id",
@@ -533,6 +665,9 @@ pub fn install_fts_admission_triggers(conn: &mut dyn Connection) -> Result<()> {
             if fields.contains(col) && !updates.contains(&col) {
                 updates.push(col);
             }
+        }
+        if let Some((column, _)) = stored {
+            updates.push(column);
         }
         for (suffix, event, rows) in [
             ("ai", "INSERT".into(), vec!["new"]),
@@ -554,10 +689,14 @@ pub fn install_fts_admission_triggers(conn: &mut dyn Connection) -> Result<()> {
                 .map(|r| dirty(format!("VALUES('{base}',{r}.rowid)")))
                 .collect::<String>();
             let pending = fts_pending_rows_sql(conn, base, &format!("r.rowid IN ({changed})"))?;
+            let when = stored.map_or_else(String::new, |(_, stored)| {
+                let rows: Vec<String> = rows.iter().map(|r| stored(r)).collect();
+                format!(" WHEN {}", rows.join(" OR "))
+            });
             expected.push((
                 name.clone(),
                 format!(
-                    "CREATE TRIGGER {name} AFTER {event} ON {table} BEGIN {writes}{pending} END"
+                    "CREATE TRIGGER {name} AFTER {event} ON {table}{when} BEGIN {writes}{pending} END"
                 ),
             ));
         }

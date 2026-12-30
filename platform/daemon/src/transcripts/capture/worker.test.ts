@@ -1,3 +1,4 @@
+import { transcriptPlaces } from "../../../test-support/transcript-evidence";
 import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
@@ -60,6 +61,7 @@ import * as contentClient from "../content/client";
 import { runContentCompute, type ContentComputeRequest, type ContentComputeResult } from "../content/compute";
 import { reportSkillInvocation } from "./skill-invocations";
 import { deleteSessionTranscript, updateTranscriptLifecycle } from "../store/lifecycle";
+import { copyTextSql, transcriptTextSql } from "../store/transcript-reader";
 
 interface HandleRead {
 	read(
@@ -188,7 +190,9 @@ describe("transcript capture worker", () => {
 		);
 		const stored = await getDbAccessor().withReadDbAsync((db) =>
 			db
-				.prepare("SELECT content FROM session_transcripts WHERE agent_id = ? AND session_key = ?")
+				.prepare(
+					`SELECT ${transcriptTextSql("t")} AS content FROM session_transcripts t WHERE agent_id = ? AND session_key = ?`,
+				)
 				.get("agent-a", "durable-prompt"),
 		);
 		expect(stored).toEqual({ content: "User: The amber telescope survives a restart." });
@@ -324,13 +328,17 @@ describe("transcript capture worker", () => {
 	const liveArtifact = (sessionKey: string) =>
 		getDbAccessor().withReadDb((db) =>
 			db
-				.prepare("SELECT content FROM memory_artifacts WHERE source_kind = 'transcript' AND session_key = ?")
+				.prepare(
+					`SELECT ${copyTextSql("artifact", "memory_artifacts")} AS content FROM memory_artifacts WHERE source_kind = 'transcript' AND session_key = ?`,
+				)
 				.get(sessionKey),
 		) as { content: string } | null;
 	const storedTranscript = (sessionKey: string) =>
 		getDbAccessor().withReadDb((db) =>
 			db
-				.prepare("SELECT content FROM session_transcripts WHERE agent_id = ? AND session_key = ?")
+				.prepare(
+					`SELECT ${transcriptTextSql("t")} AS content FROM session_transcripts t WHERE agent_id = ? AND session_key = ?`,
+				)
 				.get("agent-a", sessionKey),
 		) as { content: string } | null;
 	const liveJob = (id: string) =>
@@ -556,7 +564,7 @@ describe("transcript capture worker", () => {
 		const artifacts = getDbAccessor().withReadDb((db) =>
 			db
 				.prepare(
-					"SELECT agent_id, content FROM memory_artifacts WHERE source_kind = 'transcript' AND session_key = 'shared-key' ORDER BY agent_id",
+					`SELECT agent_id, ${copyTextSql("artifact", "memory_artifacts")} AS content FROM memory_artifacts WHERE source_kind = 'transcript' AND session_key = 'shared-key' ORDER BY agent_id`,
 				)
 				.all(),
 		);
@@ -731,7 +739,11 @@ describe("transcript capture worker", () => {
 			content: "User: Kept before the backlog.\nUser: Kept after the backlog drained.",
 		});
 		const other = getDbAccessor().withReadDb((db) =>
-			db.prepare("SELECT content FROM session_transcripts WHERE agent_id = 'agent-b' AND session_key = 'budget'").get(),
+			db
+				.prepare(
+					`SELECT ${transcriptTextSql("t")} AS content FROM session_transcripts t WHERE agent_id = 'agent-b' AND session_key = 'budget'`,
+				)
+				.get(),
 		);
 		expect(other).toEqual({ content: "User: Another agent keeps its own budget." });
 		const left = liveRows();
@@ -932,7 +944,11 @@ describe("transcript capture worker", () => {
 		expect(readFileSync(join(dir, "memory", "pi", "transcripts", "transcript.jsonl"), "utf8")).toContain("second");
 		expect(
 			await getDbAccessor().withReadDbAsync((db) =>
-				db.prepare("SELECT content FROM memory_artifacts WHERE source_kind = 'transcript' LIMIT 1").get(),
+				db
+					.prepare(
+						`SELECT ${copyTextSql("artifact", "memory_artifacts")} AS content FROM memory_artifacts WHERE source_kind = 'transcript' LIMIT 1`,
+					)
+					.get(),
 			),
 		).toMatchObject({ content: expect.stringContaining("second") });
 
@@ -953,7 +969,11 @@ describe("transcript capture worker", () => {
 		expect(readFileSync(join(dir, "memory", "pi", "transcripts", "transcript.jsonl"), "utf8")).toContain("second");
 		expect(
 			await getDbAccessor().withReadDbAsync((db) =>
-				db.prepare("SELECT content FROM memory_artifacts WHERE source_kind = 'transcript' LIMIT 1").get(),
+				db
+					.prepare(
+						`SELECT ${copyTextSql("artifact", "memory_artifacts")} AS content FROM memory_artifacts WHERE source_kind = 'transcript' LIMIT 1`,
+					)
+					.get(),
 			),
 		).toMatchObject({ content: expect.stringContaining("second") });
 	});
@@ -1178,7 +1198,9 @@ describe("transcript capture worker", () => {
 		const stored = await getDbAccessor().withReadDbAsync(
 			(db) =>
 				db
-					.prepare("SELECT content FROM session_transcripts WHERE agent_id = ? AND session_key = ?")
+					.prepare(
+						`SELECT ${transcriptTextSql("t")} AS content FROM session_transcripts t WHERE agent_id = ? AND session_key = ?`,
+					)
 					.get("agent-a", "stale-session") as { content: string } | undefined,
 		);
 		expect(stored?.content).toContain("second");
@@ -1246,6 +1268,46 @@ describe("transcript capture worker", () => {
 		expect(canonical).not.toContain('"source_format":"live"');
 	});
 
+	it.each([
+		["everything", [], ""],
+		["less", [["user", "only the file has this"]], "only the file has this"],
+	] as const)("keeps the text of a capture when its completed session holds %s", async (_name, extra, kept) => {
+		const sourcePath = join(sources, "completed-elsewhere.jsonl");
+		const turns = [
+			["user", "first question"],
+			["assistant", "first answer"],
+		] as const;
+		await upsertSessionTranscriptAsync(
+			"completed-elsewhere",
+			"User: first question\nAssistant: first answer",
+			"pi",
+			"/repo",
+			"agent-a",
+			"2026-06-20T10:00:00.000Z",
+			getDbAccessor(),
+			{ completedAt: "2026-06-20T10:00:00.000Z" },
+		);
+		writeFileSync(sourcePath, `${jsonlTranscript([...turns, ...extra])}\n`, "utf8");
+		await enqueueTranscriptCaptureJob(getDbAccessor(), {
+			basePath: dir,
+			workspaceRoots: [dir],
+			agentId: "agent-a",
+			harness: "pi",
+			sessionKey: "completed-elsewhere",
+			sessionId: "completed-elsewhere",
+			project: "/repo",
+			transcript: "",
+			transcriptPath: sourcePath,
+			capturedAt: "2026-06-20T10:01:00.000Z",
+			endedAt: "2026-06-20T10:01:00.000Z",
+		});
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		const artifact = await getDbAccessor().withReadDbAsync((db) =>
+			db.prepare("SELECT content FROM memory_artifacts WHERE session_key = 'completed-elsewhere'").get(),
+		);
+		expect(artifact).toEqual({ content: kept ? expect.stringContaining(kept) : "" });
+	});
+
 	it("indexes the live prompts that the source capture keeps", async () => {
 		const sourcePath = join(sources, "kept-live.jsonl");
 		for (const userMessage of ["first question", "cancelled prompt", "second question"]) {
@@ -1292,9 +1354,11 @@ describe("transcript capture worker", () => {
 		expect(canonical).toContain('"content":"second answer"');
 		const artifact = await getDbAccessor().withReadDbAsync(
 			(db) =>
-				db.prepare("SELECT content FROM memory_artifacts WHERE source_kind = 'transcript' LIMIT 1").get() as
-					| { content: string }
-					| undefined,
+				db
+					.prepare(
+						`SELECT ${copyTextSql("artifact", "memory_artifacts")} AS content FROM memory_artifacts WHERE source_kind = 'transcript' LIMIT 1`,
+					)
+					.get() as { content: string } | undefined,
 		);
 		expect(artifact?.content).toBe(
 			[
@@ -1761,26 +1825,10 @@ describe("transcript capture worker", () => {
 				.map((line) => JSON.parse(line))
 				.filter((record) => record.session_key === "held-turn" && record.content === gap);
 			expect(gapRecords).toMatchObject([{ seq: 2, role: "user", synthetic: "capture_gap", capture_id: held }]);
-			const indexed = getDbAccessor().withReadDb((db) => {
-				const tables = db
-					.prepare(
-						"SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'session_transcripts_fts%' AND sql LIKE '%fts5%'",
-					)
-					.all() as { name: string }[];
-				return tables.reduce(
-					(hits, { name }) =>
-						hits +
-						((
-							db
-								.prepare(`SELECT COUNT(*) AS hits FROM "${name}" WHERE "${name}" MATCH ?`)
-								.get('"turn not captured"') as {
-								hits: number;
-							}
-						).hits ?? 0),
-					0,
-				);
+			getDbAccessor().withReadDb((db) => {
+				expect(transcriptPlaces(db, "Later question")).not.toEqual([]);
+				expect(transcriptPlaces(db, "turn not captured")).toEqual([]);
 			});
-			expect(indexed).toBe(0);
 			const dreamingInput = getDbAccessor().withReadDb((db) => readEpisodicTranscript(db, "agent-a", "held-turn"));
 			expect(dreamingInput?.content).toBe(
 				"User: Opening question.\nAssistant: Reply in held-turn.\nUser: Later question.",
@@ -2206,7 +2254,9 @@ describe("transcript capture worker", () => {
 		});
 		expect(Math.max(...blocks)).toBeLessThan(200);
 		const stored = getDbAccessor().withReadDb((db) =>
-			db.prepare("SELECT content FROM session_transcripts WHERE session_key = ?").get("short-lines"),
+			db
+				.prepare(`SELECT ${transcriptTextSql("t")} AS content FROM session_transcripts t WHERE session_key = ?`)
+				.get("short-lines"),
 		) as { content: string };
 		expect(stored.content).toBe(raw.slice(0, -1));
 	}, 60_000);
@@ -2349,7 +2399,11 @@ describe("transcript capture worker", () => {
 			expect(capturedJob(id)).toMatchObject({ status: "completed" });
 		}
 		const row = getDbAccessor().withReadDb((db) =>
-			db.prepare("SELECT content, completed_at FROM session_transcripts WHERE session_key = 'ended'").get(),
+			db
+				.prepare(
+					`SELECT ${transcriptTextSql("t")} AS content, completed_at FROM session_transcripts t WHERE session_key = 'ended'`,
+				)
+				.get(),
 		);
 		expect(row).toEqual({ content: stored, completed_at: "2026-06-20T13:00:00.000Z" });
 	});
@@ -2375,7 +2429,9 @@ describe("transcript capture worker", () => {
 			expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
 			expect(capturedJob(id)).toMatchObject({ status: "completed" });
 			return getDbAccessor().withReadDb((db) =>
-				db.prepare("SELECT content FROM session_transcripts WHERE session_key = ?").get(session),
+				db
+					.prepare(`SELECT ${transcriptTextSql("t")} AS content FROM session_transcripts t WHERE session_key = ?`)
+					.get(session),
 			);
 		};
 		const line = (role: string, content: unknown): string =>
@@ -2506,7 +2562,9 @@ describe("transcript capture worker", () => {
 		}
 		expect(row()).toEqual({ status: "completed", attempts: 1, error: null });
 		const stored = getDbAccessor().withReadDb((db) =>
-			db.prepare("SELECT content FROM session_transcripts WHERE session_key = ?").all("restarted"),
+			db
+				.prepare(`SELECT ${transcriptTextSql("t")} AS content FROM session_transcripts t WHERE session_key = ?`)
+				.all("restarted"),
 		) as Array<{ content: string }>;
 		expect(stored).toHaveLength(1);
 		expect(stored[0]?.content).toBe(raw.slice(0, -1));
@@ -2623,7 +2681,9 @@ describe("transcript capture worker", () => {
 		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
 		expect(row()).toEqual({ status: "completed", attempts: 1, error: null });
 		const stored = getDbAccessor().withReadDb((db) =>
-			db.prepare("SELECT content FROM session_transcripts WHERE session_key = ?").get("poison"),
+			db
+				.prepare(`SELECT ${transcriptTextSql("t")} AS content FROM session_transcripts t WHERE session_key = ?`)
+				.get("poison"),
 		) as { content: string };
 		expect(stored.content).toContain("later turn");
 	});
@@ -3326,7 +3386,6 @@ describe("transcript capture worker", () => {
 			source: { path: `signet-upload:${upload.fileId}`, sizeBytes: body.length, mtimeMs: 0 },
 			sourceIdentity: "hashless-finalized",
 			sourceSha256: digest(body),
-			stored: null,
 			id: crypto.randomUUID(),
 			createdAt: new Date().toISOString(),
 			maxAttempts: 3,
@@ -3437,15 +3496,13 @@ describe("transcript capture worker", () => {
 			source: { path: `signet-upload:${upload.fileId}`, sizeBytes: body.length, mtimeMs: 0 },
 			sourceIdentity: "record-cap",
 			sourceSha256: digest(body),
-			stored: null,
 			id: crypto.randomUUID(),
 			createdAt: new Date().toISOString(),
 			maxAttempts: 3,
 			comparison: {
 				headUploadId: head,
 				headGeneration: 1,
-				prefixSha256: null,
-				prefixBytes: 0,
+				prefixStamp: null,
 				result: "record_too_large" as const,
 			},
 		};
@@ -3502,7 +3559,9 @@ describe("transcript capture worker", () => {
 		const stored = () =>
 			getDbAccessor().withReadDbAsync((db) =>
 				db
-					.prepare("SELECT content FROM session_transcripts WHERE agent_id = 'agent-a' AND session_key = 'healthy'")
+					.prepare(
+						`SELECT ${transcriptTextSql("t")} AS content FROM session_transcripts t WHERE agent_id = 'agent-a' AND session_key = 'healthy'`,
+					)
 					.get(),
 			);
 		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir, () => [dir]);
@@ -3547,7 +3606,9 @@ describe("transcript capture worker", () => {
 		expect(
 			await getDbAccessor().withReadDbAsync((db) =>
 				db
-					.prepare("SELECT content FROM session_transcripts WHERE agent_id = 'agent-a' AND session_key = 'interactive'")
+					.prepare(
+						`SELECT ${transcriptTextSql("t")} AS content FROM session_transcripts t WHERE agent_id = 'agent-a' AND session_key = 'interactive'`,
+					)
 					.get(),
 			),
 		).toEqual({ content: "User: Opened the session.\nUser: Typed while the backlog drains." });
@@ -3841,7 +3902,9 @@ describe("transcript capture worker", () => {
 		expect(
 			await getDbAccessor().withReadDbAsync((db) =>
 				db
-					.prepare("SELECT content FROM session_transcripts WHERE agent_id = 'agent-a' AND session_key = ?")
+					.prepare(
+						`SELECT ${transcriptTextSql("t")} AS content FROM session_transcripts t WHERE agent_id = 'agent-a' AND session_key = ?`,
+					)
 					.get(session),
 			),
 		).toEqual({ content: "User: new array turn\nAssistant: new reply" });
@@ -3891,7 +3954,9 @@ describe("transcript capture worker", () => {
 		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
 		expect(capturedJob(id)).toMatchObject({ status: "completed" });
 		const row = getDbAccessor().withReadDb((db) =>
-			db.prepare("SELECT content FROM session_transcripts WHERE session_key = ?").get(session),
+			db
+				.prepare(`SELECT ${transcriptTextSql("t")} AS content FROM session_transcripts t WHERE session_key = ?`)
+				.get(session),
 		);
 		expect(row).toEqual({ content: "User: new question" });
 	});
@@ -3923,10 +3988,294 @@ describe("transcript capture worker", () => {
 		});
 		if (!id) throw new Error("expected a capture job");
 		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
-		const rows = await getDbAccessor().withReadDbAsync((db) =>
-			db.prepare("SELECT content FROM session_transcripts WHERE content LIKE '%deleted line%'").all(),
+		expect(await getDbAccessor().withReadDbAsync((db) => transcriptPlaces(db, "deleted line"))).toEqual([]);
+	});
+
+	for (const stored of ["committed", "uncommitted"] as const)
+		it(`an upload of a text session keeps a later ${stored} live turn once in the store and the file`, async () => {
+			const key = "text-upload";
+			const old = "User: start\nAssistant: old reply";
+			const exec = (sql: string) => getDbAccessor().withWriteTxAsync((db) => db.exec(sql));
+			await getDbAccessor().withWriteTxAsync((db) =>
+				db
+					.prepare(
+						"INSERT INTO session_transcripts(agent_id,session_key,harness,created_at,updated_at,content) VALUES ('agent-a',?,'codex','2020-01-01','2020-01-01',?)",
+					)
+					.run(key, old),
+			);
+			const upload = (transcript: string, capturedAt: string) =>
+				writeCanonicalTranscriptFromSnapshot({
+					basePath: dir,
+					agentId: "agent-a",
+					harness: "codex",
+					sessionKey: key,
+					sessionId: key,
+					transcript,
+					capturedAt,
+					transcriptPath: "signet-upload:test",
+					replaceSourceSnapshot: true,
+					projection: {
+						writeSession: true,
+						endedAt: null,
+						capturedAt,
+						preserveExistingContent: false,
+						fromStoredContent: false,
+						index: false,
+					},
+				});
+			const text = () =>
+				getDbAccessor().withReadDbAsync((db) =>
+					db.prepare("SELECT turn_storage, content FROM session_transcripts WHERE session_key = ?").get(key),
+				);
+			const file = () =>
+				readFileSync(canonicalTranscriptPath(dir, "codex"), "utf8")
+					.trim()
+					.split("\n")
+					.map((line) => JSON.parse(line).content);
+			await upload(old, "2020-01-01T00:00:00.000Z");
+			const declaredAt = new Date(Date.now() - 1).toISOString();
+			await enqueueLivePromptCapture({
+				author: { userId: null, credential: "local" },
+				basePath: dir,
+				agentId: "agent-a",
+				harness: "codex",
+				sessionKey: key,
+				project: null,
+				userMessage: "sent during the upload",
+			});
+			if (stored === "uncommitted")
+				await exec(
+					"CREATE TRIGGER refuse_text BEFORE UPDATE OF content ON session_transcripts BEGIN SELECT RAISE(ABORT, 'owner lost'); END",
+				);
+			await runTranscriptCaptureOnce(getDbAccessor(), dir);
+			expect(file()).toEqual(["start", "old reply", "sent during the upload"]);
+			if (stored === "uncommitted") await exec("DROP TRIGGER refuse_text");
+			for (let attempt = 0; attempt < 2; attempt++) {
+				await upload("User: start, corrected\nAssistant: new reply", declaredAt);
+				expect(file()).toEqual(["start, corrected", "new reply", "sent during the upload"]);
+			}
+			await exec("UPDATE transcript_capture_jobs SET updated_at = '2020-01-01'");
+			await runTranscriptCaptureOnce(getDbAccessor(), dir);
+			expect(await text()).toEqual({
+				turn_storage: 0,
+				content: "User: start, corrected\nAssistant: new reply\nUser: sent during the upload",
+			});
+			expect(file()).toEqual(["start, corrected", "new reply", "sent during the upload"]);
+			await upload("User: compacted", new Date().toISOString());
+			expect(await text()).toEqual({ turn_storage: 0, content: "User: compacted" });
+			expect(file()).toEqual(["compacted"]);
+		});
+
+	for (const storage of ["text", "rows"] as const)
+		it.each([
+			{ name: "in the upload", said: "queued", status: "completed", copies: 1, left: 0 },
+			{ name: "in an upload that is not stored yet", said: "queued", status: "failed", copies: 1, left: 1 },
+			{ name: "in an upload that failed for good", said: "queued", status: "dead", copies: 2, left: 0 },
+			{ name: "that repeats earlier words", said: "start", status: "completed", copies: 2, left: 0 },
+		])(`a ${storage} session stores a queued live turn $name $copies times`, async ({ said, status, copies, left }) => {
+			const key = "late-commit";
+			const exec = (sql: string) => getDbAccessor().withWriteTxAsync((db) => db.exec(sql));
+			const live = (userMessage: string) =>
+				enqueueLivePromptCapture({
+					author: { userId: null, credential: "local" },
+					basePath: dir,
+					agentId: "agent-a",
+					harness: "codex",
+					sessionKey: key,
+					project: null,
+					userMessage,
+				});
+			if (storage === "text")
+				await exec(
+					`INSERT INTO session_transcripts(agent_id,session_key,harness,created_at,updated_at,content) VALUES ('agent-a','${key}','codex','2020-01-01','2020-01-01','Assistant: hello')`,
+				);
+			await live("start");
+			await runTranscriptCaptureOnce(getDbAccessor(), dir);
+			const capturedAt = new Date().toISOString();
+			await Bun.sleep(2);
+			await live(said);
+			const text = said === "queued" ? "User: start\nUser: queued\nAssistant: done" : "User: start\nAssistant: done";
+			await exec(
+				`INSERT INTO transcript_capture_jobs(id,agent_id,session_key,session_id,harness,transcript,source_identity,captured_at,created_at,updated_at,status,attempts,max_attempts) VALUES ('upload','agent-a','${key}','${key}','codex','','upload:test','${capturedAt}','${capturedAt}','${capturedAt}','failed',5,5)`,
+			);
+			for (let attempt = 0; attempt < 2; attempt++) {
+				const written = await writeCanonicalTranscriptFromSnapshot({
+					basePath: dir,
+					agentId: "agent-a",
+					harness: "codex",
+					sessionKey: key,
+					sessionId: key,
+					transcript: text,
+					capturedAt,
+					transcriptPath: "signet-upload:test",
+					replaceSourceSnapshot: true,
+					captureJobId: "upload",
+					projection: {
+						writeSession: false,
+						endedAt: null,
+						capturedAt,
+						preserveExistingContent: false,
+						fromStoredContent: false,
+						index: false,
+					},
+				});
+				expect(
+					await upsertSessionTranscriptAsync(key, written?.covered ?? "", "codex", null, "agent-a", capturedAt),
+				).toBe(true);
+			}
+			await exec(`UPDATE transcript_capture_jobs SET status = '${status}' WHERE id = 'upload'`);
+			await runTranscriptCaptureOnce(getDbAccessor(), dir);
+			const count = (content: string) => content.split(said).length - 1;
+			const [stored] = await getDbAccessor().withReadDbAsync((db) =>
+				db
+					.prepare(
+						`SELECT ${transcriptTextSql("t")} AS content, turn_storage, (SELECT COUNT(*) FROM transcript_capture_jobs WHERE source_identity LIKE 'live-turns:%') AS waiting FROM session_transcripts t WHERE session_key = ?`,
+					)
+					.all<{ content: string; turn_storage: number; waiting: number }>(key),
+			);
+			expect(stored?.turn_storage).toBe(storage === "text" ? 0 : 1);
+			expect({ stored: count(stored?.content ?? ""), waiting: stored?.waiting }).toEqual({
+				stored: copies,
+				waiting: left,
+			});
+			expect(count(readFileSync(canonicalTranscriptPath(dir, "codex"), "utf8"))).toBe(copies);
+		});
+
+	it("stores a queued live turn itself when the upload does not write its session", async () => {
+		const project = "/tmp/scratch";
+		const key = "scratch-upload";
+		const live = (userMessage: string) =>
+			enqueueLivePromptCapture({
+				author: { userId: null, credential: "local" },
+				basePath: dir,
+				agentId: "agent-a",
+				harness: "codex",
+				sessionKey: key,
+				project,
+				userMessage,
+			});
+		await live("start");
+		await runTranscriptCaptureOnce(getDbAccessor(), dir);
+		const capturedAt = new Date().toISOString();
+		await Bun.sleep(2);
+		await live("queued");
+		await getDbAccessor().withWriteTxAsync((db) =>
+			db.exec(
+				`INSERT INTO transcript_capture_jobs(id,agent_id,session_key,session_id,harness,transcript,source_identity,captured_at,created_at,updated_at,status) VALUES ('upload','agent-a','${key}','${key}','codex','','upload:test','${capturedAt}','${capturedAt}','${capturedAt}','completed')`,
+			),
 		);
-		expect(rows).toEqual([]);
+		await writeCanonicalTranscriptFromSnapshot({
+			basePath: dir,
+			agentId: "agent-a",
+			harness: "codex",
+			sessionKey: key,
+			sessionId: key,
+			project,
+			transcript: "User: start\nUser: queued\nAssistant: done",
+			capturedAt,
+			transcriptPath: "signet-upload:test",
+			replaceSourceSnapshot: true,
+			captureJobId: "upload",
+		});
+		await runTranscriptCaptureOnce(getDbAccessor(), dir);
+		expect(
+			await getDbAccessor().withReadDbAsync((db) =>
+				db
+					.prepare(`SELECT ${transcriptTextSql("t")} AS content FROM session_transcripts t WHERE session_key = ?`)
+					.get(key),
+			),
+		).toEqual({ content: "User: start\nUser: queued" });
+	});
+
+	it("stores the turns of a capture whose completion fails for good", async () => {
+		const key = "completion-fails";
+		const path = join(sources, `${key}.jsonl`);
+		writeFileSync(path, jsonlTranscript([["user", "Keep this evidence."]]));
+		const at = new Date().toISOString();
+		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
+			agentId: "agent-a",
+			harness: "pi",
+			sessionKey: key,
+			sessionId: key,
+			project: null,
+			transcript: "",
+			transcriptPath: path,
+			basePath: dir,
+			workspaceRoots: [dir],
+			capturedAt: at,
+			endedAt: at,
+		});
+		await getDbAccessor().withWriteTxAsync((db) =>
+			db.exec(
+				"UPDATE transcript_capture_jobs SET max_attempts = 1; CREATE TRIGGER refuse_completion BEFORE UPDATE OF status ON transcript_capture_jobs WHEN NEW.status = 'completed' BEGIN SELECT RAISE(ABORT, 'completion refused'); END",
+			),
+		);
+		await runTranscriptCaptureOnce(getDbAccessor(), dir);
+		expect(capturedJob(id ?? "")).toMatchObject({
+			status: "dead",
+			error: expect.stringContaining("completion refused"),
+		});
+		expect(
+			await getDbAccessor().withReadDbAsync((db) =>
+				db
+					.prepare(
+						`SELECT ${transcriptTextSql("t")} AS content FROM session_transcripts t WHERE turn_storage = 1 AND session_key = ?`,
+					)
+					.all(key),
+			),
+		).toEqual([{ content: "User: Keep this evidence." }]);
+	});
+
+	it("stores a snapshot before its copies once an attempt has failed", async () => {
+		const key = "copies-fail";
+		const path = join(sources, `${key}.jsonl`);
+		writeFileSync(path, jsonlTranscript([["user", "Keep this evidence."]]));
+		const at = new Date().toISOString();
+		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
+			agentId: "agent-a",
+			harness: "pi",
+			sessionKey: key,
+			sessionId: key,
+			project: null,
+			transcript: "",
+			transcriptPath: path,
+			basePath: dir,
+			workspaceRoots: [dir],
+			capturedAt: at,
+			endedAt: at,
+		});
+		const exec = (sql: string) => getDbAccessor().withWriteTxAsync((db) => db.exec(sql));
+		const stored = () =>
+			getDbAccessor().withReadDbAsync((db) =>
+				db
+					.prepare(
+						`SELECT ${transcriptTextSql("t")} AS content FROM session_transcripts t WHERE turn_storage = 1 AND session_key = ?`,
+					)
+					.all(key),
+			);
+		const seen: unknown[] = [];
+		const scan = spyOn(skillScans, "recordSkillsFromContent").mockImplementation(async () => {
+			seen.push(await stored());
+			throw new Error("copy failed");
+		});
+		try {
+			await exec(
+				"CREATE TRIGGER refuse_turns BEFORE INSERT ON session_transcript_turns BEGIN SELECT RAISE(ABORT, 'owner lost'); END",
+			);
+			expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+			expect(await stored()).toEqual([]);
+			await exec("DROP TRIGGER refuse_turns");
+			await exec("UPDATE transcript_capture_jobs SET updated_at = '2020-01-01'");
+			expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		} finally {
+			scan.mockRestore();
+		}
+		expect(seen).toEqual([[], [{ content: "User: Keep this evidence." }]]);
+		expect(capturedJob(id ?? "")).toMatchObject({ status: "failed", attempts: 2 });
+		await exec("UPDATE transcript_capture_jobs SET updated_at = '2020-01-01'");
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		expect(capturedJob(id ?? "")).toMatchObject({ status: "completed", attempts: 3 });
+		expect(await stored()).toEqual([{ content: "User: Keep this evidence." }]);
 	});
 
 	it("completes a job when deletion is admitted between canonical commit and skill scan", async () => {
@@ -3968,13 +4317,7 @@ describe("transcript capture worker", () => {
 		const scan = skillScans.recordSkillsFromContent;
 		const deletion = spyOn(skillScans, "recordSkillsFromContent").mockImplementation(
 			async (args: Parameters<typeof scan>[0]): Promise<void> => {
-				expect(
-					await getDbAccessor().withReadDbAsync((db) =>
-						db
-							.prepare("SELECT session_key FROM session_transcripts WHERE agent_id = 'agent-a' AND session_key = ?")
-							.get(key),
-					),
-				).toEqual({ session_key: key });
+				expect(readFileSync(canonicalTranscriptPath(dir, "claude-code"), "utf8")).toContain("Preserve this evidence.");
 				await getDbAccessor().withWriteTxAsync((db) =>
 					db
 						.prepare(
@@ -3993,6 +4336,12 @@ describe("transcript capture worker", () => {
 					db.prepare("SELECT status,attempts,error FROM transcript_capture_jobs WHERE id = ?").get(id),
 				),
 			).toEqual({ status: "completed", attempts: 1, error: null });
+			expect(
+				await getDbAccessor().withReadDbAsync((db) =>
+					db.prepare("SELECT 1 FROM session_transcripts WHERE agent_id = 'agent-a' AND session_key = ?").all(key),
+				),
+			).toEqual([]);
+			expect(await getDbAccessor().withReadDbAsync((db) => transcriptPlaces(db, "Preserve this evidence"))).toEqual([]);
 			expect(
 				await getDbAccessor().withReadDbAsync((db) =>
 					db.prepare("SELECT id FROM skill_invocations WHERE agent_id = 'agent-a' AND session_id = ?").all(key),
@@ -4086,7 +4435,11 @@ describe("transcript capture worker", () => {
 		).toEqual({ status: "completed", attempts: 1, error: null });
 		expect(
 			await getDbAccessor().withReadDbAsync((db) =>
-				db.prepare("SELECT content FROM session_transcripts WHERE agent_id = 'agent-a' AND session_key = ?").get(key),
+				db
+					.prepare(
+						`SELECT ${transcriptTextSql("t")} AS content FROM session_transcripts t WHERE agent_id = 'agent-a' AND session_key = ?`,
+					)
+					.get(key),
 			),
 		).toEqual({ content: "User: Preserve this evidence." });
 		expect(
@@ -4206,7 +4559,9 @@ describe("transcript capture worker", () => {
 			const before = readFileSync(canonical, "utf8");
 			const stored = await getDbAccessor().withReadDbAsync((db) =>
 				db
-					.prepare("SELECT content FROM session_transcripts WHERE agent_id = ? AND session_key = ?")
+					.prepare(
+						`SELECT ${transcriptTextSql("t")} AS content FROM session_transcripts t WHERE agent_id = ? AND session_key = ?`,
+					)
 					.get(upload.agentId, sessionKey),
 			);
 			await getDbAccessor().withWriteTxAsync((db) => {
@@ -4224,7 +4579,9 @@ describe("transcript capture worker", () => {
 			expect(
 				await getDbAccessor().withReadDbAsync((db) =>
 					db
-						.prepare("SELECT content FROM session_transcripts WHERE agent_id = ? AND session_key = ?")
+						.prepare(
+							`SELECT ${transcriptTextSql("t")} AS content FROM session_transcripts t WHERE agent_id = ? AND session_key = ?`,
+						)
 						.get(upload.agentId, sessionKey),
 				),
 			).toEqual(stored);

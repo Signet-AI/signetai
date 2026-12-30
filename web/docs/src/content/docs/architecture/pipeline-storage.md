@@ -67,7 +67,7 @@ Vector search applies visibility and lifecycle filters before its candidate limi
 
 ## Database Schema
 
-The core opens the database in WAL mode on local filesystems and in rollback-journal mode on network filesystems. Migrations are numbered Rust files in `platform/core/crates/signet-core/src/migrations/`. They run in order and are recorded in `schema_migrations`. The latest migration is `v204_relabel_admission.rs`, which replaces the keyword-index triggers, indexes unfinished organization jobs, and adds a table that records organization job changes. It keeps stored data.
+The core opens the database in WAL mode on local filesystems and in rollback-journal mode on network filesystems. Migrations are numbered Rust files in `platform/core/crates/signet-core/src/migrations/`. They run in order and are recorded in `schema_migrations`. The latest migration is `v205_transcript_turn_rows.rs`, which adds storage for transcript turns. It does not move existing text; the daemon does that later in the background.
 
 A schema change needs a new numbered migration. A database normally skips versions it has recorded, so editing an existing migration does not deliver schema changes to existing workspaces. A pull request that touches a migration must fill in the template's migration notes. New SQL outside migrations belongs in the owner modules listed in `scripts/sql-owners.json`.
 
@@ -80,7 +80,7 @@ Classification is part of the schema. New evidence inherits its agent, session, 
 - **`memory_history`**: the audit trail of memory lifecycle events.
 - **`session_transcripts`**: the per-agent index of canonical transcripts.
 - **`session_checkpoints`**: the digests described in [Continuity and lineage](/pipeline/continuity-lineage/).
-- **`memory_artifacts`** and **`memory_artifact_tombstones`**: the index of source and session artifacts, and the tombstones that stop removed sessions from coming back on reindex.
+- **`memory_artifacts`** and **`memory_artifact_tombstones`**: the index of source and session artifacts, and the tombstones that stop removed sessions from coming back on reindex. The row of a captured session has no text; the text is in the session's transcript.
 - **`source_sync_checkpoints`** and **`source_sync_failures`**: sync cursors and per-item failures for sources.
 
 ### Retrieval projections

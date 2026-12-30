@@ -57,4 +57,11 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(super::v204_relabel_admission::ARTIFACTS),
         foreign_keys_off: false,
     },
+    Migration {
+        version: 205,
+        name: "Transcript turn rows",
+        up: super::v205_transcript_turn_rows::up,
+        artifacts: Some(super::v205_transcript_turn_rows::ARTIFACTS),
+        foreign_keys_off: false,
+    },
 ];
