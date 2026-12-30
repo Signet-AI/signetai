@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -298,6 +298,44 @@ describe("core workspace lifecycle", () => {
 			} finally {
 				repair.close();
 			}
+		}));
+	it("opens a database whose version table is damaged, as far as the damage allows", () =>
+		fixture((path) => {
+			const now = "2026-12-09T00:00:00.000Z";
+			const owner = open(path, { networkFilesystem: true, now });
+			const page = owner
+				.connection()
+				.query(
+					"SELECT rootpage AS root, (SELECT page_size FROM pragma_page_size) AS size FROM sqlite_schema WHERE name='schema_migrations'",
+				)
+				.get();
+			owner.close();
+			assert.ok(page && typeof page === "object" && "root" in page && "size" in page);
+			const size = Number(page.size);
+			const bytes = readFileSync(path);
+			bytes.fill(0xff, (Number(page.root) - 1) * size, Number(page.root) * size);
+			writeFileSync(path, bytes);
+			for (const mode of [
+				{ readonly: true },
+				{ repair: true },
+				{ repair: true, repairWrite: true },
+				{ deferMigrations: true },
+			]) {
+				const handle = open(path, { networkFilesystem: true, now, ...mode });
+				try {
+					assert.deepEqual(handle.connection().query("SELECT count(*) n FROM session_transcripts").get(), { n: 0 });
+				} finally {
+					handle.close();
+				}
+			}
+		}));
+	it("reports why a damaged database does not open", () =>
+		fixture((path) => {
+			writeFileSync(path, Buffer.alloc(8192, 17));
+			assert.throws(
+				() => open(path, { networkFilesystem: false, now: "2026-12-09T00:00:00.000Z" }),
+				/file is not a database/,
+			);
 		}));
 	it("runs migration entrypoints, reports status, and fails closed on unknown operations", () =>
 		fixture((path) => {

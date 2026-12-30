@@ -634,7 +634,6 @@ impl Sqlite {
             rusqlite::Connection::open_with_flags(path, flags).map_err(sqlite_error)?
         };
         db.set_prepared_statement_cache_capacity(256);
-        crate::phrase_counts::register(unsafe { db.handle() })?;
         Ok(Self {
             cursors: HashMap::new(),
             retained: HashMap::new(),
@@ -653,11 +652,24 @@ impl Sqlite {
         let option = rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE;
         let previous = self.db.db_config(option).map_err(sqlite_error)?;
         self.db.set_db_config(option, true).map_err(sqlite_error)?;
-        signet_core::migrations::runner::check_compatibility(self)?;
+        match signet_core::migrations::runner::check_compatibility(self) {
+            Err(Error::Sqlite { code, .. })
+                if matches!(
+                    code & 0xff,
+                    rusqlite::ffi::SQLITE_CORRUPT | rusqlite::ffi::SQLITE_NOTADB
+                ) => {}
+            result => {
+                result?;
+            }
+        }
         self.db
             .set_db_config(option, previous)
             .map_err(sqlite_error)?;
         Ok(())
+    }
+
+    pub(crate) fn register_search_functions(&self) -> Result<()> {
+        crate::phrase_counts::register(unsafe { self.db.handle() })
     }
 
     pub fn cursor(&mut self, sql: &str, params: Params<'_>) -> Result<u64> {

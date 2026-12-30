@@ -1439,6 +1439,9 @@ fn prepare(
             options.repair,
         )
     })?;
+    if !options.repair {
+        conn.register_search_functions()?;
+    }
     if options.join_epoch.is_some() && !options.network_filesystem {
         conn.execute_batch("PRAGMA synchronous=NORMAL")?;
     }
