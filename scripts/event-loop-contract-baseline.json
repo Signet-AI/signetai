@@ -1414,7 +1414,7 @@
     },
     {
       "path": "http/routes/hooks-routes.ts",
-      "line": 1796,
+      "line": 1797,
       "api": "existsSync",
       "source": "if (!existsSync(getCurrentMemoryDbPath())) {",
       "category": "hot-path"
@@ -3567,7 +3567,7 @@
     },
     {
       "path": "transcripts/store/session-transcripts.ts",
-      "line": 2284,
+      "line": 2269,
       "api": "withReadDb",
       "source": "return getDbAccessor().withReadDb((db: ReadDb) => {",
       "category": "hot-path",

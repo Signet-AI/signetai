@@ -157,8 +157,8 @@ import {
 } from "../../sessions/tracker.js";
 import { updateTranscriptLifecycle } from "../../transcripts/store/lifecycle";
 import {
-	readCompactionSessionScope,
 	readTranscriptCaptureJobScopeAsync,
+	readStoredSessionScopesAsync,
 	storedSessionScopeKey,
 } from "../../transcripts/store/session-transcripts";
 import { ensureAgentRegistered } from "../../agents/identity/agent-id";
@@ -1775,8 +1775,9 @@ function registerCompactionComplete(app: Hono): void {
 			const principal = c.get("principal");
 			if (!principal) return c.json({ error: "Principal required" }, 403);
 			const owner = await getDbOwnerForAccessor(getDbAccessor());
-			const sessionScope = await readCompactionSessionScope(agentId, body.sessionKey || null);
-			if (sessionScope.fenced === 1) return c.json({ error: "agent_write_fenced" }, 409);
+			if (await isAgentWriteFenced(agentId)) return c.json({ error: "agent_write_fenced" }, 409);
+			const sessionRef = { sessionKey: body.sessionKey ?? "", agentId };
+			const stored = (await readStoredSessionScopesAsync([sessionRef])).get(storedSessionScopeKey(sessionRef));
 			const duplicate = claimAutomaticSessionOrSkip(
 				body.sessionKey,
 				runtimePath,
@@ -1799,7 +1800,7 @@ function registerCompactionComplete(app: Hono): void {
 
 			const now = new Date().toISOString();
 			const cwd = parseOptionalString(body.cwd);
-			const assignedProject = resolveWriteProject(c, sessionScope.project ?? compactionBinding.project);
+			const assignedProject = resolveWriteProject(c, stored?.project ?? compactionBinding.project);
 			const unassigned = assignedProject.error === undefined && assignedProject.project.value === null;
 			const live = body.sessionKey ? getAgentPresenceForSessionAgent(body.sessionKey, agentId) : null;
 			const fallback = live?.project ?? (cwd && posix.normalize(cwd));
