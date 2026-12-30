@@ -70,7 +70,7 @@ fn admission_labels(
     if input.write_scope.agent_id != scope.agent_id
         || input.write_scope.session_key != scope.session_key
         || input.write_scope.source_id != input.connector_id.as_deref().unwrap_or(&input.id)
-        || input.author.user_id.as_deref() != auth.user_id()
+        || input.author.user_id.as_deref() != auth.write_author_user_id()
         || input.author.credential != auth.credential()
         || read.kind() != auth.kind()
         || read.user_id() != auth.user_id()

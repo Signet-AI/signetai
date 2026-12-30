@@ -3286,7 +3286,7 @@ fn authorize_reflection(
     }
     let principal = permit.principal().ok_or(Error::AuthorityChanged)?;
     if !principal.local()
-        && (principal.user_id() != input.author.user_id.as_deref()
+        && (principal.write_author_user_id() != input.author.user_id.as_deref()
             || principal.credential() != input.author.credential)
     {
         return Err(Error::AuthorityChanged);

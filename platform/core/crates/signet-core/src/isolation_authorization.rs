@@ -255,7 +255,7 @@ fn api_key(tx: &mut Tx<'_>, id: &str, now: Option<&str>) -> Result<Rows> {
     let key = rows(
         tx,
         &format!(
-            "SELECT revoked_at,expires_at,role,agent_id,allowed_projects_json,permissions_json,{legacy},{user} FROM api_keys WHERE id=?"
+            "SELECT revoked_at,expires_at,role,agent_id,allowed_projects_json,permissions_json,scope_json,{legacy},{user} FROM api_keys WHERE id=?"
         ),
         &[id.into()],
     )?;
@@ -288,6 +288,7 @@ fn legacy_authority(
 ) -> Result<Authority> {
     let id = identifier(&credential.id)?;
     let organization_agent_id = organization_agent_in_tx(tx)?;
+    let mut legacy_author_user_id = None;
     let (role, allowed_projects, stored_permissions) = match credential.kind {
         IsolationCredentialKind::ApiKey => {
             let key = api_key(tx, id, now)?;
@@ -311,6 +312,9 @@ fn legacy_authority(
                 if expired_in(tx, text(&deadline, "legacy_key_deadline"), now)? {
                     return Err(unauthorized());
                 }
+            } else {
+                let scope: KeyScope = stored_json(text(&key, "scope_json"))?;
+                legacy_author_user_id = scope.user;
             }
             (
                 narrower(role, stored_role(text(&key, "role").as_deref())),
@@ -332,7 +336,7 @@ fn legacy_authority(
     Ok(Authority {
         kind: AuthorityKind::Legacy,
         user_id: None,
-        legacy_author_user_id: None,
+        legacy_author_user_id,
         credential: credential_text(credential, id),
         role,
         permissions: permissions
@@ -988,7 +992,9 @@ pub fn require_principal_in_tx(
                 allowed_projects.as_deref(),
                 now,
             )?;
-            authority.legacy_author_user_id.clone_from(author_user_id);
+            if author_user_id.is_some() {
+                authority.legacy_author_user_id.clone_from(author_user_id);
+            }
             Ok(authority)
         }
         IsolationPrincipal::User {

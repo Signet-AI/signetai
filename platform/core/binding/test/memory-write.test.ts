@@ -678,6 +678,37 @@ function legacyWriter(authorUserId?: string, boundAgentId: string | null = "writ
 	};
 }
 
+test("reflection answers store a legacy token's attribution and refuse another author", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	const db = handle.connection();
+	try {
+		db.prepare(`INSERT INTO daily_reflections(id,agent_id,date,question,memory_ids,summary_ids,created_at)
+		 VALUES ('reflection','writer','2026-12-27','Why?','[]','[]',?)`).run(now);
+		db.exec("BEGIN IMMEDIATE");
+		const answer = (userId: string) =>
+			domainParentCall(
+				db,
+				"memory.answerReflection",
+				{ ...header("reflection", "writer", null), actor: legacyWriter("token-user") },
+				{
+					reflectionId: "reflection",
+					sourceAgentId: "writer",
+					memoryId: "answer-memory",
+					author: { userId, credential: "token:writer-token" },
+					answer: "An answer",
+				},
+			);
+		expect(() => answer("someone-else")).toThrow("AUTHORITY_CHANGED");
+		expect(answer("token-user")).toBe(true);
+		expect(db.prepare("SELECT author_user_id FROM memories WHERE id='answer-memory'").get()).toEqual({
+			author_user_id: "token-user",
+		});
+	} finally {
+		if (db.inTransaction) db.exec("ROLLBACK");
+		handle.close();
+	}
+});
+
 for (const kind of ["key", "hash", "source", "chunks"] as const) {
 	test(`private ${kind} replay uses the legacy agent, not token author attribution`, () => {
 		const handle = open(":memory:", { networkFilesystem: false, now });
