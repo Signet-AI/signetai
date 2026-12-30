@@ -406,6 +406,7 @@ const yieldToEventLoop = () => new Promise<void>((resolve) => setImmediate(resol
 const comparisonDeadline = () => new TranscriptCapturePressureError("transcript_capture_queue_deadline");
 const comparisonQueueFull = () => new TranscriptCapturePressureError("transcript_capture_queue_full");
 const uploadWorkShutdown = new AbortController();
+export const hookUploadShutdown = uploadWorkShutdown.signal;
 export function hookUploadWorkSignal(timeoutMs: number): AbortSignal {
 	return AbortSignal.any([AbortSignal.timeout(timeoutMs), uploadWorkShutdown.signal]);
 }
