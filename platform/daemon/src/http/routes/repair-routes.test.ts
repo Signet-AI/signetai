@@ -10,14 +10,14 @@ import {
 import { ownerRun, runOwnerJob } from "../../db/maintenance/maintenance";
 import { createMigrationDb } from "../../../../core/binding/test/migrations/fixture";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { ChildProcess } from "node:child_process";
 import { createConnection } from "node:net";
 import { PassThrough } from "node:stream";
 import { Hono } from "hono";
-import { launchdDaemonPlistPath, spawnHidden, runMigrations } from "@signet/core";
+import { attempt, launchdDaemonPlistPath, spawnHidden, runMigrations } from "@signet/core";
 import { installFakeLaunchctl } from "../../../../../tests/support/fake-launchctl";
 
 import { parseAuthConfig } from "../../auth";
@@ -789,7 +789,7 @@ describe("POST /api/troubleshoot/exec", () => {
 				});
 			}
 			expect(spawnedChild.exitCode !== null || spawnedChild.signalCode !== null).toBe(true);
-			expect(spawnedChild.killed).toBe(true);
+			if (process.platform !== "win32") expect(spawnedChild.signalCode).toBe("SIGTERM");
 		} finally {
 			socket?.destroy();
 			if (child && child.exitCode === null && child.signalCode === null) {
@@ -964,4 +964,235 @@ describe("POST /api/repair/re-embed", () => {
 		expect(response.status).toBe(400);
 		expect(await response.json()).toMatchObject({ outcome: { status: "invalid", field: "batchSize" } });
 	});
+});
+
+function running(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+	} catch {
+		return false;
+	}
+	if (process.platform !== "linux") return true;
+	const stat = attempt(() => readFileSync(`/proc/${pid}/stat`, "utf8"));
+	return stat !== undefined && stat[stat.lastIndexOf(")") + 2] !== "Z";
+}
+
+async function eventually(done: () => boolean, limitMs = 15_000): Promise<void> {
+	const deadline = Date.now() + limitMs;
+	while (!done()) {
+		if (Date.now() > deadline) throw new Error("condition was not reached in time");
+		await new Promise((resolve) => setTimeout(resolve, 10));
+	}
+}
+
+async function within<T>(promise: Promise<T>, limitMs = 20_000): Promise<T> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		return await Promise.race([
+			promise,
+			new Promise<never>((_, reject) => {
+				timer = setTimeout(() => reject(new Error("the response did not end in time")), limitMs);
+			}),
+		]);
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+describe.skipIf(process.platform === "win32")("POST /api/troubleshoot/exec process lifetime (#1798)", () => {
+	const directories: string[] = [];
+	const leftovers: number[] = [];
+	let restoreTimers = (): void => {};
+
+	afterEach(() => {
+		restoreTimers();
+		restoreTimers = () => {};
+		for (const pid of leftovers.splice(0)) {
+			try {
+				process.kill(pid, "SIGKILL");
+			} catch {}
+		}
+		for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
+	});
+
+	function shortenTimeLimits(): void {
+		const original = globalThis.setTimeout;
+		const spy = spyOn(globalThis, "setTimeout").mockImplementation(((
+			handler: () => void,
+			delay?: number,
+			...rest: unknown[]
+		) => original(handler, delay === 60_000 || delay === 20 * 60_000 ? 1_500 : delay, ...rest)) as typeof setTimeout);
+		restoreTimers = () => spy.mockRestore();
+	}
+
+	async function run(key: string, script: (directory: string) => string) {
+		const directory = mkdtempSync(join(tmpdir(), "signet-troubleshoot-tree-"));
+		directories.push(directory);
+		const app = makeApp({
+			resolveExecutable: () => process.execPath,
+			spawnCommand: (_command, _args, options) => spawnHidden(process.execPath, ["-e", script(directory)], options),
+		});
+		const again = async () =>
+			app.request("/api/troubleshoot/exec", {
+				method: "POST",
+				headers: requestHeaders(),
+				body: JSON.stringify({ key }),
+			});
+		const response = await again();
+		const pids = async (count: number): Promise<number[]> => {
+			const path = join(directory, "pids");
+			const read = () => (existsSync(path) ? readFileSync(path, "utf8").split("\n").filter(Boolean).map(Number) : []);
+			await eventually(() => read().length >= count);
+			leftovers.push(...read());
+			return read();
+		};
+		return { directory, response, pids, again };
+	}
+
+	const stubborn = (directory: string): string =>
+		`process.on("SIGTERM", () => require("node:fs").writeFileSync(${JSON.stringify(join(directory, "termed"))}, ""));
+require("node:fs").appendFileSync(${JSON.stringify(join(directory, "pids"))}, process.pid + "\\n");
+setInterval(() => {}, 1000);`;
+
+	const withGrandchild = (directory: string, leader: string, stdio = "inherit"): string =>
+		`require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(stubborn(directory))}], { stdio: "${stdio}" });
+${leader}`;
+
+	it("ends the whole tree at the time limit before reporting it, when the command ignores TERM", async () => {
+		shortenTimeLimits();
+		const { response, pids } = await run("status", (directory) => withGrandchild(directory, stubborn(directory)));
+		const spawned = await pids(2);
+		const body = await within(response.text());
+		expect(spawned.filter(running)).toEqual([]);
+		expect(body).toContain("limit and was stopped");
+	}, 30_000);
+
+	for (const stdio of ["inherit", "ignore"]) {
+		it(`ends what a finished command left behind before reporting its exit (stdio: ${stdio})`, async () => {
+			const { response, pids } = await run("sync", (directory) =>
+				withGrandchild(
+					directory,
+					`const wait = setInterval(() => {
+	if (!require("node:fs").existsSync(${JSON.stringify(join(directory, "pids"))})) return;
+	clearInterval(wait);
+	process.stdout.write("result", () => process.exit(0));
+}, 10);`,
+					stdio,
+				),
+			);
+			const spawned = await pids(1);
+			const body = await within(response.text());
+			expect(spawned.filter(running)).toEqual([]);
+			expect(body).toContain('"data":"result"');
+			expect(body).toContain('"type":"exit","code":0');
+		}, 30_000);
+	}
+
+	it("ends the whole tree when a slow reader of a read command disconnects", async () => {
+		const { response, pids } = await run("status", (directory) =>
+			withGrandchild(
+				directory,
+				`${stubborn(directory)}\nsetInterval(() => process.stdout.write("x".repeat(65536)), 5);`,
+			),
+		);
+		const spawned = await pids(2);
+		await response.body?.cancel();
+		await eventually(() => spawned.filter(running).length === 0);
+	}, 30_000);
+
+	it("still kills a command that ignores TERM when the client disconnects after the time limit", async () => {
+		shortenTimeLimits();
+		const { directory, response, pids } = await run("status", stubborn);
+		const spawned = await pids(1);
+		await eventually(() => existsSync(join(directory, "termed")));
+		await response.body?.cancel();
+		await eventually(() => spawned.filter(running).length === 0);
+	}, 30_000);
+
+	it("keeps a retried command the only one after the first reached its time limit", async () => {
+		shortenTimeLimits();
+		const { response, pids, again } = await run("sync", (directory) => {
+			const holder = `setTimeout(() => {}, 2_000)`;
+			return `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(holder)}], { stdio: "inherit", detached: true }).unref();
+require("node:fs").appendFileSync(${JSON.stringify(join(directory, "pids"))}, process.pid + "\\n");
+setInterval(() => {}, 1000);`;
+		});
+		await pids(1);
+		expect(await within(response.text())).toContain("limit and was stopped");
+		const retried = await again();
+		expect(retried.status).toBe(200);
+		const seen: number[] = [];
+		for (let attempt = 0; attempt < 10; attempt += 1) {
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			const extra = await again();
+			seen.push(extra.status);
+			if (extra.status === 200) void extra.body?.cancel();
+		}
+		expect(new Set(seen)).toEqual(new Set([409]));
+		await within(retried.text());
+		await pids(2);
+	}, 30_000);
+
+	it("accepts a command again once a process that could not be stopped is gone", async () => {
+		const { response, pids, again } = await run("sync", (directory) =>
+			withGrandchild(
+				directory,
+				`const wait = setInterval(() => {
+	if (!require("node:fs").existsSync(${JSON.stringify(join(directory, "pids"))})) return;
+	clearInterval(wait);
+	process.exit(0);
+}, 10);`,
+				"ignore",
+			),
+		);
+		const kill = process.kill.bind(process);
+		const spy = spyOn(process, "kill").mockImplementation((pid, signal) =>
+			pid < 0 && signal !== 0 ? true : kill(pid, signal),
+		);
+		try {
+			const [survivor = 0] = await pids(1);
+			expect(await within(response.text())).toContain("could not be stopped and may still be running");
+			expect((await again()).status).toBe(409);
+			kill(survivor, "SIGKILL");
+			const deadline = Date.now() + 5_000;
+			let next = await again();
+			while (next.status === 409 && Date.now() < deadline) {
+				await new Promise((resolve) => setTimeout(resolve, 20));
+				next = await again();
+			}
+			expect(next.status).toBe(200);
+			void next.body?.cancel();
+		} finally {
+			spy.mockRestore();
+		}
+	}, 40_000);
+
+	it("lets a command that changes something run to its end after the client disconnects", async () => {
+		const { directory, response, pids, again } = await run(
+			"sync",
+			(directory) => `const fs = require("node:fs");
+fs.appendFileSync(${JSON.stringify(join(directory, "pids"))}, process.pid + "\\n");
+const wait = setInterval(() => {
+	if (!fs.existsSync(${JSON.stringify(join(directory, "gate"))})) return;
+	clearInterval(wait);
+	process.stdout.write("x".repeat(4 * 1024 * 1024), () => fs.writeFileSync(${JSON.stringify(join(directory, "done"))}, ""));
+}, 10);`,
+		);
+		const spawned = await pids(1);
+		await response.body?.cancel();
+		const repeated = await again();
+		expect(repeated.status).toBe(409);
+		expect(await repeated.json()).toEqual({ error: "signet sync is already running" });
+		writeFileSync(join(directory, "gate"), "");
+		await eventually(() => existsSync(join(directory, "done")) || spawned.filter(running).length === 0);
+		await eventually(() => spawned.filter(running).length === 0);
+		expect(existsSync(join(directory, "done"))).toBe(true);
+		const deadline = Date.now() + 15_000;
+		let next = await again();
+		while (next.status === 409 && Date.now() < deadline) {
+			await new Promise((resolve) => setTimeout(resolve, 10));
+			next = await again();
+		}
+		expect(await within(next.text())).toContain('"type":"exit","code":0');
+	}, 30_000);
 });

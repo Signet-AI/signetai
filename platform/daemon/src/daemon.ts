@@ -139,6 +139,7 @@ import { initFeatureFlags } from "./config/feature-flags";
 import { writeFileIfChangedAsync } from "./sources/providers/filesystem/file-sync";
 import { completeFtsStartupRecovery } from "./db/integrity/fts-startup-recovery";
 import { stopHarnessHealth } from "./harness/health/health";
+import { endProcessTrees } from "./runtime/process/tree";
 import { sweepStaleSessions } from "./http/hooks/hooks";
 import { closeSignetHttpServer, createSignetHttpServer } from "./http/server/server";
 import { workspaceSocketPath } from "@signet/core/local-endpoint";
@@ -1942,7 +1943,7 @@ async function cleanup() {
 	transcriptCaptureWorkerHandle = null;
 	const captureWorkerStop = captureWorker?.stop() ?? Promise.resolve();
 	await stopHarnessInstall();
-	await stopHarnessHealth();
+	await Promise.all([stopHarnessHealth(), endProcessTrees()]);
 	logger.info("daemon", "Shutting down");
 
 	if (localEndpoint) {

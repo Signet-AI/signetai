@@ -19,6 +19,7 @@ import { backgroundRunDirectory } from "./background-run";
 import { MAX_LLM_CONCURRENCY } from "./llm-concurrency-limits";
 import { logger } from "../../runtime/logging/logger";
 import { getActiveTelemetry } from "../../telemetry/usage/telemetry";
+import { waitForProcessGroupExit } from "../../runtime/process/tree";
 import { endStdin } from "../../runtime/service/child-stdin";
 import { which } from "../../runtime/service/which";
 
@@ -494,32 +495,6 @@ interface SpawnResult {
 const SUBPROCESS_KILL_GRACE_MS = 2000;
 const SUBPROCESS_KILL_REAP_MS = 1000;
 
-function unixProcessGroupExists(processGroupId: number): boolean {
-	try {
-		process.kill(-processGroupId, 0);
-		return true;
-	} catch (error) {
-		if (
-			error instanceof Error &&
-			"code" in error &&
-			(error as NodeJS.ErrnoException).code !== undefined &&
-			(error as NodeJS.ErrnoException).code !== "ESRCH"
-		) {
-			return true;
-		}
-		return false;
-	}
-}
-
-async function waitForUnixProcessGroupExit(processGroupId: number, timeoutMs: number): Promise<boolean> {
-	const deadline = performance.now() + timeoutMs;
-	while (unixProcessGroupExists(processGroupId)) {
-		if (performance.now() >= deadline) return false;
-		await new Promise((resolve) => setTimeout(resolve, 25));
-	}
-	return true;
-}
-
 function signalSubprocess(proc: SpawnResult, signal: "SIGTERM" | "SIGKILL"): void {
 	const processGroupId = proc.processGroupId;
 	if (process.platform !== "win32" && typeof processGroupId === "number") {
@@ -537,10 +512,10 @@ async function terminateSubprocessWithEscalation(proc: SpawnResult): Promise<voi
 	signalSubprocess(proc, "SIGTERM");
 	const processGroupId = proc.processGroupId;
 	if (process.platform !== "win32" && typeof processGroupId === "number") {
-		const groupExited = await waitForUnixProcessGroupExit(processGroupId, SUBPROCESS_KILL_GRACE_MS);
+		const groupExited = await waitForProcessGroupExit(processGroupId, SUBPROCESS_KILL_GRACE_MS);
 		if (!groupExited) {
 			signalSubprocess(proc, "SIGKILL");
-			await waitForUnixProcessGroupExit(processGroupId, SUBPROCESS_KILL_REAP_MS);
+			await waitForProcessGroupExit(processGroupId, SUBPROCESS_KILL_REAP_MS);
 		}
 		await proc.exited.catch(() => {});
 		return;
