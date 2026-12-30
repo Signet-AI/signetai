@@ -11,7 +11,7 @@ import {
 import chalk from "chalk";
 import type { Command } from "commander";
 import ora from "ora";
-import type { DaemonFetch } from "../lib/daemon.js";
+import type { createDaemonClient, DaemonFetch } from "../lib/daemon.js";
 import { waitForOrganizationJob } from "./organization.js";
 import { SignetError } from "../../../../libs/sdk/src/index.js";
 import { cliTransport } from "../lib/organization-target.js";
@@ -83,6 +83,7 @@ async function organizationAgent(
 interface AgentDeps {
 	readonly AGENTS_DIR: string;
 	readonly fetchFromDaemon: DaemonFetch;
+	readonly fetchDaemonResult: ReturnType<typeof createDaemonClient>["fetchDaemonResult"];
 }
 function readYaml(dir: string): Record<string, unknown> {
 	const file = join(dir, "agent.yaml");
@@ -332,7 +333,7 @@ export function registerAgentCommands(program: Command, deps: AgentDeps): void {
 
 			const spinner = ora(`Purging agent ${chalk.cyan(name)}...`).start();
 
-			const result = await deps.fetchFromDaemon<{
+			const admission = await deps.fetchDaemonResult<{
 				readonly success?: boolean;
 				readonly jobId?: string;
 				readonly agentId?: string;
@@ -340,6 +341,19 @@ export function registerAgentCommands(program: Command, deps: AgentDeps): void {
 				method: "DELETE",
 				headers: { Prefer: "respond-async" },
 			});
+			if (
+				!admission.ok &&
+				admission.reason === "http" &&
+				admission.status !== undefined &&
+				admission.status >= 400 &&
+				admission.status < 500 &&
+				admission.status !== 408
+			) {
+				spinner.fail(`Agent purge refused: ${admission.error ?? `HTTP ${admission.status}`}`);
+				process.exitCode = 1;
+				return;
+			}
+			const result = admission.ok ? admission.data : null;
 			if (typeof result?.jobId === "string" && typeof result.agentId === "string") {
 				const statusPath = `/api/agents/${encodeURIComponent(result.agentId)}?purgeJob=${encodeURIComponent(result.jobId)}`;
 				spinner.info(`Agent purge accepted (${result.jobId}); waiting for completion`);
