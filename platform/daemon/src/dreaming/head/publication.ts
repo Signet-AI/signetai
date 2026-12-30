@@ -173,7 +173,7 @@ export function writeProjection(db: WriteDb, root: string, { agentId, revision, 
 			}
 			fs.replace(dir, fd, temporary, projectionName);
 			renamed = true;
-			fs.syncReplacement?.(fd);
+			fs.flushRenamedFileWithoutDirectorySync?.(fd);
 			fs.syncDirectory?.(dir);
 			verifyPath();
 		} finally {

@@ -15,7 +15,7 @@ export interface ProjectionFilesystem {
 	write(handle: number, bytes: Buffer): void;
 	syncFile(handle: number): void;
 	syncDirectory?: (handle: number) => void;
-	syncReplacement?: (handle: number) => void;
+	flushRenamedFileWithoutDirectorySync?: (handle: number) => void;
 	replace(parent: number, handle: number, temporary: string, name: string): void;
 	discard(parent: number, handle: number, name: string): void;
 	close(handle: number): void;

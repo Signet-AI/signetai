@@ -4,6 +4,7 @@ import type { ProjectionFilesystem, ProjectionOpen } from "./publication-filesys
 
 const requireFfi: (id: string) => typeof import("bun:ffi") = createRequire(import.meta.url);
 const shareAll = 7;
+const shareDirectoryWithoutDelete = 3;
 const readAttributes = 0x80;
 const genericRead = 0x80000000;
 const genericWrite = 0x40000000;
@@ -91,7 +92,7 @@ export function windowsProjectionFilesystem(): ProjectionFilesystem {
 			ptr(status),
 			null,
 			0,
-			shareAll,
+			directory ? shareDirectoryWithoutDelete : shareAll,
 			create ? fileCreate : fileOpen,
 			options | synchronousIo | openReparsePoint,
 			null,
@@ -114,7 +115,7 @@ export function windowsProjectionFilesystem(): ProjectionFilesystem {
 			const handle = win.CreateFileW(
 				ptr(wide(toNamespacedPath(path))),
 				readAttributes,
-				shareAll,
+				shareDirectoryWithoutDelete,
 				null,
 				3,
 				backupSemantics | openReparsePointWin32,
@@ -153,7 +154,7 @@ export function windowsProjectionFilesystem(): ProjectionFilesystem {
 				fail("write");
 		},
 		syncFile,
-		syncReplacement: syncFile,
+		flushRenamedFileWithoutDirectorySync: syncFile,
 		replace(parent, handle, _temporary, name) {
 			const pathname = Buffer.from(name, "utf16le");
 			const rename = Buffer.alloc(20 + pathname.length);
