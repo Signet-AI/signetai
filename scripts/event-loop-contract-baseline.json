@@ -894,7 +894,7 @@
     },
     {
       "path": "dreaming/operations/operations.ts",
-      "line": 130,
+      "line": 131,
       "api": "withReadDb",
       "source": "accessor.withReadDb((db: ReadDb) => {",
       "category": "hot-path",
@@ -902,7 +902,7 @@
     },
     {
       "path": "dreaming/operations/operations.ts",
-      "line": 184,
+      "line": 185,
       "api": "withReadDb",
       "source": "const ids: ReadonlySet<string> = accessor.withReadDb((db: ReadDb) => {",
       "category": "hot-path",
@@ -910,7 +910,7 @@
     },
     {
       "path": "dreaming/operations/operations.ts",
-      "line": 634,
+      "line": 635,
       "api": "withReadDb",
       "source": "return accessor.withReadDb(",
       "category": "hot-path",
@@ -918,7 +918,7 @@
     },
     {
       "path": "dreaming/operations/operations.ts",
-      "line": 656,
+      "line": 657,
       "api": "withReadDb",
       "source": "return accessor.withReadDb(",
       "category": "hot-path",
@@ -926,7 +926,7 @@
     },
     {
       "path": "dreaming/operations/operations.ts",
-      "line": 678,
+      "line": 679,
       "api": "withReadDb",
       "source": "return accessor.withReadDb(",
       "category": "hot-path",
@@ -934,7 +934,7 @@
     },
     {
       "path": "dreaming/operations/operations.ts",
-      "line": 700,
+      "line": 701,
       "api": "withReadDb",
       "source": "return accessor.withReadDb(",
       "category": "hot-path",
@@ -942,7 +942,7 @@
     },
     {
       "path": "dreaming/operations/operations.ts",
-      "line": 962,
+      "line": 963,
       "api": "withReadDb",
       "source": "const pending = params.accessor.withReadDb(",
       "category": "hot-path",
