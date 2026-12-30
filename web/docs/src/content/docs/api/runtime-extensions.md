@@ -105,10 +105,11 @@ the current group is kept otherwise.
 Remove an agent. Requires `admin`. The `default` agent cannot be removed
 (`400`).
 
-Without `purge=true`, the agent is removed from the local roster and its
-archived records are kept. This is not the reversible archive operation
-available in an [organization](/api/organization/#agents). With `purge=true`,
-the daemon fences the agent against writes and waits for deletion to finish.
+Without `purge=true`, the daemon fences the agent against writes, archives its
+records, then removes it from the local roster. If the daemon is interrupted,
+retry the same request to continue the archive. This is not the reversible
+archive operation available in an [organization](/api/organization/#agents).
+With `purge=true`, the daemon fences the agent and waits for deletion to finish.
 
 | Query | Description |
 |---|---|

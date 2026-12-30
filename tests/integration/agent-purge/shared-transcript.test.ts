@@ -68,6 +68,8 @@ test("purge erases a shared transcript log while peers can capture", async () =>
 		expect(refused).toEqual([]);
 		const final = await readFile(path, "utf8");
 		expect(final.startsWith(kept)).toBe(true);
+		expect(final.includes("A distinct peer capture (0)")).toBe(true);
+		expect(final.includes("A distinct peer capture (1)")).toBe(true);
 		expect(final.includes(`\"agent_id\":\"${agentId}\"`)).toBe(false);
 	} finally {
 		await daemon.dispose();

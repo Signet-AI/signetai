@@ -129,7 +129,7 @@ fn plan_page(
             .filter(|s| !s.is_empty())
         {
             let physical = path.split_once('#').map_or(path, |(physical, _)| physical);
-            if physical.ends_with("/transcript.jsonl") {
+            if physical.rsplit(['/', '\\']).next() == Some("transcript.jsonl") {
                 let key = format!("shared-log:{:x}", Sha256::digest(physical.as_bytes()));
                 files.entry(key.clone()).or_insert_with(|| PurgeArtifact {
                     key,

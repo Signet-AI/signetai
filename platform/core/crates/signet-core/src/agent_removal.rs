@@ -1645,6 +1645,10 @@ fn validate_purge_dependencies(tx: &mut Tx<'_>, agent: &str) -> Result<()> {
             "SELECT 1 FROM dreaming_passes p JOIN dreaming_pass_classification_epochs e ON e.pass_id=p.id WHERE (p.agent_id=?1 AND e.agent_id IS NOT ?1) OR (e.agent_id=?1 AND p.agent_id IS NOT ?1) LIMIT 1",
             "a Dreaming pass is shared with another agent",
         ),
+        (
+            "SELECT 1 FROM transcript_capture_jobs WHERE agent_id=?1 AND session_key IS NULL AND session_id IN ('','session:') LIMIT 1",
+            "a transcript capture has no canonical session; repair its missing session identity before retrying",
+        ),
     ] {
         if !tx.query(query, Params::Positional(&args))?.is_empty() {
             return Err(Error::Conflict(format!("Agent purge blocked: {reason}")));
