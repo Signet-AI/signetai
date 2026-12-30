@@ -194,8 +194,10 @@ export function listStaleEmbeddingRows(
 	model: string,
 	limit: number,
 	now: string,
-	agentId: string,
+	agentId?: string,
 ): ReadonlyArray<StaleEmbeddingRow> {
+	const scope = agentId === undefined ? "m.agent_id IS NOT NULL AND trim(m.agent_id) <> ''" : "m.agent_id = ?";
+	const params = agentId === undefined ? [model, now, model, limit] : [model, agentId, now, model, limit];
 	return prepareTypedStatement<StaleEmbeddingRow>(
 		db,
 		`SELECT m.id, m.content, m.content_hash AS contentHash, m.embedding_model AS currentModel,
@@ -203,7 +205,8 @@ export function listStaleEmbeddingRows(
 		 FROM memories m
 		 LEFT JOIN embedding_repair_backoff b
 		   ON b.memory_id = m.id AND b.content_hash = m.content_hash AND b.model = ?
-		 WHERE m.agent_id = ? AND m.is_deleted = 0
+		 WHERE ${scope} AND m.is_deleted = 0
+		   AND NOT EXISTS (SELECT 1 FROM agent_write_fence f WHERE f.agent_id=m.agent_id)
 		   AND m.content_hash IS NOT NULL AND trim(m.content_hash) <> ''
 		   AND (b.retry_at IS NULL OR b.retry_at <= ?)
 		   AND (m.embedding_model IS NOT NULL AND m.embedding_model <> ? OR NOT EXISTS (
@@ -215,5 +218,5 @@ export function listStaleEmbeddingRows(
 		   ))
 		 ORDER BY m.updated_at DESC, m.id
 		 LIMIT ?`,
-	).all(model, agentId, now, model, limit);
+	).all(...params);
 }
