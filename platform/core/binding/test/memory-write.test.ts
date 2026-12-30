@@ -77,11 +77,11 @@ test("remember supersedes while an old narrowing link awaits repair", () => {
 		insert.run("narrowing", "Former replacement with a narrower audience", "private", now, now);
 		db.prepare("UPDATE organization SET claimed_at=? WHERE id=1").run(now);
 		db.prepare("UPDATE memories SET superseded_by=? WHERE id=?").run("narrowing", "predecessor");
-		const remember = (requestId: string, version: number) =>
+		const remember = (requestId: string, version: number, visibility: "global" | "private" = "global") =>
 			domainCall(handle, "memory.remember", {
 				...header(requestId, "default", null),
 				input: {
-					input: { content: "A new public replacement", visibility: "global" },
+					input: { content: "A new replacement", visibility },
 					maxContentChars: 100,
 					chunkTargetChars: 50,
 					supersede: { memory: { id: "predecessor", version }, reason: null },
@@ -92,6 +92,13 @@ test("remember supersedes while an old narrowing link awaits repair", () => {
 		expect(() => remember("rejected-replacement", 1)).toThrow("version_conflict");
 		expect(successor()).toEqual({ superseded_by: "narrowing" });
 		expect(detachments()).toEqual([]);
+		expect(() => remember("wrong-visibility", 2, "private")).toThrow("supersedes target rejected: scope_mismatch");
+		expect(successor()).toEqual({ superseded_by: "narrowing" });
+		expect(detachments()).toEqual([]);
+		expect(db.prepare("SELECT id FROM memories ORDER BY id").all()).toEqual([
+			{ id: "narrowing" },
+			{ id: "predecessor" },
+		]);
 		const saved = remember("same-audience-replacement", 2);
 		expect(saved.superseded).toBe("superseded");
 		expect(saved.memories).toHaveLength(1);

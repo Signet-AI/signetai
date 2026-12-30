@@ -2010,6 +2010,9 @@ fn remember_supersede(
         "already_superseded" | "already_superseded_by_other" => Err(Error::Invalid(
             "supersedes target rejected: already superseded by another memory".into(),
         )),
+        "scope_mismatch" => Err(Error::Invalid(
+            "supersedes target rejected: scope_mismatch".into(),
+        )),
         _ => Err(Error::Invalid(
             "supersedes target rejected: not_found".into(),
         )),
