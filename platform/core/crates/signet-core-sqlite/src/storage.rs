@@ -668,7 +668,7 @@ impl Sqlite {
         Ok(())
     }
 
-    pub(crate) fn register_search_functions(&self) -> Result<()> {
+    pub fn register_search_functions(&self) -> Result<()> {
         crate::phrase_counts::register(unsafe { self.db.handle() })
     }
 

@@ -236,6 +236,7 @@ fn transcript_matches_are_checked_without_reading_turn_text() {
     )
     .expect("migrate");
     let mut inner = Sqlite::open(path, false, true, false, false).expect("open");
+    inner.register_search_functions().expect("search functions");
     let shard = "session_transcript_turns_fts__admission_1";
     inner
         .execute_batch(&format!(
