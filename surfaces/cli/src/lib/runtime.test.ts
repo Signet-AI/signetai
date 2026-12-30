@@ -1,10 +1,10 @@
 import "../../../../tests/support/connector-safety.js";
 import { afterEach, describe, expect, it } from "bun:test";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { persistWorkspaceLayout } from "@signet/core";
 import { resolveDaemonLaunchSpec } from "./daemon-launch-spec.js";
 import {
@@ -1140,7 +1140,7 @@ describe("stopDaemon", () => {
 			await waitForMarker(foreignDaemon.pid);
 			await withProbeUrl(port, async () => {
 				expect(await hasDaemonProcess(own)).toBe(true);
-				expect(await stopDaemon(own)).toBe(true);
+				expect((await stopDaemon(own)).status).toBe("stopped");
 
 				expect(alive(ownDaemon.pid)).toBe(false);
 				expect(alive(foreignDaemon.pid)).toBe(true);
@@ -1168,7 +1168,7 @@ describe("stopDaemon", () => {
 			process.chdir(callerHome);
 			await withProbeUrl(port, async () => {
 				expect(await hasDaemonProcess(join(callerHome, "workspace"))).toBe(false);
-				expect(await stopDaemon(join(callerHome, "workspace"))).toBe(true);
+				expect(await stopDaemon(join(callerHome, "workspace"))).toEqual({ status: "already-stopped" });
 				expect(alive(daemon.pid)).toBe(true);
 			});
 		} finally {
@@ -1178,33 +1178,254 @@ describe("stopDaemon", () => {
 		}
 	});
 
-	it("leaves a reachable daemon that reports another workspace running", async () => {
-		if (process.platform !== "linux") return;
+	const withDaemons = async (
+		reported: (paths: {
+			readonly own: string;
+			readonly foreign: string;
+			readonly pid: number;
+			readonly ownPid: number;
+		}) => object,
+		run: (context: {
+			readonly own: string;
+			readonly url: string;
+			readonly ownPid: number;
+			readonly targetPid: number;
+		}) => Promise<void>,
+	): Promise<void> => {
 		const root = mkdtempSync(join(tmpdir(), "signet-stop-instance-"));
 		const own = join(root, "own");
 		const foreign = join(root, "foreign");
-		mkdirSync(own);
+		mkdirSync(join(own, ".daemon"), { recursive: true });
 		mkdirSync(foreign);
+		const ownDaemon = launchMarked({ SIGNET_PATH: own });
+		const target = launchMarked({ SIGNET_PATH: foreign });
+		const server = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			fetch: () =>
+				Response.json({ status: "healthy", ...reported({ own, foreign, pid: target.pid, ownPid: ownDaemon.pid }) }),
+		});
+		try {
+			await waitForMarker(ownDaemon.pid);
+			await waitForMarker(target.pid);
+			writeFileSync(join(own, ".daemon", "pid"), `${ownDaemon.pid}\n`);
+			const url = `http://127.0.0.1:${server.port}`;
+			await withProbeUrl(Number(server.port), () => run({ own, url, ownPid: ownDaemon.pid, targetPid: target.pid }));
+		} finally {
+			server.stop(true);
+			if (ownDaemon.child.exitCode === null) ownDaemon.child.kill("SIGKILL");
+			if (target.child.exitCode === null) target.child.kill("SIGKILL");
+			rmSync(root, { recursive: true, force: true });
+		}
+	};
+
+	for (const { name, reported, reason } of [
+		{
+			name: "serves another workspace",
+			reported: ({ foreign, pid }: { foreign: string; pid: number }) => ({ pid, agentsDir: foreign }),
+			reason: "belongs to another workspace",
+		},
+		{ name: "does not report its workspace", reported: () => ({}), reason: "does not report which workspace" },
+		{
+			name: "reports only the pid of this workspace's daemon",
+			reported: ({ ownPid }: { ownPid: number }) => ({ pid: ownPid }),
+			reason: "does not report which workspace",
+		},
+		{
+			name: "reports this workspace without a pid",
+			reported: ({ own }: { own: string }) => ({ agentsDir: own }),
+			reason: "runs on another machine",
+		},
+		{
+			name: "serves the same path on another machine",
+			reported: ({ own }: { own: string }) => ({ pid: 2 ** 30, agentsDir: own }),
+			reason: "runs on another machine",
+		},
+		{
+			name: "reports this workspace with the pid of another workspace's daemon",
+			reported: ({ own, pid }: { own: string; pid: number }) => ({ pid, agentsDir: own }),
+			reason: "runs on another machine",
+		},
+		{
+			name: "reports this workspace with the pid of an unrelated process",
+			reported: ({ own }: { own: string }) => ({ pid: process.pid, agentsDir: own }),
+			reason: "runs on another machine",
+		},
+	]) {
+		it(`refuses a named target that ${name} and changes nothing (#2578)`, async () => {
+			if (process.platform !== "linux") return;
+			await withDaemons(reported, async ({ own, url, ownPid, targetPid }) => {
+				expect(await stopDaemon(own, { url, named: true })).toMatchObject({
+					status: "not-ours",
+					reason: expect.stringContaining(reason),
+				});
+				expect(alive(targetPid)).toBe(true);
+				expect(alive(ownPid)).toBe(true);
+				expect(readFileSync(join(own, ".daemon", "pid"), "utf8")).toBe(`${ownPid}\n`);
+			});
+		});
+	}
+
+	it("stops its own daemon while another workspace answers at the default address, then has nothing to stop", async () => {
+		if (process.platform !== "linux") return;
+		await withDaemons(
+			({ foreign, pid }) => ({ pid, agentsDir: foreign }),
+			async ({ own, url, ownPid, targetPid }) => {
+				expect(await stopDaemon(own, { url, named: false })).toEqual({ status: "stopped", loginItemRemoved: false });
+				expect(alive(ownPid)).toBe(false);
+				expect(alive(targetPid)).toBe(true);
+				expect(existsSync(join(own, ".daemon", "pid"))).toBe(false);
+				writeFileSync(join(own, ".daemon", "pid"), `${targetPid}\n`);
+				expect(await stopDaemon(own, { url, named: false })).toEqual({
+					status: "already-stopped",
+					otherDaemon: { url, workspace: join(dirname(own), "foreign") },
+				});
+				expect(alive(targetPid)).toBe(true);
+				expect(existsSync(join(own, ".daemon", "pid"))).toBe(true);
+			},
+		);
+	});
+
+	it("stops its own daemon by a symlinked path when a foreign responder reports the same pid", async () => {
+		if (process.platform !== "linux") return;
+		await withDaemons(
+			({ foreign, ownPid }) => ({ pid: ownPid, agentsDir: foreign }),
+			async ({ own, url, ownPid, targetPid }) => {
+				const alias = join(dirname(own), "alias");
+				symlinkSync(own, alias);
+				expect(await stopDaemon(alias, { url, named: false })).toEqual({ status: "stopped", loginItemRemoved: false });
+				expect(alive(ownPid)).toBe(false);
+				expect(alive(targetPid)).toBe(true);
+			},
+		);
+	});
+
+	it("stops the daemon in its PID file when a foreign responder reports the same pid", async () => {
+		if (process.platform !== "linux") return;
+		const root = mkdtempSync(join(tmpdir(), "signet-stop-collision-"));
+		mkdirSync(join(root, ".daemon"));
 		const daemon = launchMarked({});
 		const server = Bun.serve({
 			hostname: "127.0.0.1",
 			port: 0,
-			fetch(request) {
-				const path = new URL(request.url).pathname;
-				if (path === "/health" || path === "/health/live") return Response.json({ status: "healthy" });
-				if (path === "/api/status") return Response.json({ pid: daemon.pid, uptime: 1, agentsDir: foreign });
-				return new Response("not found", { status: 404 });
-			},
+			fetch: () => Response.json({ status: "healthy", pid: daemon.pid, agentsDir: join(root, "foreign") }),
 		});
 		try {
 			await waitForMarker(daemon.pid);
-			await withProbeUrl(Number(server.port), async () => {
-				expect(await stopDaemon(own)).toBe(true);
-				expect(alive(daemon.pid)).toBe(true);
+			writeFileSync(join(root, ".daemon", "pid"), `${daemon.pid}\n`);
+			const url = `http://127.0.0.1:${server.port}`;
+			expect((await stopDaemon(root, { url, named: false })).status).toBe("stopped");
+			expect(alive(daemon.pid)).toBe(false);
+		} finally {
+			server.stop(true);
+			if (daemon.child.exitCode === null) daemon.child.kill("SIGKILL");
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("refuses a named foreign address while its own daemon answers on the other loopback address", async () => {
+		if (process.platform !== "linux") return;
+		await withDaemons(
+			({ foreign, pid }) => ({ pid, agentsDir: foreign }),
+			async ({ own, url, ownPid }) => {
+				const beside = Bun.serve({
+					hostname: "::1",
+					port: Number(new URL(url).port),
+					fetch: () => Response.json({ status: "healthy", pid: ownPid, agentsDir: own }),
+				});
+				try {
+					expect((await stopDaemon(own, { url, named: true })).status).toBe("not-ours");
+					expect(alive(ownPid)).toBe(true);
+				} finally {
+					beside.stop(true);
+				}
+			},
+		);
+	});
+
+	it("changes nothing when no daemon answers at a named target, and stops its own once nothing is named", async () => {
+		if (process.platform !== "linux") return;
+		const root = mkdtempSync(join(tmpdir(), "signet-stop-silent-"));
+		const daemon = launchMarked({ SIGNET_PATH: root });
+		const server = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			fetch: () => new Response("not found", { status: 404 }),
+		});
+		try {
+			await waitForMarker(daemon.pid);
+			const url = `http://127.0.0.1:${server.port}`;
+			expect(await stopDaemon(root, { url, named: true })).toMatchObject({
+				status: "not-ours",
+				reason: expect.stringContaining("does not identify itself"),
+			});
+			const closed = `http://127.0.0.1:${await reserveClosedPort()}`;
+			expect(await stopDaemon(root, { url: closed, named: true })).toMatchObject({
+				status: "not-ours",
+				reason: expect.stringContaining("No daemon answers"),
+			});
+			expect(alive(daemon.pid)).toBe(true);
+			expect((await stopDaemon(root, { url: closed, named: false })).status).toBe("stopped");
+			expect(await stopDaemon(root, { url: closed, named: true })).toEqual({
+				status: "already-stopped",
+				unansweredUrl: closed,
 			});
 		} finally {
 			server.stop(true);
 			if (daemon.child.exitCode === null) daemon.child.kill("SIGKILL");
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("has nothing to stop when an unrelated service answers a health check at the default address", async () => {
+		const root = mkdtempSync(join(tmpdir(), "signet-stop-unrelated-"));
+		const server = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			fetch: (request) =>
+				new URL(request.url).pathname === "/health"
+					? Response.json({ status: "ok" })
+					: new Response("not found", { status: 404 }),
+		});
+		try {
+			const url = `http://127.0.0.1:${server.port}`;
+			expect(await stopDaemon(root, { url, named: false })).toEqual({ status: "already-stopped" });
+			expect((await stopDaemon(root, { url, named: true })).status).toBe("not-ours");
+		} finally {
+			server.stop(true);
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("refuses a named target that listens but does not identify itself", async () => {
+		const root = mkdtempSync(join(tmpdir(), "signet-stop-unidentified-"));
+		const server = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			fetch: () => new Response("not found", { status: 404 }),
+		});
+		try {
+			const url = `http://127.0.0.1:${server.port}`;
+			expect((await stopDaemon(root, { url, named: true })).status).toBe("not-ours");
+			expect(await stopDaemon(root, { url, named: false })).toEqual({ status: "already-stopped" });
+		} finally {
+			server.stop(true);
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("reports a failure while a daemon of this workspace still answers", async () => {
+		const root = mkdtempSync(join(tmpdir(), "signet-stop-remains-"));
+		const server = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			fetch: () => Response.json({ status: "healthy", agentsDir: root }),
+		});
+		try {
+			const outcome = await stopDaemon(root, { url: `http://127.0.0.1:${server.port}`, named: false });
+			expect(outcome).toMatchObject({ status: "failed", reason: expect.stringContaining("still answers") });
+		} finally {
+			server.stop(true);
 			rmSync(root, { recursive: true, force: true });
 		}
 	});

@@ -10,7 +10,7 @@ import ora from "ora";
 import type { LogOptions, PathOptions, RestartOptions, StartOptions } from "../commands/shared.js";
 import type { DaemonFetchResult } from "../lib/daemon.js";
 import type { DaemonLaunchRequest, DaemonLaunchSpec } from "../lib/daemon-launch-spec.js";
-import { inspectDaemonJsBundle } from "../lib/runtime.js";
+import { type DaemonStopOutcome, type DaemonStopTarget, inspectDaemonJsBundle } from "../lib/runtime.js";
 import { LOG_TAIL_MAX_BYTES, readLogTail } from "../lib/log-tail.js";
 import { daemonAccessLines } from "../lib/network.js";
 import { openUrlWithFallback } from "../lib/open-url.js";
@@ -73,8 +73,7 @@ interface Deps {
 	readonly startDaemon: (agentsDir?: string, spec?: DaemonLaunchSpec) => Promise<boolean>;
 	readonly resolveDaemonLaunchSpec: (request: DaemonLaunchRequest) => DaemonLaunchSpec;
 	readonly setupUnconfiguredWorkspace?: (agentsDir: string) => Promise<boolean>;
-	readonly stopDaemon: (agentsDir?: string) => Promise<boolean>;
-	readonly hasLaunchdDaemonJob?: (agentsDir?: string) => Promise<boolean>;
+	readonly stopDaemon: (agentsDir: string, target: DaemonStopTarget) => Promise<DaemonStopOutcome>;
 	readonly confirmRestartSync?: () => Promise<boolean>;
 	readonly fetch?: FetchLike;
 	readonly isInteractive?: () => boolean;
@@ -242,9 +241,9 @@ export async function doStart(options: StartOptions, deps: Deps): Promise<void> 
 	if ((runtime !== undefined || daemonPath !== undefined) && running) {
 		const status = await deps.getDaemonStatus();
 		if (status.runtime !== runtime || daemonPath !== undefined) {
-			const stopped = await deps.stopDaemon(basePath);
-			if (!stopped) {
-				console.error(chalk.red("Failed to stop the daemon before changing runtimes"));
+			const stop = await stopSelectedDaemon(basePath, deps);
+			if ("reason" in stop) {
+				console.error(chalk.red(`Failed to stop the daemon before changing runtimes. ${stop.reason}`));
 				process.exit(1);
 			}
 			await deps.sleep(500);
@@ -267,32 +266,40 @@ export async function doStart(options: StartOptions, deps: Deps): Promise<void> 
 	process.exit(1);
 }
 
+function stopSelectedDaemon(basePath: string, deps: Deps): Promise<DaemonStopOutcome> {
+	const { url, localWorkspace } = deps.daemonTarget(basePath);
+	return deps.stopDaemon(basePath, { url, named: !localWorkspace });
+}
+
 export async function doStop(options: PathOptions, deps: Deps): Promise<void> {
 	console.log(deps.signetLogo());
+	const spinner = ora("Stopping daemon...").start();
 	const basePath = readPath(options, deps);
-	const running = await deps.isDaemonRunning();
-	const stale = running ? false : await deps.hasDaemonProcess(basePath);
-	const launchdManaged = running ? false : await (deps.hasLaunchdDaemonJob?.(basePath) ?? Promise.resolve(false));
-	if (!running && !stale && !launchdManaged) {
+	const stop = await stopSelectedDaemon(basePath, deps);
+	if (stop.status === "already-stopped") {
+		spinner.stop();
 		console.log(chalk.yellow("  Daemon is not running"));
-		return;
-	}
-
-	const spinner = ora(
-		launchdManaged ? "Stopping daemon (unloading launchd keepalive)..." : "Stopping daemon...",
-	).start();
-	const stopped = await deps.stopDaemon(basePath);
-	if (stopped) {
-		spinner.succeed("Daemon stopped");
-		if (launchdManaged) {
+		if (stop.unansweredUrl)
 			console.log(
-				chalk.dim("  launchd agent ai.signet.daemon unloaded; it will not respawn until `signet daemon start`."),
+				chalk.dim(`  No daemon answers at ${stop.unansweredUrl}. To stop the daemon of ${basePath}, add --local.`),
 			);
-		}
+		if (stop.otherDaemon)
+			console.log(
+				chalk.dim(
+					`  The daemon at ${stop.otherDaemon.url} belongs to another workspace (${stop.otherDaemon.workspace}) and keeps running.`,
+				),
+			);
+		return;
+	}
+	if (stop.status === "stopped") {
+		spinner.succeed("Daemon stopped");
+		if (stop.loginItemRemoved)
+			console.log(chalk.dim("  Login item removed. The daemon stays stopped until `signet daemon start`."));
 		return;
 	}
 
-	spinner.fail("Failed to stop daemon");
+	spinner.fail(stop.status === "not-ours" ? "Daemon not stopped" : "Failed to stop daemon");
+	console.error(chalk.red(`  ${stop.reason}`));
 	process.exit(1);
 }
 
@@ -314,9 +321,10 @@ export async function doRestart(options: RestartOptions, deps: Deps): Promise<vo
 	const stale = running ? false : await deps.hasDaemonProcess(basePath);
 
 	if (running || stale) {
-		const stopped = await deps.stopDaemon(basePath);
-		if (!stopped) {
+		const stop = await stopSelectedDaemon(basePath, deps);
+		if ("reason" in stop) {
 			spinner.fail("Failed to stop daemon");
+			console.error(chalk.red(`  ${stop.reason}`));
 			process.exit(1);
 		}
 		await deps.sleep(500);
@@ -586,9 +594,10 @@ async function togglePipelinePause(options: PathOptions, deps: Deps, paused: boo
 			return;
 		}
 
-		const stopped = await deps.stopDaemon(basePath);
-		if (!stopped) {
+		const stop = await stopSelectedDaemon(basePath, deps);
+		if ("reason" in stop) {
 			spinner.fail("Failed to restart daemon after updating config");
+			console.log(chalk.red(`  ${stop.reason}`));
 			return;
 		}
 

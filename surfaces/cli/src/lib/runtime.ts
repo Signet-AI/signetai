@@ -1,4 +1,5 @@
 import {
+	attempt,
 	type DaemonHealthState,
 	describeDaemonPhase,
 	type LiveDaemonHealthState,
@@ -16,7 +17,7 @@ import {
 } from "@signet/core";
 import { atomicFileWrite } from "@signet/core/private-state";
 import { randomUUID } from "node:crypto";
-import { assertHostPortAvailable, probeOwnedDaemon } from "./host-target.js";
+import { assertHostPortAvailable, probeOwnedDaemon, sameWorkspace } from "./host-target.js";
 import {
 	appendFileSync,
 	closeSync,
@@ -1251,14 +1252,15 @@ function readDaemonWorkspace(pid: number): string | null {
 
 function findMarkedDaemonProcessPids(agentsDir: string): number[] {
 	if (process.platform !== "linux") return [];
-	const workspace = normalizeWorkspacePath(agentsDir);
 	try {
 		return readdirSync("/proc", { withFileTypes: true })
 			.flatMap((entry) => {
 				if (!entry.isDirectory() || !/^\d+$/.test(entry.name)) return [];
 				const pid = Number.parseInt(entry.name, 10);
 				if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid) return [];
-				return readDaemonEntrypoint(pid) === true && readDaemonWorkspace(pid) === workspace ? [pid] : [];
+				if (readDaemonEntrypoint(pid) !== true) return [];
+				const workspace = readDaemonWorkspace(pid);
+				return workspace !== null && sameWorkspace(workspace, agentsDir) ? [pid] : [];
 			})
 			.filter((pid, index, items) => items.indexOf(pid) === index);
 	} catch {
@@ -1360,6 +1362,7 @@ export async function stopManagedDaemonProcess(pid: number): Promise<void> {
 		try {
 			process.kill(pid, "SIGKILL");
 		} catch {}
+		await waitForPidExit(pid);
 	}
 }
 
@@ -2117,8 +2120,9 @@ export async function startDaemon(
 			if (daemonRunning && !(await waitForLocalDaemonReady(existing))) return false;
 			const current = await getDaemonStatus();
 			if (current.running && current.runtime === spec.runtime) return true;
-			if (!(await stopDaemon(agentsDir))) {
-				console.error(chalk.red("The existing daemon could not be stopped before changing runtimes."));
+			const stop = await stopDaemon(agentsDir);
+			if ("reason" in stop) {
+				console.error(chalk.red(`The existing daemon could not be stopped before changing runtimes. ${stop.reason}`));
 				return false;
 			}
 		}
@@ -2417,43 +2421,140 @@ export function stopLaunchdDaemon(
 	rmSync(launchdDaemonPlistPath(agentsDir, home), { force: true });
 }
 
-export async function stopDaemon(agentsDir: string = AGENTS_DIR): Promise<boolean> {
-	if (process.platform === "darwin") stopLaunchdDaemon(agentsDir);
+export type DaemonStopOutcome =
+	| { readonly status: "stopped"; readonly loginItemRemoved: boolean }
+	| {
+			readonly status: "already-stopped";
+			readonly otherDaemon?: { readonly url: string; readonly workspace: string };
+			readonly unansweredUrl?: string;
+	  }
+	| { readonly status: "not-ours"; readonly reason: string }
+	| { readonly status: "failed"; readonly reason: string };
 
-	const pids = new Set<number>();
-	const managed = readManagedDaemonPid(agentsDir);
-	if (managed !== null) {
-		pids.add(managed);
+export interface DaemonStopTarget {
+	readonly url: string;
+	readonly named: boolean;
+}
+
+interface DaemonResponder {
+	readonly url: string;
+	readonly state: LiveDaemonHealthState;
+}
+
+function servesOtherWorkspace(pid: number, agentsDir: string): boolean {
+	const workspace = readDaemonWorkspace(pid);
+	return workspace !== null && !sameWorkspace(workspace, agentsDir);
+}
+
+function isOwnDaemonProcess(pid: number, agentsDir: string): boolean {
+	return readManagedDaemonProcess(pid) && !servesOtherWorkspace(pid, agentsDir);
+}
+
+function findOwnDaemonPids(agentsDir: string): Set<number> {
+	const pids = new Set(findMarkedDaemonProcessPids(agentsDir));
+	const { pid } = readPidArtifact(agentsDir);
+	if (pid !== null && isOwnDaemonProcess(pid, agentsDir)) pids.add(pid);
+	return pids;
+}
+
+async function findDaemonResponders(urls: readonly string[]): Promise<DaemonResponder[]> {
+	const responders = await Promise.all(
+		urls.map(async (url) => {
+			const state = await probeDaemonHealth(url, { timeoutMs: 5_000 });
+			return state.kind === "down" ? [] : [{ url, state }];
+		}),
+	);
+	return responders.flat();
+}
+
+function isOwnResponder(
+	{ state }: DaemonResponder,
+	agentsDir: string,
+	pids: ReadonlySet<number>,
+	named: boolean,
+): boolean {
+	if (named && (state.agentsDir === null || state.pid === null)) return false;
+	if (state.agentsDir !== null && !sameWorkspace(state.agentsDir, agentsDir)) return false;
+	if (state.pid !== null && pids.has(state.pid)) return true;
+	return state.agentsDir !== null && (state.pid === null || isOwnDaemonProcess(state.pid, agentsDir));
+}
+
+function daemonNotOurs({ url, state }: DaemonResponder, agentsDir: string, named: boolean): DaemonStopOutcome {
+	const owner =
+		state.agentsDir === null
+			? "does not report which workspace it serves"
+			: sameWorkspace(state.agentsDir, agentsDir)
+				? "runs on another machine, in a container, as another user, or was not started by Signet"
+				: `belongs to another workspace (${state.agentsDir})`;
+	const hint = named ? ` To stop the daemon of ${agentsDir} instead, add --local.` : "";
+	return {
+		status: "not-ours",
+		reason: `The daemon at ${url} ${owner}. Stop it where it is managed. Nothing was changed.${hint}`,
+	};
+}
+
+export async function stopDaemon(
+	agentsDir: string = AGENTS_DIR,
+	target?: DaemonStopTarget,
+): Promise<DaemonStopOutcome> {
+	const named = target?.named === true;
+	const probeUrls = resolveDaemonProbeUrls(agentsDir, target ? { SIGNET_DAEMON_URL: target.url } : process.env);
+	const urls = named ? probeUrls.slice(0, 1) : probeUrls;
+	const pids = findOwnDaemonPids(agentsDir);
+	const responders = await findDaemonResponders(urls);
+	const own = responders.filter((responder) => isOwnResponder(responder, agentsDir, pids, named));
+	const foreign = own.length === 0 ? responders[0] : undefined;
+	if (foreign && named) return daemonNotOurs(foreign, agentsDir, named);
+	if (target?.named && responders.length === 0) {
+		const url = new URL(target.url);
+		if (await canConnect(url.hostname, Number(url.port || (url.protocol === "https:" ? 443 : 80))))
+			return {
+				status: "not-ours",
+				reason: `The server at ${target.url} does not identify itself as a Signet daemon. Nothing was changed. To stop the daemon of ${agentsDir} instead, add --local.`,
+			};
+		if (pids.size > 0)
+			return {
+				status: "not-ours",
+				reason: `No daemon answers at ${target.url}. Nothing was changed. To stop the daemon of ${agentsDir} instead, add --local.`,
+			};
+		return { status: "already-stopped", unansweredUrl: target.url };
 	}
+	for (const { state } of own) if (state.pid !== null && isOwnDaemonProcess(state.pid, agentsDir)) pids.add(state.pid);
 
-	const workspace = normalizeWorkspacePath(agentsDir);
-	for (const instance of await getDaemonInstances()) {
-		if (instance.workspacePath === null || normalizeWorkspacePath(instance.workspacePath) !== workspace) continue;
-		if (typeof instance.pid === "number" && readManagedDaemonProcess(instance.pid)) {
-			pids.add(instance.pid);
+	const loginItemRemoved = process.platform === "darwin" && hasLaunchdDaemonJob(agentsDir);
+	if (loginItemRemoved) stopLaunchdDaemon(agentsDir);
+
+	for (const pid of pids) if (isOwnDaemonProcess(pid, agentsDir)) await stopManagedDaemonProcess(pid);
+	const survivors = [...pids].filter((pid) => isOwnDaemonProcess(pid, agentsDir));
+	if (survivors.length > 0) return { status: "failed", reason: `Process ${survivors.join(", ")} is still running.` };
+	if (own.length > 0) {
+		const deadline = Date.now() + (loginItemRemoved ? 25_000 : 0);
+		const findRemaining = async (): Promise<DaemonResponder | undefined> =>
+			(await findDaemonResponders(urls)).find((responder) => isOwnResponder(responder, agentsDir, pids, named));
+		let remaining = await findRemaining();
+		while (remaining && Date.now() < deadline) {
+			await sleep(250);
+			remaining = await findRemaining();
+		}
+		if (remaining) {
+			const pid = remaining.state.pid ?? "unknown";
+			return {
+				status: "failed",
+				reason: `A daemon of this workspace still answers at ${remaining.url} (pid ${pid}).`,
+			};
 		}
 	}
-	for (const pid of findMarkedDaemonProcessPids(agentsDir)) {
-		pids.add(pid);
-	}
-
-	for (const pid of pids) await stopManagedDaemonProcess(pid);
-
-	const path = pidFile(agentsDir);
-	if (existsSync(path)) {
-		try {
-			rmSync(path, { force: true });
-		} catch {}
-	}
-
-	if (!(await isDaemonRunning())) return true;
-	const remaining = await getDaemonInstances();
-	return (
-		remaining.length > 0 &&
-		remaining.every(
-			(instance) => instance.workspacePath !== null && normalizeWorkspacePath(instance.workspacePath) !== workspace,
-		)
-	);
+	const stopped = pids.size > 0 || own.length > 0 || loginItemRemoved;
+	const otherWorkspace = foreign?.state.agentsDir ?? null;
+	const otherDaemon =
+		foreign && otherWorkspace !== null && !sameWorkspace(otherWorkspace, agentsDir)
+			? { url: foreign.url, workspace: otherWorkspace }
+			: undefined;
+	if (!stopped && foreign && otherWorkspace !== null && !otherDaemon) return daemonNotOurs(foreign, agentsDir, named);
+	const recorded = readPidArtifact(agentsDir).pid;
+	if (recorded === null || !readManagedDaemonProcess(recorded))
+		attempt(() => rmSync(pidFile(agentsDir), { force: true }));
+	return stopped ? { status: "stopped", loginItemRemoved } : { status: "already-stopped", otherDaemon };
 }
 
 export function formatUptime(seconds: number): string {

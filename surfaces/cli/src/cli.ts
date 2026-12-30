@@ -121,7 +121,6 @@ import {
 	getReachableDaemonUrls,
 	hasDaemonProcess,
 	isDaemonRunning,
-	hasLaunchdDaemonJob,
 	sleep,
 	startDaemon,
 	stopDaemon,
@@ -434,7 +433,7 @@ async function syncNativeEmbeddingModel(basePath: string): Promise<{
 	} finally {
 		if (started) {
 			const stopped = await stopDaemon(basePath);
-			if (!stopped && result.status !== "error") {
+			if ("reason" in stopped && result.status !== "error") {
 				result = {
 					status: "error",
 					message: "native model warmed but daemon could not be stopped cleanly",
@@ -574,7 +573,6 @@ const daemonDeps = {
 	getDaemonStatus,
 	hasDaemonProcess,
 	isDaemonRunning,
-	hasLaunchdDaemonJob: (agentsDir = AGENTS_DIR) => Promise.resolve(hasLaunchdDaemonJob(agentsDir)),
 	normalizeAgentPath,
 	signetLogo,
 	sleep,

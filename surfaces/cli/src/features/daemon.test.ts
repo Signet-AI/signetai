@@ -9,6 +9,7 @@ import { Command } from "commander";
 import { withRuntime } from "../commands/shared.js";
 import { resolveDaemonLaunchSpec } from "../lib/daemon-launch-spec.js";
 import * as runtime from "../lib/runtime.js";
+import { reserveClosedPort } from "../../../../tests/support/reserve-port";
 import {
 	doRestart,
 	doStart,
@@ -150,6 +151,8 @@ function dashboardTarget(overrides?: Partial<DashboardTarget>): DashboardTarget 
 	};
 }
 
+const daemonStopped = { status: "stopped", loginItemRemoved: false } as const;
+
 function makeDeps(overrides?: Partial<Parameters<typeof doRestart>[1]>): Parameters<typeof doRestart>[1] {
 	return {
 		daemonTarget: () => dashboardTarget(),
@@ -172,7 +175,7 @@ function makeDeps(overrides?: Partial<Parameters<typeof doRestart>[1]>): Paramet
 		signetLogo: () => "",
 		sleep: async () => {},
 		startDaemon: async () => true,
-		stopDaemon: async () => true,
+		stopDaemon: async () => daemonStopped,
 		resolveDaemonLaunchSpec: ({ runtime = "compiled", daemonPath = "/usr/bin/signet-daemon" }) => ({
 			runtime,
 			runtimeRequested: false,
@@ -196,7 +199,7 @@ describe("daemon launch spec is validated before stopping (#2517)", () => {
 				hasDaemonProcess: async () => true,
 				stopDaemon: async () => {
 					calls.push("stop");
-					return true;
+					return daemonStopped;
 				},
 				resolveDaemonLaunchSpec: () => {
 					throw new Error("Bun JavaScript daemon bundle not found.");
@@ -239,7 +242,7 @@ describe("daemon launch command is resolved before stopping", () => {
 			hasDaemonProcess: async () => true,
 			stopDaemon: async () => {
 				calls.push("stop");
-				return true;
+				return daemonStopped;
 			},
 			startDaemon: async () => {
 				calls.push("start");
@@ -274,7 +277,7 @@ describe("pipeline pause without a live pause endpoint", () => {
 			isDaemonRunning: async () => true,
 			stopDaemon: async () => {
 				calls.push("stop");
-				return true;
+				return daemonStopped;
 			},
 			startDaemon: async (...args) => {
 				calls.push(args);
@@ -323,7 +326,7 @@ describe("daemon bundle flag", () => {
 				getDaemonStatus: async () => ({ ...(await makeDeps().getDaemonStatus()), runtime: "bun-js" }),
 				stopDaemon: async () => {
 					calls.push("stop");
-					return true;
+					return daemonStopped;
 				},
 				startDaemon: async (...args) => {
 					calls.push(args);
@@ -392,7 +395,7 @@ describe("daemon lifecycle recovery", () => {
 			isDaemonRunning: async () => true,
 			stopDaemon: async () => {
 				calls.push("stop");
-				return true;
+				return daemonStopped;
 			},
 			startDaemon: async (_agentsDir, spec) => {
 				calls.push(spec?.runtime ?? "default");
@@ -430,7 +433,7 @@ describe("daemon lifecycle recovery", () => {
 			},
 			stopDaemon: async () => {
 				calls.push("stop");
-				return true;
+				return daemonStopped;
 			},
 		});
 
@@ -439,75 +442,45 @@ describe("daemon lifecycle recovery", () => {
 		expect(calls).toEqual(["stop", "start"]);
 	});
 
-	it("stop attempts cleanup for a stale daemon process even when health checks fail", async () => {
-		let stopped = false;
-		const deps = makeDeps({
-			hasDaemonProcess: async () => true,
-			stopDaemon: async () => {
-				stopped = true;
-				return true;
-			},
+	for (const localWorkspace of [true, false]) {
+		it(`stop passes the --path workspace and a ${localWorkspace ? "default" : "named"} target`, async () => {
+			const calls: unknown[] = [];
+			const deps = makeDeps({
+				extractPathOption: () => "/tmp/workspace-b",
+				daemonTarget: () => dashboardTarget({ url: "http://127.0.0.1:4100", localWorkspace }),
+				stopDaemon: async (...args) => {
+					calls.push(args);
+					return daemonStopped;
+				},
+			});
+
+			await doStop({ path: "/tmp/workspace-b" }, deps);
+
+			expect(calls).toEqual([["/tmp/workspace-b", { url: "http://127.0.0.1:4100", named: !localWorkspace }]]);
 		});
+	}
 
-		await doStop({}, deps);
-
-		expect(stopped).toBe(true);
-	});
-	it("stop unloads the launchd keepalive when the daemon is unhealthy but launchd-managed", async () => {
-		let stopped = false;
-		const deps = makeDeps({
-			isDaemonRunning: async () => false,
-			hasDaemonProcess: async () => false,
-			hasLaunchdDaemonJob: async () => true,
-			stopDaemon: async () => {
-				stopped = true;
-				return true;
-			},
+	it("stop says when no daemon was running or a login item was removed, and exits 0", async () => {
+		const output: string[] = [];
+		const log = spyOn(console, "log").mockImplementation((value) => output.push(String(value)));
+		const exit = spyOn(process, "exit").mockImplementation((code) => {
+			throw new Error(`exit ${String(code)}`);
 		});
-
-		await doStop({}, deps);
-
-		expect(stopped).toBe(true);
-	});
-
-	it("checks and stops the launchd job for the resolved --path workspace", async () => {
-		let loadedPath: string | undefined;
-		let stoppedPath: string | undefined;
-		const deps = makeDeps({
-			extractPathOption: () => "/tmp/workspace-b",
-			isDaemonRunning: async () => false,
-			hasDaemonProcess: async () => false,
-			hasLaunchdDaemonJob: async (agentsDir) => {
-				loadedPath = agentsDir;
-				return true;
-			},
-			stopDaemon: async (agentsDir) => {
-				stoppedPath = agentsDir;
-				return true;
-			},
-		});
-
-		await doStop({ path: "/tmp/workspace-b" }, deps);
-
-		expect(loadedPath).toBe("/tmp/workspace-b");
-		expect(stoppedPath).toBe("/tmp/workspace-b");
-	});
-
-	it("stop reports not running when nothing is alive and no launchd agent is loaded", async () => {
-		let stopped = false;
-		const deps = makeDeps({
-			isDaemonRunning: async () => false,
-			hasDaemonProcess: async () => false,
-			hasLaunchdDaemonJob: async () => false,
-			stopDaemon: async () => {
-				stopped = true;
-				return true;
-			},
-		});
-
-		await doStop({}, deps);
-
-		expect(stopped).toBe(false);
+		try {
+			const otherDaemon = { url: "http://127.0.0.1:3850", workspace: "/tmp/other" };
+			await doStop({}, makeDeps({ stopDaemon: async () => ({ status: "already-stopped", otherDaemon }) }));
+			const unansweredUrl = "http://127.0.0.1:4100";
+			await doStop({}, makeDeps({ stopDaemon: async () => ({ status: "already-stopped", unansweredUrl }) }));
+			await doStop({}, makeDeps({ stopDaemon: async () => ({ status: "stopped", loginItemRemoved: true }) }));
+			expect(output.join("\n")).toContain("Daemon is not running");
+			expect(output.join("\n")).toContain("belongs to another workspace (/tmp/other) and keeps running");
+			expect(output.join("\n")).toMatch(/No daemon answers at http:\/\/127\.0\.0\.1:4100\. To stop .* add --local/);
+			expect(output.join("\n")).toContain("stays stopped until `signet daemon start`");
+			expect(exit).not.toHaveBeenCalled();
+		} finally {
+			log.mockRestore();
+			exit.mockRestore();
+		}
 	});
 
 	it("restart runs signet sync when the user accepts the sync prompt", async () => {
@@ -732,19 +705,22 @@ describe("daemon exit codes on failure", () => {
 		expect(exitSpy).toHaveBeenCalledWith(1);
 	});
 
-	it("doStop exits with code 1 when stopDaemon returns false", async () => {
-		exitSpy = spyOn(process, "exit").mockImplementation(() => {
-			throw new Error("EXIT_1");
+	for (const status of ["not-ours", "failed"] as const) {
+		it(`doStop exits with code 1 and gives the reason when the outcome is ${status} (#2578)`, async () => {
+			exitSpy = spyOn(process, "exit").mockImplementation(() => {
+				throw new Error("EXIT_1");
+			});
+			const errors = spyOn(console, "error").mockImplementation(() => {});
+			const deps = makeDeps({ stopDaemon: async () => ({ status, reason: `daemon is ${status}` }) });
+			try {
+				await expect(doStop({}, deps)).rejects.toThrow("EXIT_1");
+				expect(exitSpy).toHaveBeenCalledWith(1);
+				expect(errors.mock.calls.flat().join("\n")).toContain(`daemon is ${status}`);
+			} finally {
+				errors.mockRestore();
+			}
 		});
-
-		const deps = makeDeps({
-			isDaemonRunning: async () => true,
-			stopDaemon: async () => false,
-		});
-
-		await expect(doStop({}, deps)).rejects.toThrow("EXIT_1");
-		expect(exitSpy).toHaveBeenCalledWith(1);
-	});
+	}
 
 	it("doRestart exits with code 1 when startDaemon returns false", async () => {
 		exitSpy = spyOn(process, "exit").mockImplementation(() => {
@@ -757,19 +733,83 @@ describe("daemon exit codes on failure", () => {
 		expect(exitSpy).toHaveBeenCalledWith(1);
 	});
 
-	it("doRestart exits with code 1 when stopDaemon returns false during restart", async () => {
+	it("doRestart exits with code 1 and starts nothing when the daemon is not ours", async () => {
 		exitSpy = spyOn(process, "exit").mockImplementation(() => {
 			throw new Error("EXIT_1");
 		});
+		let starts = 0;
 
 		const deps = makeDeps({
 			isDaemonRunning: async () => true,
-			stopDaemon: async () => false,
+			stopDaemon: async () => ({ status: "not-ours", reason: "another workspace" }),
+			startDaemon: async () => {
+				starts += 1;
+				return true;
+			},
 		});
 
 		await expect(doRestart({ sync: false }, deps)).rejects.toThrow("EXIT_1");
 		expect(exitSpy).toHaveBeenCalledWith(1);
+		expect(starts).toBe(0);
 	});
+});
+
+describe.skipIf(process.platform !== "linux")("signet daemon stop against another workspace's daemon (#2578)", () => {
+	it("refuses the selected daemon, and --local stops only this workspace's daemon", async () => {
+		const root = mkdtempSync(join(tmpdir(), "signet-stop-cli-"));
+		const workspace = join(root, "own");
+		mkdirSync(join(root, "home"), { recursive: true });
+		mkdirSync(workspace);
+		const env = {
+			PATH: process.env.PATH,
+			HOME: join(root, "home"),
+			TMPDIR: root,
+			SIGNET_PATH: workspace,
+			SIGNET_PORT: String(await reserveClosedPort()),
+			SIGNET_TELEMETRY_OPTOUT: "1",
+			NO_COLOR: "1",
+		};
+		const own = Bun.spawn([process.execPath, "-e", 'console.log("up"); setInterval(() => {}, 1000)'], {
+			env: { ...env, SIGNET_DAEMON_ENTRYPOINT: "1" },
+			stdout: "pipe",
+			stderr: "ignore",
+		});
+		const server = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			fetch: () => Response.json({ status: "healthy", pid: process.pid, agentsDir: join(root, "foreign") }),
+		});
+		const stop = async (...args: string[]): Promise<{ readonly code: number; readonly output: string }> => {
+			const child = Bun.spawn([process.execPath, join(import.meta.dir, "../cli.ts"), "daemon", "stop", ...args], {
+				env: { ...env, SIGNET_DAEMON_URL: `http://127.0.0.1:${server.port}` },
+				stdout: "pipe",
+				stderr: "pipe",
+			});
+			const [out, err, code] = await Promise.all([
+				new Response(child.stdout).text(),
+				new Response(child.stderr).text(),
+				child.exited,
+			]);
+			return { code, output: out + err };
+		};
+		try {
+			await own.stdout.getReader().read();
+			const refused = await stop();
+			expect(refused.output).toContain("belongs to another workspace");
+			expect(refused.output).not.toContain("Daemon stopped");
+			expect(refused.code).toBe(1);
+			expect(own.exitCode).toBeNull();
+
+			const stopped = await stop("--local");
+			expect(stopped.output).toContain("Daemon stopped");
+			expect(stopped.code).toBe(0);
+			expect(await own.exited).not.toBe(0);
+		} finally {
+			own.kill("SIGKILL");
+			server.stop(true);
+			rmSync(root, { recursive: true, force: true });
+		}
+	}, 60_000);
 });
 
 describe("launchDashboard", () => {
@@ -826,7 +866,7 @@ describe("launchDashboard", () => {
 			signetLogo: () => "signet",
 			sleep: async () => {},
 			startDaemon: async () => true,
-			stopDaemon: async () => true,
+			stopDaemon: async () => daemonStopped,
 			openUrl: async (url: string) => {
 				lines.push(`OPEN:${url}`);
 				return undefined;
@@ -1110,7 +1150,7 @@ describe("migrate schema typed owner routing", () => {
 						isDaemonRunning: async () => true,
 						stopDaemon: async () => {
 							lifecycle.push("stop");
-							return true;
+							return daemonStopped;
 						},
 						startDaemon: async () => {
 							lifecycle.push("start");
