@@ -7,17 +7,24 @@ use crate::isolation_admission::{CompartmentWriteScope, classifications_for_writ
 use crate::{Error, Params, Result, Value};
 use sha2::{Digest, Sha256};
 
-const RECIPIENTS: &str = "WITH participants(agent_id) AS (
-    SELECT t.author_agent_id FROM board_posts p JOIN board_threads t ON t.id=p.thread_id WHERE p.id=?1
-    UNION SELECT a.author_agent_id FROM board_posts p JOIN board_posts a ON a.thread_id=p.thread_id AND a.seq<=p.seq WHERE p.id=?1
-) SELECT r.agent_id FROM participants r JOIN board_posts p ON p.id=?1 JOIN board_threads t ON t.id=p.thread_id
-LEFT JOIN agents a ON a.id=r.agent_id LEFT JOIN agents ta ON ta.id=t.author_agent_id
-LEFT JOIN agents pa ON pa.id=p.author_agent_id
-WHERE trim(r.agent_id)<>''
-AND NOT EXISTS(SELECT 1 FROM agent_write_fence f WHERE f.agent_id=r.agent_id)
-AND (a.id IS NULL OR a.read_policy='shared' OR
-    ((r.agent_id=t.author_agent_id OR (a.read_policy='group' AND a.policy_group=ta.policy_group))
-     AND (r.agent_id=p.author_agent_id OR (a.read_policy='group' AND a.policy_group=pa.policy_group))))";
+const SCRUBBED_THREAD: &str = "t.title='[removed]' AND t.status='archived' AND t.author_session_key IS NULL
+    AND t.author_harness IS NULL AND t.source_message_id IS NULL
+    AND EXISTS(SELECT 1 FROM agent_purge_progress ap WHERE ap.agent_id=t.author_agent_id AND ap.phase='complete')";
+
+fn recipients_query() -> String {
+    format!("WITH participants(agent_id) AS (
+        SELECT t.author_agent_id FROM board_posts p JOIN board_threads t ON t.id=p.thread_id WHERE p.id=?1
+        UNION SELECT a.author_agent_id FROM board_posts p JOIN board_posts a ON a.thread_id=p.thread_id AND a.seq<=p.seq WHERE p.id=?1
+    ) SELECT r.agent_id FROM participants r JOIN board_posts p ON p.id=?1 JOIN board_threads t ON t.id=p.thread_id
+    LEFT JOIN agents a ON a.id=r.agent_id LEFT JOIN agents ta ON ta.id=t.author_agent_id
+    LEFT JOIN agents pa ON pa.id=p.author_agent_id
+    WHERE trim(r.agent_id)<>''
+    AND NOT EXISTS(SELECT 1 FROM agent_write_fence f WHERE f.agent_id IN (r.agent_id,p.author_agent_id))
+    AND (a.id IS NULL OR a.read_policy='shared' OR r.agent_id=p.author_agent_id OR (a.read_policy='group' AND a.policy_group=pa.policy_group))
+    AND ((NOT EXISTS(SELECT 1 FROM agent_write_fence f WHERE f.agent_id=t.author_agent_id)
+          AND (a.id IS NULL OR a.read_policy='shared' OR r.agent_id=t.author_agent_id OR (a.read_policy='group' AND a.policy_group=ta.policy_group)))
+         OR (({SCRUBBED_THREAD}) AND EXISTS(SELECT 1 FROM board_projection_recipients br WHERE br.post_id=p.id AND br.recipient_agent_id=r.agent_id)))")
+}
 
 fn witness<'a>(permit: &'a Permit<'_>) -> Result<&'a LeaseWitness> {
     match permit.continuation() {
@@ -30,7 +37,7 @@ fn recipients(tx: &mut Tx<'_>, post: &str, query: &str, extra: &[Value]) -> Resu
     let mut params = vec![post.into()];
     params.extend_from_slice(extra);
     let rows = tx.query(
-        &format!("{RECIPIENTS} {query}"),
+        &format!("{} {query}", recipients_query()),
         Params::Positional(&params),
     )?;
     Ok((0..rows.len())
@@ -208,13 +215,14 @@ pub(super) fn lease(
 ) -> Result<Option<BoardLease>> {
     let scope = permit.scope_or_workspace()?;
     let row=tx.query(
-        "UPDATE board_posts SET lease_token=?1,lease_expires_at=?2,lease_generation=lease_generation+1,settled_request_id=NULL,projection_attempts=projection_attempts+1
+        &format!("UPDATE board_posts SET lease_token=?1,lease_expires_at=?2,lease_generation=lease_generation+1,settled_request_id=NULL,projection_attempts=projection_attempts+1
          WHERE id=(SELECT p.id FROM board_posts p JOIN board_threads t ON t.id=p.thread_id WHERE p.projected_at IS NULL AND p.lease_token IS NULL
          AND (p.projection_next_attempt_at IS NULL OR p.projection_next_attempt_at<=?3)
          AND (?4 IS NULL OR (p.author_agent_id=?4 AND p.author_session_key IS ?5 AND ?6 IS NULL AND ?7 IS NULL))
          AND length(trim(p.author_agent_id))>0
-         AND NOT EXISTS(SELECT 1 FROM agent_write_fence f WHERE f.agent_id IN (p.author_agent_id,t.author_agent_id))
-         ORDER BY p.projection_next_attempt_at,p.created_at,p.id LIMIT 1) RETURNING id",
+         AND NOT EXISTS(SELECT 1 FROM agent_write_fence f WHERE f.agent_id=p.author_agent_id)
+         AND (NOT EXISTS(SELECT 1 FROM agent_write_fence f WHERE f.agent_id=t.author_agent_id) OR ({SCRUBBED_THREAD}))
+         ORDER BY p.projection_next_attempt_at,p.created_at,p.id LIMIT 1) RETURNING id"),
         Params::Positional(&[payload.lease.token.as_str().into(),payload.lease.expires_at.as_str().into(),permit.now().into(),scope.map(|v|v.agent_id.as_str()).into(),scope.and_then(|v|v.session_key.as_deref()).into(),scope.and_then(|v|v.project.as_deref()).into(),scope.and_then(|v|v.compartment_id).into()]),
     )?;
     text(&row, "id").map(|id| load(tx, &id)).transpose()
@@ -310,11 +318,24 @@ pub(super) fn apply(
     if rows.is_empty() {
         return Err(Error::AuthorityChanged);
     }
-    tx.execute(
-        "INSERT INTO board_projection_recipients(post_id,recipient_agent_id,artifact_id,generation,completed_at) VALUES(?,?,?,?,?)
-         ON CONFLICT(post_id,recipient_agent_id) DO UPDATE SET artifact_id=excluded.artifact_id,generation=excluded.generation,completed_at=excluded.completed_at",
-        Params::Positional(&[id.as_str().into(),agent.into(),artifact.source_path.as_str().into(),i64::try_from(witness(permit)?.generation).map_err(|_|Error::AuthorityChanged)?.into(),now.into()]),
-    )?;
+    let receipt = [
+        id.as_str().into(),
+        agent.into(),
+        artifact.source_path.as_str().into(),
+        i64::try_from(witness(permit)?.generation)
+            .map_err(|_| Error::AuthorityChanged)?
+            .into(),
+        now.into(),
+    ];
+    if tx.execute(
+        "UPDATE board_projection_recipients SET artifact_id=?3,generation=?4,completed_at=?5 WHERE post_id=?1 AND recipient_agent_id=?2",
+        Params::Positional(&receipt),
+    )?.changes == 0 {
+        tx.execute(
+            "INSERT INTO board_projection_recipients(post_id,recipient_agent_id,artifact_id,generation,completed_at) VALUES(?1,?2,?3,?4,?5)",
+            Params::Positional(&receipt),
+        )?;
+    }
     Ok(ChangedRows { changed: 1 })
 }
 

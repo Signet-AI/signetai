@@ -1665,7 +1665,7 @@ fn purge_board_page(tx: &mut Tx<'_>, agent: &str, limit: u32) -> Result<Option<&
         ),
         (
             "board_projection_recipients",
-            "recipient_agent_id=?1 OR EXISTS(SELECT 1 FROM board_posts p JOIN board_threads t ON t.id=p.thread_id WHERE p.id=post_id AND (p.author_agent_id=?1 OR t.author_agent_id=?1))",
+            "recipient_agent_id=?1 OR EXISTS(SELECT 1 FROM board_posts p WHERE p.id=post_id AND p.author_agent_id=?1)",
         ),
         ("board_reads", "agent_id=?1"),
         ("board_notices", "agent_id=?1"),
@@ -1700,7 +1700,22 @@ fn purge_board_page(tx: &mut Tx<'_>, agent: &str, limit: u32) -> Result<Option<&
                 "UPDATE board_threads SET post_count=(SELECT COUNT(*) FROM board_posts WHERE thread_id=?1),last_post_at=COALESCE((SELECT MAX(created_at) FROM board_posts WHERE thread_id=?1),created_at) WHERE id=?1",
                 Params::Positional(&[thread.into()]),
             )?;
+            tx.execute(
+                "DELETE FROM board_threads WHERE id=?1 AND post_count=0 AND title='[removed]' AND status='archived'
+                 AND EXISTS(SELECT 1 FROM agent_purge_progress p WHERE p.agent_id=board_threads.author_agent_id AND p.phase='complete')",
+                Params::Positional(&[thread.into()]),
+            )?;
         }
+        return Ok(Some("board_posts"));
+    }
+    let changed = tx.execute(
+        "UPDATE board_posts SET projected_at=NULL,lease_token=NULL,lease_expires_at=NULL,settled_request_id=NULL,
+         lease_generation=lease_generation+1,projection_next_attempt_at=NULL,projection_error=NULL
+         WHERE rowid IN (SELECT p.rowid FROM board_posts p JOIN board_threads t ON t.id=p.thread_id
+            WHERE t.author_agent_id=?1 AND (p.projected_at IS NOT NULL OR p.lease_token IS NOT NULL OR p.projection_next_attempt_at IS NOT NULL) LIMIT ?2)",
+        Params::Positional(&args),
+    )?.changes;
+    if changed != 0 {
         return Ok(Some("board_posts"));
     }
     for (table, owner, empty, redact) in [
