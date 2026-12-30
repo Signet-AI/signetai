@@ -91,6 +91,8 @@ It exits with status 1 and changes nothing when `SIGNET_DAEMON_URL`, `daemon.url
 
 It also exits with status 1 when the daemon could not be stopped, and prints the reason.
 
+On macOS the command also removes the login item of this workspace, including one in the format from before each workspace had its own. The daemon stays stopped until `signet daemon start`. Login items of other workspaces stay. If launchd refuses to unload the job, the daemon keeps running.
+
 ### `signet daemon restart`
 
 | Option | Meaning |

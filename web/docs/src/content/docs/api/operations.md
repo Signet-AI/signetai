@@ -1040,6 +1040,14 @@ a missing `signet` executable returns `500`.
 The command is stopped after 60 seconds. `daemon-stop` and `daemon-restart` end
 the stream without `exit`, before the daemon stops.
 
+For `daemon-stop`, `accepted` means that the daemon began to shut down, not that
+it has stopped. When launchd manages the daemon, the daemon first removes its
+launchd job and login item, so it stays stopped until `signet daemon start`. If
+launchd refuses, the stream ends with `error` instead of `accepted`, and the
+daemon keeps running. If a job was unloaded but its login item cannot be removed,
+the `error` names that job, which starts again at the next login. A container
+restart policy, such as the one in the Docker stack, can start the daemon again.
+
 ## Local core maintenance
 
 Inspect, snapshot, and export the workspace database while the daemon runs.

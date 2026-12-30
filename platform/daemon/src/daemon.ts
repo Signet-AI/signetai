@@ -2789,7 +2789,7 @@ async function main() {
 		setTimeout(() => requestShutdown(`${reason}:${plan.mode}`, 0, undefined, reason !== "update"), 500);
 		return { accepted: true, action, mode: plan.mode };
 	};
-	registerDaemonLifecycle(runLifecycle);
+	registerDaemonLifecycle(runLifecycle, { agentsDir: AGENTS_DIR });
 	initUpdateSystem(
 		CURRENT_VERSION,
 		AGENTS_DIR,

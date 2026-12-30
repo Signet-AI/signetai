@@ -17,7 +17,6 @@ import {
 	didSystemdDaemonStart,
 	daemonStartupLogPath,
 	getDaemonStatus,
-	getLaunchdDaemonLoadState,
 	hasDaemonProcess,
 	inspectDaemonJsBundle,
 	resolveBunJsDaemonBundle,
@@ -32,7 +31,6 @@ import {
 	readDaemonStartFailureDiagnostics,
 	readManagedDaemonPid,
 	resolveDaemonProbeUrls,
-	resolveLaunchdDaemonMigration,
 	resolveDaemonChildInspector,
 	resolveDaemonInspectorForwarding,
 	resolveDaemonLaunchCommand,
@@ -45,6 +43,7 @@ import {
 	waitForDaemonLiveness,
 } from "./runtime.js";
 import { reserveClosedPort } from "../../../../tests/support/reserve-port";
+import { resolveLegacyLaunchdItem } from "../../../../platform/daemon/src/runtime/service/launchd.js";
 
 const originalFetch = globalThis.fetch;
 
@@ -627,43 +626,28 @@ describe("buildLaunchdDaemonPlist", () => {
 	});
 });
 
-describe("resolveLaunchdDaemonMigration", () => {
-	const legacyHome = "/Users/user";
-	const legacyPlistPath = launchdDaemonLegacyPlistPath(legacyHome);
+describe("resolveLegacyLaunchdItem", () => {
+	const resolveLegacy = async (agentsDir: string, plist?: string) => {
+		const home = mkdtempSync(join(tmpdir(), "signet-legacy-launchd-"));
+		const path = launchdDaemonLegacyPlistPath(home);
+		try {
+			mkdirSync(dirname(path), { recursive: true });
+			if (plist !== undefined) writeFileSync(path, plist);
+			const { action, item, workspace } = await resolveLegacyLaunchdItem(agentsDir, home);
+			expect(item).toEqual({ label: "ai.signet.daemon", plistPath: path });
+			return { action, workspace };
+		} finally {
+			rmSync(home, { recursive: true, force: true });
+		}
+	};
 
-	it("migrates a legacy plist for the same workspace", () => {
-		const migration = resolveLaunchdDaemonMigration("/Users/user/.agents", legacyHome, {
-			existsSync: (path) => path === legacyPlistPath,
-			readFileSync: () => "<key>SIGNET_PATH</key>\n<string>/Users/user/.agents</string>",
-		});
-
-		expect(migration.action).toBe("migrate");
-		expect(migration.legacyWorkspace).toBe("/Users/user/.agents");
-		expect(migration.warning).toBeNull();
-	});
-
-	it("warns and preserves a legacy plist for a different workspace", () => {
-		const migration = resolveLaunchdDaemonMigration("/Users/other/.agents", legacyHome, {
-			existsSync: (path) => path === legacyPlistPath,
-			readFileSync: () => "<key>SIGNET_PATH</key>\n<string>/Users/user/Work &amp; Projects</string>",
-		});
-
-		expect(migration.action).toBe("preserve");
-		expect(migration.legacyWorkspace).toBe("/Users/user/Work & Projects");
-		expect(migration.warning).toContain("points to /Users/user/Work & Projects");
-		expect(migration.warning).toContain("separate per-workspace job");
-	});
-
-	it("warns and preserves an unreadable legacy plist instead of risking displacement", () => {
-		const migration = resolveLaunchdDaemonMigration("/Users/user/.agents", legacyHome, {
-			existsSync: (path) => path === legacyPlistPath,
-			readFileSync: () => "<plist></plist>",
-		});
-
-		expect(migration.action).toBe("preserve");
-		expect(migration.legacyWorkspace).toBeNull();
-		expect(migration.warning).toContain("no confirmable SIGNET_PATH");
-		expect(migration.warning).toContain("left untouched");
+	it("finds the owner of an old global plist and never claims an unknown one", async () => {
+		const plist = "<key>SIGNET_PATH</key>\n<string>/Users/user/Work &amp; Projects</string>";
+		const workspace = "/Users/user/Work & Projects";
+		expect(await resolveLegacy(workspace, plist)).toEqual({ action: "migrate", workspace });
+		expect(await resolveLegacy("/Users/other/.agents", plist)).toEqual({ action: "preserve", workspace });
+		expect(await resolveLegacy(workspace, "<plist></plist>")).toEqual({ action: "preserve", workspace: null });
+		expect(await resolveLegacy(workspace)).toEqual({ action: "none", workspace: null });
 	});
 });
 
@@ -1992,27 +1976,5 @@ describe("isLaunchdDaemonLoaded", () => {
 			spawnSync: () => ({ status: 3 }),
 		});
 		expect(loaded).toBe(false);
-	});
-
-	it("keeps probe errors distinct from a confirmed missing job", () => {
-		const label = launchdDaemonLabel("/Users/user/.agents");
-		expect(
-			getLaunchdDaemonLoadState(label, {
-				platform: "darwin",
-				spawnSync: () => ({ status: null, error: new Error("launchctl timed out") }),
-			}),
-		).toBe("unknown");
-		expect(
-			getLaunchdDaemonLoadState(label, {
-				platform: "darwin",
-				spawnSync: () => ({ status: 1 }),
-			}),
-		).toBe("unknown");
-		expect(
-			getLaunchdDaemonLoadState(label, {
-				platform: "darwin",
-				spawnSync: () => ({ status: 3 }),
-			}),
-		).toBe("not-loaded");
 	});
 });
