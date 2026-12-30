@@ -2,11 +2,23 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { compartmentForWrite, syncEmbeddingCompartment } from "@signet/core-binding";
 import { vectorParity, type VectorParity } from "../../../../core/binding/test/vector-parity";
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { type EmbeddingConfig, loadMemoryConfig } from "../../config/memory-config";
-import { closeDbAccessor, getDbAccessor, type WriteDb } from "../../db/owner/accessor";
-import { dbOwnerSourceNativeMemoryIndex, dbOwnerSourcePurge } from "../../db/owner/runtime";
+import {
+	closeDbAccessor,
+	getDbAccessor,
+	VEC_EMBEDDING_POST_READY_BUDGET_MS,
+	type WriteDb,
+} from "../../db/owner/accessor";
+import {
+	closeDbOwner,
+	dbOwnerSourceNativeMemoryIndex,
+	dbOwnerSourcePurge,
+	getDbOwner,
+	startDbOwner,
+} from "../../db/owner/runtime";
 import { resetEmbeddingCircuitBreakers } from "../../inference/embeddings/circuit-breaker";
 import {
 	indexObsidianSourceEmbeddingsViaOwner,
@@ -14,6 +26,7 @@ import {
 	purgeObsidianSourceFileEmbeddingsViaOwner,
 } from "../../sources/providers/obsidian/embeddings";
 import { installSkillNode, uninstallSkillNode } from "../../workers/skills/graph";
+import { startEmbeddingIndexMigration } from "../index/migration";
 import { ensureEmbeddingIndexState } from "../index/state";
 
 const AGENT = "classified-agent";
@@ -165,4 +178,84 @@ test("skill install, reinstall and uninstall keep the skill vector in its shard"
 	expect(await parity()).toEqual(intact(1));
 	await uninstallSkillNode({ agentId: AGENT, skillName: "parity-skill" }, getDbAccessor());
 	expect(await parity()).toEqual(intact(0));
+}, 30_000);
+
+async function seedMemory(id: string, deleted: boolean): Promise<void> {
+	await write((db) => {
+		const compartment = compartmentForWrite(db, { agentId: AGENT });
+		db.prepare(
+			"INSERT INTO memories(id,content,content_hash,agent_id,compartment_id,is_deleted,created_at,updated_at) VALUES(?1,?1,?1,?2,?3,?4,'now','now')",
+		).run(id, AGENT, compartment, deleted ? 1 : 0);
+		db.prepare(
+			"INSERT INTO embeddings(id,content_hash,vector,dimensions,source_type,source_id,chunk_text,created_at,agent_id,compartment_id) VALUES(?1,?1,?2,768,'memory',?1,?1,'now',?3,?4)",
+		).run(id, new Float32Array(vector), AGENT, compartment);
+		syncEmbeddingCompartment(db, "embeddings", id, "vec_embeddings");
+	});
+}
+
+test("orphan repair removes a dead memory vector from its shard", async () => {
+	await seedMemory("live", false);
+	await seedMemory("dead", true);
+	expect(await parity()).toEqual(intact(2));
+	const owner = await getDbOwner();
+	await owner.submit(
+		{
+			kind: "vector_repair",
+			input: {
+				operation: "clean-orphans",
+				agentId: AGENT,
+				checkpointId: "parity",
+				batchSize: 10,
+				maxVectorBytes: 1_000_000,
+				audit: { action: "clean", actor: "test", reason: "test", actorType: "operator", requestId: "parity" },
+			},
+		},
+		{ operation: "test.clean-orphans", lane: "maintenance", deadlineMs: 5_000 },
+	).result;
+	expect(await parity()).toEqual(intact(1));
+}, 30_000);
+
+test("abandoning a staged index drops its vectors with its rows", async () => {
+	await seedMemory("live", false);
+	const owner = await getDbOwner();
+	const start = (configured: EmbeddingConfig) =>
+		startEmbeddingIndexMigration({
+			accessor: getDbAccessor(),
+			owner,
+			configured,
+			fetchEmbedding: async () => null,
+			checkProvider: async () => ({ available: false }),
+			pollMs: 60_000,
+			batchSize: 10,
+		});
+	const migration = await start({ ...config, model: "next" });
+	expect(migration).not.toBeNull();
+	await migration?.stop();
+	await write((db) => {
+		db.exec(
+			"INSERT INTO embeddings_staging(id,content_hash,vector,dimensions,source_type,source_id,chunk_text,created_at,agent_id,compartment_id) SELECT id,content_hash,vector,dimensions,source_type,source_id,chunk_text,created_at,agent_id,compartment_id FROM embeddings",
+		);
+		syncEmbeddingCompartment(db, "embeddings_staging", "live", "vec_embeddings_staging");
+	});
+	expect(await parity()).toEqual(intact(2));
+	expect(await start(config)).toBeNull();
+	expect(await parity()).toEqual(intact(1));
+}, 30_000);
+
+test("startup clears shard entries whose embedding row is already gone", async () => {
+	await seedMemory("live", false);
+	await seedMemory("gone", false);
+	await write((db) => db.prepare("DELETE FROM embeddings WHERE id='gone'").run());
+	expect((await parity()).orphaned).toHaveLength(1);
+	await closeDbAccessor();
+	await closeDbOwner();
+	const path = join(directory, "data", "signet.db");
+	const owner = await startDbOwner(path);
+	expect((await owner.initialize(directory)).pendingVecBackfill).toBe(true);
+	await owner.submit(
+		{ kind: "vector_backfill", expectedDimensions: 768, maxBatches: 1, batchSize: 10, afterId: "", budgetMs: 500 },
+		{ operation: "test.vector-backfill", lane: "maintenance", deadlineMs: VEC_EMBEDDING_POST_READY_BUDGET_MS },
+	).result;
+	await initTestDbAccessor(path);
+	expect(await parity()).toEqual(intact(1));
 }, 30_000);

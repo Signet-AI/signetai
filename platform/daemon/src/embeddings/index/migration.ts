@@ -1089,7 +1089,6 @@ async function beginEmbeddingIndexBuildThroughOwner(
 					{ sql: "ALTER TABLE embeddings RENAME TO embeddings_next" },
 					{ sql: "ALTER TABLE embeddings_staging RENAME TO embeddings" },
 					{ sql: "ALTER TABLE embeddings_next RENAME TO embeddings_staging" },
-					{ sql: `DELETE FROM ${vectorTableForSlot(current.staging?.projectionSlot)}` },
 					{ sql: "DELETE FROM embeddings_staging" },
 				]
 			: [{ sql: "DELETE FROM embeddings_staging" }];
@@ -1098,7 +1097,20 @@ async function beginEmbeddingIndexBuildThroughOwner(
 			params: [JSON.stringify(normalizedActive), new Date().toISOString()],
 			requireChanges: true,
 		});
-		await ownerBatch(owner, statements, ownerMaintenanceOptions("embedding-index.abandon"));
+		const stagingVectorTable = vectorTableForSlot(current.staging?.projectionSlot);
+		await ownerBatch(owner, statements, {
+			...ownerMaintenanceOptions("embedding-index.abandon"),
+			...((await ownerIsVecVirtualTable(owner, stagingVectorTable))
+				? {
+						embeddingProjection: {
+							store: "embeddings_staging",
+							projection: stagingVectorTable,
+							ids: [],
+							resetDimensions: staging.dimensions,
+						},
+					}
+				: {}),
+		});
 		await ownerUpdateProgress(owner, {
 			migration_phase: null,
 			progress_staged: 0,
