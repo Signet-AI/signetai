@@ -459,21 +459,14 @@ export function registerMiscRoutes(app: Hono): void {
 		if (c.get("auth")?.claims?.scope.project || p.boundAgentId !== null || p.allowedProjects !== null) {
 			return c.json({ error: "Agent removal requires an unscoped administrator" }, 403);
 		}
-		let result: Awaited<ReturnType<typeof archiveAndRemoveAgent>>;
+		let result: Awaited<ReturnType<typeof archiveAndRemoveAgent>> | { readonly jobId: string };
 		try {
-			if (purge && p.kind === "local" && c.req.header("prefer") === "respond-async") {
-				const { jobId } = await scheduleAgentPurge(p, target.id);
-				void pruneAgentRosterProjection(AGENTS_DIR, [name]).catch((error: unknown) => {
-					logger.warn("api", "Agent roster reconciliation will retry at startup", {
-						agentId: target.id,
-						error: String(error),
-					});
-				});
-				c.header("Preference-Applied", "respond-async");
-				c.header("Location", `/api/agents/${encodeURIComponent(target.id)}?purgeJob=${encodeURIComponent(jobId)}`);
-				return c.json({ jobId, agentId: target.id }, 202);
-			}
-			result = purge ? await purgeAndRemoveAgent(p, target.id) : await archiveAndRemoveAgent(p, target.id);
+			result =
+				purge && p.kind === "local" && c.req.header("prefer") === "respond-async"
+					? await scheduleAgentPurge(p, target.id)
+					: purge
+						? await purgeAndRemoveAgent(p, target.id)
+						: await archiveAndRemoveAgent(p, target.id);
 		} catch (error) {
 			if (error instanceof IdentityError) return c.json({ error: error.message, reason: error.reason }, error.status);
 			logger.error("api", "Agent removal failed", error instanceof Error ? error : new Error(String(error)), {
@@ -484,17 +477,21 @@ export function registerMiscRoutes(app: Hono): void {
 		} finally {
 			invalidateAgentScopeCache(target.id);
 		}
-		if (result.status === "not_found") return c.json({ error: "Agent not found" }, 404);
+		if ("status" in result && result.status === "not_found") return c.json({ error: "Agent not found" }, 404);
 		try {
 			await pruneAgentRosterProjection(AGENTS_DIR, [name]);
 		} catch (error) {
-			logger.error(
-				"api",
-				"Agent removed but roster projection was not updated",
-				error instanceof Error ? error : undefined,
-				{ agentId: target.id },
-			);
-			return c.json({ error: "Agent removed, but its roster projection could not be updated", removed: true }, 503);
+			logger.error("api", "Agent roster projection could not be updated", error instanceof Error ? error : undefined, {
+				agentId: target.id,
+			});
+			if (!("jobId" in result)) {
+				return c.json({ error: "Agent removed, but its roster projection could not be updated", removed: true }, 503);
+			}
+		}
+		if ("jobId" in result) {
+			c.header("Preference-Applied", "respond-async");
+			c.header("Location", `/api/agents/${encodeURIComponent(target.id)}?purgeJob=${encodeURIComponent(result.jobId)}`);
+			return c.json({ jobId: result.jobId, agentId: target.id }, 202);
 		}
 		return c.json({ success: true, purged: purge, mode: result.mode, rows: result.rows });
 	});
