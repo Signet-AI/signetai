@@ -324,13 +324,18 @@ for (const [size, killed] of [...purgeSizes.map((size) => [size, false] as const
 		expect(peerBefore).toMatchObject({ index: 100, members: 100 });
 		if (killed) {
 			let jobs = 0;
+			let killing: Promise<void> | undefined;
 			rows.intercept(async (request) => {
 				if (request.kind !== "session_transcript_delete" || request.prefixStep || ++jobs !== 3) return;
 				rows.intercept(undefined);
-				setTimeout(rows.killOwner, 40);
+				const owner = await rows.restart("during");
+				killing = owner.kill();
 			});
-			await rows.purge(target).catch(() => undefined);
-			expect(jobs).toBe(3);
+			await expect(rows.purge(target)).rejects.toThrow("killed by SIGKILL");
+			await killing;
+			const cut = await left();
+			expect(cut.index).toBeGreaterThan(0);
+			expect(cut.index).toBeLessThan(before.index);
 		}
 		await rows.purge(target);
 		expect(await left()).toEqual(NOTHING);
