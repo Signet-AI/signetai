@@ -7,7 +7,7 @@ import { resolveWorkspaceLayout } from "@signet/core";
 import { open, LATEST_SCHEMA_VERSION } from "@signet/core-binding";
 import { Command } from "commander";
 import { withRuntime } from "../commands/shared.js";
-import { resolveDaemonLaunchSpec } from "../lib/daemon-launch-spec.js";
+import { checkDaemonLaunch, resolveDaemonLaunchSpec } from "../lib/daemon-launch-spec.js";
 import * as runtime from "../lib/runtime.js";
 import { reserveClosedPort } from "../../../../tests/support/reserve-port";
 import {
@@ -183,6 +183,7 @@ function makeDeps(overrides?: Partial<Parameters<typeof doRestart>[1]>): Paramet
 			command: [daemonPath],
 			port: 3850,
 		}),
+		checkDaemonLaunch: async () => null,
 		...overrides,
 	};
 }
@@ -213,6 +214,58 @@ describe("daemon launch spec is validated before stopping (#2517)", () => {
 			}
 		});
 	}
+});
+
+describe("the next daemon is checked before the running one is stopped (#2639)", () => {
+	const reason = "agent.yaml: invalid YAML syntax";
+	for (const { name, action, options } of [
+		{ name: "restart", action: doRestart, options: {} },
+		{ name: "restart into another runtime", action: doRestart, options: { runtime: "bun-js" } },
+		{ name: "start with another runtime", action: doStart, options: { runtime: "bun-js" } },
+	]) {
+		it(`${name} is refused with the reason and leaves the running daemon alone`, async () => {
+			const calls: string[] = [];
+			const exit = spyOn(process, "exit").mockImplementation((code) => {
+				throw new Error(`exit ${String(code)}`);
+			});
+			const errors = spyOn(console, "error").mockImplementation(() => {});
+			const deps = makeDeps({
+				isDaemonRunning: async () => true,
+				checkDaemonLaunch: async (agentsDir, spec) => {
+					calls.push(`check ${agentsDir} ${spec.runtime}`);
+					return reason;
+				},
+				stopDaemon: async () => {
+					calls.push("stop");
+					return daemonStopped;
+				},
+				startDaemon: async () => {
+					calls.push("start");
+					return true;
+				},
+			});
+			try {
+				await expect(action(options, deps)).rejects.toThrow("exit 1");
+				expect(calls).toEqual([`check /tmp/.agents ${options.runtime ?? "compiled"}`]);
+				expect(errors.mock.calls.flat().join(" ")).toContain(reason);
+			} finally {
+				exit.mockRestore();
+				errors.mockRestore();
+			}
+		});
+	}
+
+	it("asks the executable that is launched next, and accepts one that does not know the check", async () => {
+		const spec = makeDeps().resolveDaemonLaunchSpec({});
+		const launch = (code: string) =>
+			checkDaemonLaunch("/tmp/.agents", { ...spec, command: [process.execPath, "-e", code] });
+		const answer = `"signet-start-check:" + JSON.stringify(process.env.SIGNET_PATH + " is invalid")`;
+		expect(await launch(`console.log(${answer})`)).toContain("could not start: /tmp/.agents is invalid");
+		const cache = `console.log("signet-start-check:" + JSON.stringify(process.env.BUN_RUNTIME_TRANSPILER_CACHE_PATH))`;
+		expect(await launch(cache)).toEndWith("could not start: 0");
+		expect(await launch(`console.log("signet-start-check:null")`)).toBeNull();
+		expect(await launch(`console.error("unknown runtime"); process.exit(1)`)).toBeNull();
+	});
 });
 
 describe("daemon launch command is resolved before stopping", () => {
@@ -287,8 +340,9 @@ describe("pipeline pause without a live pause endpoint", () => {
 		});
 		try {
 			await doPause({}, deps);
-			return { agentsDir, calls, config: readFileSync(file, "utf8") };
+			return { agentsDir, calls, config: readFileSync(file, "utf8"), exitCode: process.exitCode ?? 0 };
 		} finally {
+			process.exitCode = 0;
 			fetched.mockRestore();
 			rmSync(agentsDir, { recursive: true, force: true });
 		}
@@ -300,14 +354,29 @@ describe("pipeline pause without a live pause endpoint", () => {
 		expect(calls).toEqual(["stop", [agentsDir, spec]]);
 	});
 
-	it("changes nothing when the replacement cannot be launched", async () => {
-		const { calls, config } = await run({
-			resolveDaemonLaunchSpec: () => {
-				throw new Error("Daemon not found");
+	for (const [name, overrides] of [
+		[
+			"cannot be launched",
+			{
+				resolveDaemonLaunchSpec: () => {
+					throw new Error("Daemon not found");
+				},
 			},
+		],
+		["is refused by the start check", { checkDaemonLaunch: async () => "agent.yaml: invalid YAML syntax" }],
+	] as const) {
+		it(`changes nothing when the replacement ${name}`, async () => {
+			const { calls, config, exitCode } = await run(overrides);
+			expect(calls).toEqual([]);
+			expect(config).toBe("configVersion: 10\n");
+			expect(exitCode).toBe(1);
 		});
-		expect(calls).toEqual([]);
-		expect(config).toBe("configVersion: 10\n");
+	}
+
+	it("exits with an error when the daemon does not come back or does not stop", async () => {
+		expect((await run({ startDaemon: async () => false })).exitCode).toBe(1);
+		expect((await run({ stopDaemon: async () => ({ status: "failed", reason: "still running" }) })).exitCode).toBe(1);
+		expect((await run({})).exitCode).toBe(0);
 	});
 });
 

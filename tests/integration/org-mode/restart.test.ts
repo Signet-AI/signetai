@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { resolveWorkspaceLayout } from "../../../platform/core/src/workspace-layout";
 import { OrgDaemon, repo } from "./daemon";
@@ -73,6 +74,14 @@ test.skipIf(process.env.SIGNET_TEST_SYSTEMD !== "1")(
 				"supervised isolated daemon readiness",
 				30_000,
 			);
+			const config = join(daemon.workspace, "agent.yaml");
+			const valid = await readFile(config, "utf8");
+			await writeFile(config, "memory: [\n");
+			const refused = await request(daemon.origin, "/api/org/operator/restart", admin.credential, "POST", {});
+			await writeFile(config, valid);
+			expect(refused.status).toBe(409);
+			expect(refused.body).toMatchObject({ reason: "restart_refused" });
+			expect(record((await request(daemon.origin, "/health")).body).pid).toBe(firstPid);
 			const started = success(
 				await request(daemon.origin, "/api/org/operator/restart", admin.credential, "POST", {}),
 				"restart accepted",

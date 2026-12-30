@@ -57,17 +57,6 @@ describe("Issue 1697: shared update logic does not start daemon runtime work", (
 	});
 });
 
-describe("Bug 5: pendingRestartVersion is set only after successful verification", () => {
-	it("does not gate pendingRestartVersion on targetVersion", () => {
-		const hasOldGuard = /if\s*\(\s*targetVersion\s*\)\s*\{?\s*\n?\s*pendingRestartVersion\s*=/.test(UPDATE_SYSTEM_SRC);
-		expect(hasOldGuard).toBe(false);
-	});
-
-	it("sets pendingRestartVersion from verified installed version", () => {
-		expect(UPDATE_SYSTEM_SRC).toContain("pendingRestartVersion = installedVersion");
-	});
-});
-
 describe("Issue 322: verify installed version after update install", () => {
 	it("prefers the direct native install when an npm daemon coexists with it", () => {
 		expect(
@@ -1030,13 +1019,192 @@ describe("native update validation", () => {
 	});
 });
 
-describe("Bug 3: auto-restart after successful install", () => {
-	it("calls process.exit(0) in runAutoUpdateCycle after success", () => {
-		const cycleBody = mustMatch(UPDATE_SYSTEM_SRC, /async function runAutoUpdateCycle[\s\S]*?^}/m);
-		expect(cycleBody).toContain("process.exit(0)");
-		expect(cycleBody).toContain("stopUpdateTimer()");
-		expect(cycleBody.indexOf("installResult.success")).toBeLessThan(cycleBody.indexOf("process.exit(0)"));
-	});
+describe.skipIf(process.platform === "win32")("restart after an automatic update (#2639)", () => {
+	const run = (scenario: string): unknown => {
+		const root = mkdtempSync(join(tmpdir(), "signet-auto-update-"));
+		const active = join(root, "bin", "signet");
+		mkdirSync(join(root, "bin"));
+		writeFileSync(active, "#!/bin/sh\necho 1.0.0\n", { mode: 0o755 });
+		writeFileSync(join(root, "agent.yaml"), "updates:\n  auto_install: true\n  channel: nightly\n");
+		const script = `
+			import { createHash } from "node:crypto";
+			process.execPath = ${JSON.stringify(active)};
+			let release = "1.1.0";
+			let lookup = true;
+			let broken = false;
+			let reported = null;
+			const binary = () => Buffer.from('#!/bin/sh\\nif [ "$1" = install ]; then cp "$0" "$3/signet.new" && mv "$3/signet.new" "$3/signet"; else echo ' + (reported ?? release) + '; fi\\n');
+			const platform = process.platform + "-" + process.arch;
+			const manifest = () => ({ schemaVersion: 1, version: release, assets: [{ name: "signet-" + platform, platform, size: binary().length, sha256: broken ? "0".repeat(64) : createHash("sha256").update(binary()).digest("hex") }] });
+			const result = { downloads: 0, restarts: [] };
+			globalThis.fetch = async (input) => {
+				const url = String(input);
+				if (!lookup) throw new Error("offline");
+				if (url.includes("registry.npmjs.org")) return Response.json({ version: release });
+				if (url.endsWith("native-manifest.json")) return Response.json(manifest());
+				result.downloads += 1;
+				return new Response(binary());
+			};
+			let tick;
+			globalThis.setInterval = (callback) => { tick = callback; return { unref() {} }; };
+			globalThis.clearInterval = () => {};
+			const update = await import(${JSON.stringify(join(__dirname, "system.ts"))});
+			let refusal = "agent.yaml: invalid YAML syntax";
+			update.initUpdateSystem("1.0.0", ${JSON.stringify(root)}, async () => {
+				result.restarts.push(refusal ?? "accepted");
+				await Bun.sleep(20);
+				if (refusal) throw new Error(refusal);
+			});
+			const idle = async () => { do await Bun.sleep(10); while (update.getUpdateState().checkInProgress); };
+			${scenario}
+			console.log(JSON.stringify(result));
+			process.exit(0);
+		`;
+		try {
+			const child = spawnSync(process.execPath, ["--eval", script], {
+				encoding: "utf8",
+				timeout: 20_000,
+				env: { ...process.env, HOME: root, PATH: `${join(root, "bin")}:/usr/bin:/bin`, SIGNET_DIR: "" },
+			});
+			return JSON.parse(child.stdout.trim().split("\n").at(-1) || JSON.stringify(child.stderr));
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	};
+
+	it("starts the installed version once after a refusal, without a second install", () => {
+		expect(
+			run(`
+				update.startUpdateTimer();
+				await idle();
+				result.refused = update.getUpdateState();
+				tick(); tick();
+				await idle();
+				refusal = null;
+				tick(); tick();
+				await idle();
+				result.executable = update.pendingRestartExecutable?.();
+				result.accepted = update.getUpdateState();
+			`),
+		).toMatchObject({
+			downloads: 1,
+			restarts: ["agent.yaml: invalid YAML syntax", "agent.yaml: invalid YAML syntax", "accepted"],
+			executable: expect.stringMatching(/\/bin\/signet$/),
+			refused: {
+				pendingRestartVersion: "1.1.0",
+				lastAutoUpdateError: "agent.yaml: invalid YAML syntax",
+				timerActive: true,
+			},
+			accepted: { lastAutoUpdateError: null, timerActive: true },
+		});
+	}, 30_000);
+
+	it("keeps retrying without a release lookup, and installs a newer release that comes out meanwhile", () => {
+		expect(
+			run(`
+				update.startUpdateTimer();
+				await idle();
+				lookup = false;
+				tick();
+				await idle();
+				result.offline = { downloads: result.downloads, restarts: result.restarts.length };
+				lookup = true;
+				release = "2.0.0";
+				tick();
+				await idle();
+				result.major = { downloads: result.downloads, restarts: result.restarts.length };
+				release = "1.2.0";
+				broken = true;
+				tick();
+				await idle();
+				result.broken = { restarts: result.restarts.length, pending: update.getUpdateState().pendingRestartVersion };
+				broken = false;
+				refusal = null;
+				reported = "1.2.1";
+				tick();
+				await idle();
+				result.replaced = { restarts: result.restarts.length, error: update.getUpdateState().lastAutoUpdateError };
+				reported = null;
+				tick();
+				await idle();
+				result.state = update.getUpdateState();
+			`),
+		).toMatchObject({
+			offline: { downloads: 1, restarts: 2 },
+			major: { downloads: 1, restarts: 3 },
+			broken: { restarts: 4, pending: "1.1.0" },
+			replaced: { restarts: 4, error: expect.stringContaining("1.2.1") },
+			restarts: { length: 5, 4: "accepted" },
+			state: { pendingRestartVersion: "1.2.0", lastAutoUpdateError: null },
+		});
+	}, 30_000);
+
+	it("tries again when an accepted restart does not happen", () => {
+		expect(
+			run(`
+				refusal = null;
+				update.startUpdateTimer();
+				await idle();
+				tick();
+				await idle();
+			`),
+		).toMatchObject({ downloads: 1, restarts: ["accepted", "accepted"] });
+	}, 30_000);
+
+	it("refuses an install while an installed update starts, and leaves a later manual install staged", () => {
+		expect(
+			run(`
+				update.startUpdateTimer();
+				await idle();
+				tick();
+				while (result.restarts.length < 2) await Bun.sleep(1);
+				result.during = await update.runUpdate("1.1.0");
+				await idle();
+				refusal = null;
+				tick();
+				result.manual = await update.runUpdate("1.1.0");
+				await idle();
+				tick();
+				await idle();
+			`),
+		).toMatchObject({
+			downloads: 2,
+			restarts: ["agent.yaml: invalid YAML syntax", "agent.yaml: invalid YAML syntax"],
+			during: { success: false, errorCode: "update_in_progress" },
+			manual: { success: true, restartRequired: true },
+		});
+	}, 30_000);
+
+	it("reports an installed update that nothing can start", () => {
+		expect(
+			run(`
+				update.initUpdateSystem("1.0.0", process.env.HOME);
+				update.startUpdateTimer();
+				await idle();
+				result.state = update.getUpdateState();
+			`),
+		).toMatchObject({
+			restarts: [],
+			state: {
+				pendingRestartVersion: "1.1.0",
+				lastAutoUpdateError: "This process cannot restart the daemon",
+				timerActive: true,
+			},
+		});
+	}, 30_000);
+
+	it("leaves a manual install staged", () => {
+		expect(
+			run(`
+				refusal = null;
+				result.installed = await update.runUpdate("1.1.0");
+				update.startUpdateTimer();
+				await idle();
+				tick();
+				await idle();
+			`),
+		).toMatchObject({ downloads: 1, restarts: [], installed: { success: true, restartRequired: true } });
+	}, 30_000);
 });
 
 describe("Bug 4: log level for disabled auto-updates", () => {

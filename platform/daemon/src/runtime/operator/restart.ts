@@ -12,7 +12,9 @@ import {
 } from "../../auth/organization-admin";
 import { operatorActor, operatorRequest } from "./jobs";
 import { logger } from "../logging/logger";
+import { DaemonRestartRefusedError, releaseDaemonRestart, requestDaemonLifecycle } from "../shutdown/lifecycle";
 const execute = promisify(execFileHidden);
+const RESTART_HOLD_MS = 5 * 60_000;
 async function command(file: string, args: readonly string[]) {
 	const result = await execute(file, [...args], {
 		encoding: "utf8",
@@ -29,7 +31,6 @@ interface Supervisor {
 	readonly restart: () => Promise<void>;
 }
 let supervisor: Supervisor | null = null;
-let pending = false;
 export function operatorRestartCapabilities() {
 	return { supervisor: supervisor ? { kind: supervisor.kind } : null, restart: supervisor !== null };
 }
@@ -115,43 +116,52 @@ export async function restartOrganization(p: Principal) {
 			"supervisor_required",
 			"This daemon has no verified supervisor. Restart it on the instance host.",
 		);
-	if (pending) throw new IdentityError(409, "restart_pending");
-	pending = true;
-	let jobId: string;
+	const job: { id?: string } = {};
 	try {
-		jobId = await beginSupervisedRestart(p, control.id);
+		await requestDaemonLifecycle("restart", "operator_restart", async () => {
+			job.id = await beginSupervisedRestart(p, control.id);
+		});
 	} catch (error) {
-		pending = false;
+		if (error instanceof DaemonRestartRefusedError) throw new IdentityError(409, "restart_refused", error.message);
 		throw error;
 	}
-	const expire = async () => {
-		const settled = await attemptAsync(async () => {
+	const jobId = job.id;
+	if (!jobId) throw new IdentityError(409, "restart_pending");
+	let settlement: Promise<void> | null = null;
+	const settleUnconfirmed = () => {
+		settlement ??= attemptAsync(async () => {
 			await settleSupervisedRestart(jobId, "incomplete", p);
 			return true;
+		}).then((settled) => {
+			if (!settled) logger.error("daemon", "Supervised restart settlement failed", undefined, { jobId });
 		});
-		if (!settled) logger.error("daemon", "Supervised restart settlement failed", undefined, { jobId });
-		pending = false;
+		return settlement;
 	};
-	const confirmation = setTimeout(() => {
-		void expire();
-	}, 30_000);
+	const confirmation = setTimeout(settleUnconfirmed, 30_000);
 	confirmation.unref?.();
-	setTimeout(() => {
-		void (async () => {
-			let managerDispatchStarted = false;
-			const dispatched = await attemptAsync(async () => {
-				await operatorRequest({ op: "authorize-global", actor });
-				if (!(await control.verify())) throw new Error("supervisor_changed");
-				await settleSupervisedRestart(jobId, "running", p);
-				managerDispatchStarted = true;
-				await control.restart();
-				return true;
+	const hold = setTimeout(releaseDaemonRestart, RESTART_HOLD_MS);
+	hold.unref?.();
+	const dispatch = async () => {
+		let requested = false;
+		try {
+			await operatorRequest({ op: "authorize-global", actor });
+			if (!(await control.verify())) throw new Error("supervisor_changed");
+			await settleSupervisedRestart(jobId, "running", p);
+			if (settlement) throw new Error("restart_unconfirmed");
+			requested = true;
+			await control.restart();
+		} catch (error) {
+			logger.warn("daemon", "Supervised restart dispatch failed", {
+				jobId,
+				error: error instanceof Error ? error.message : String(error),
 			});
-			if (!dispatched && !managerDispatchStarted) {
-				clearTimeout(confirmation);
-				await expire();
-			}
-		})();
-	}, 250);
+			if (requested && error instanceof Error && "killed" in error && error.killed === true) return;
+			clearTimeout(confirmation);
+			clearTimeout(hold);
+			await settleUnconfirmed();
+			releaseDaemonRestart();
+		}
+	};
+	setTimeout(dispatch, 250);
 	return { accepted: true, jobId, status: "pending", supervisor: { kind: control.kind } };
 }

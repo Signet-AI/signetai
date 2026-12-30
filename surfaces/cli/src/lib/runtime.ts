@@ -52,7 +52,12 @@ import {
 } from "@signet/core";
 import { formatInspectorEndpoint, parseInspectorEndpoint } from "./inspector-proxy.js";
 import type { createDaemonClient } from "./daemon.js";
-import { type DaemonLaunchSpec, forwardedDaemonEnvironment, resolveDaemonLaunchSpec } from "./daemon-launch-spec.js";
+import {
+	checkDaemonLaunch,
+	type DaemonLaunchSpec,
+	forwardedDaemonEnvironment,
+	resolveDaemonLaunchSpec,
+} from "./daemon-launch-spec.js";
 import { resolveDaemonNetwork } from "./network.js";
 import { normalizeWorkspacePath, resolveAgentsDir } from "./workspace.js";
 import {
@@ -391,7 +396,7 @@ export function resolveDaemonJsNodePath(daemonPath: string): string | null {
 	return findDependencyDirectory(dirname(daemonPath));
 }
 
-function appendNodePath(path: string | null, existing: string | undefined): string | undefined {
+export function appendNodePath(path: string | null, existing: string | undefined): string | undefined {
 	if (path === null) return existing;
 	if (!existing) return path;
 	return `${path}${delimiter}${existing}`;
@@ -2030,6 +2035,11 @@ export async function startDaemon(
 			if (daemonRunning && !(await waitForLocalDaemonReady(existing))) return false;
 			const current = await getDaemonStatus();
 			if (current.running && current.runtime === spec.runtime) return true;
+			const refusal = await checkDaemonLaunch(agentsDir, spec);
+			if (refusal !== null) {
+				console.error(chalk.red(refusal));
+				return false;
+			}
 			const stop = await stopDaemon(agentsDir);
 			if ("reason" in stop) {
 				console.error(chalk.red(`The existing daemon could not be stopped before changing runtimes. ${stop.reason}`));

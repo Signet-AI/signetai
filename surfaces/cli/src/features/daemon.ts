@@ -72,6 +72,7 @@ interface Deps {
 	readonly sleep: (ms: number) => Promise<void>;
 	readonly startDaemon: (agentsDir?: string, spec?: DaemonLaunchSpec) => Promise<boolean>;
 	readonly resolveDaemonLaunchSpec: (request: DaemonLaunchRequest) => DaemonLaunchSpec;
+	readonly checkDaemonLaunch: (agentsDir: string, spec: DaemonLaunchSpec) => Promise<string | null>;
 	readonly setupUnconfiguredWorkspace?: (agentsDir: string) => Promise<boolean>;
 	readonly stopDaemon: (agentsDir: string, target: DaemonStopTarget) => Promise<DaemonStopOutcome>;
 	readonly confirmRestartSync?: () => Promise<boolean>;
@@ -241,9 +242,9 @@ export async function doStart(options: StartOptions, deps: Deps): Promise<void> 
 	if ((runtime !== undefined || daemonPath !== undefined) && running) {
 		const status = await deps.getDaemonStatus();
 		if (status.runtime !== runtime || daemonPath !== undefined) {
-			const stop = await stopSelectedDaemon(basePath, deps);
+			const stop = await stopForRestart(basePath, spec, deps);
 			if ("reason" in stop) {
-				console.error(chalk.red(`Failed to stop the daemon before changing runtimes. ${stop.reason}`));
+				console.error(chalk.red(`Daemon runtime not changed. ${stop.reason}`));
 				process.exit(1);
 			}
 			await deps.sleep(500);
@@ -269,6 +270,12 @@ export async function doStart(options: StartOptions, deps: Deps): Promise<void> 
 function stopSelectedDaemon(basePath: string, deps: Deps): Promise<DaemonStopOutcome> {
 	const { url, localWorkspace } = deps.daemonTarget(basePath);
 	return deps.stopDaemon(basePath, { url, named: !localWorkspace });
+}
+
+async function stopForRestart(basePath: string, spec: DaemonLaunchSpec, deps: Deps): Promise<DaemonStopOutcome> {
+	const refusal = await deps.checkDaemonLaunch(basePath, spec);
+	if (refusal !== null) return { status: "failed", reason: refusal };
+	return stopSelectedDaemon(basePath, deps);
 }
 
 export async function doStop(options: PathOptions, deps: Deps): Promise<void> {
@@ -321,9 +328,9 @@ export async function doRestart(options: RestartOptions, deps: Deps): Promise<vo
 	const stale = running ? false : await deps.hasDaemonProcess(basePath);
 
 	if (running || stale) {
-		const stop = await stopSelectedDaemon(basePath, deps);
+		const stop = await stopForRestart(basePath, spec, deps);
 		if ("reason" in stop) {
-			spinner.fail("Failed to stop daemon");
+			spinner.fail("Daemon not restarted");
 			console.error(chalk.red(`  ${stop.reason}`));
 			process.exit(1);
 		}
@@ -535,12 +542,14 @@ async function togglePipelinePause(options: PathOptions, deps: Deps, paused: boo
 		state = readPipelinePauseState(basePath);
 	} catch (err) {
 		console.log(chalk.red(`  ${readErr(err)}`));
+		process.exitCode = 1;
 		return;
 	}
 
 	if (!state.exists) {
 		console.log(chalk.red("  No Signet config file found."));
 		console.log(chalk.dim("  Run `signet setup` first."));
+		process.exitCode = 1;
 		return;
 	}
 
@@ -585,8 +594,10 @@ async function togglePipelinePause(options: PathOptions, deps: Deps, paused: boo
 		}
 
 		const spec = running ? deps.resolveDaemonLaunchSpec({}) : undefined;
+		const refusal = spec ? await deps.checkDaemonLaunch(basePath, spec) : null;
+		if (refusal !== null) throw new Error(refusal);
 		const next = setPipelinePaused(basePath, paused);
-		if (!running) {
+		if (spec === undefined) {
 			const summary = summarizePipelineToggle(paused, readPipelineMode(next), false);
 			spinner.succeed(summary.title);
 			console.log(chalk.dim(`  Config: ${next.file}`));
@@ -595,20 +606,13 @@ async function togglePipelinePause(options: PathOptions, deps: Deps, paused: boo
 		}
 
 		const stop = await stopSelectedDaemon(basePath, deps);
-		if ("reason" in stop) {
-			spinner.fail("Failed to restart daemon after updating config");
-			console.log(chalk.red(`  ${stop.reason}`));
-			return;
-		}
+		if ("reason" in stop) throw new Error(`Config updated, but the daemon was not restarted. ${stop.reason}`);
 
 		const released = paused ? await releaseOllamaModels(basePath) : [];
 		await deps.sleep(500);
 
 		const started = await deps.startDaemon(basePath, spec);
-		if (!started) {
-			spinner.fail("Config updated, but daemon failed to restart");
-			return;
-		}
+		if (!started) throw new Error("Config updated, but the daemon failed to restart.");
 
 		const summary = summarizePipelineToggle(paused, readPipelineMode(next), true);
 		spinner.succeed(summary.title);
@@ -622,6 +626,7 @@ async function togglePipelinePause(options: PathOptions, deps: Deps, paused: boo
 	} catch (err) {
 		spinner.fail(paused ? "Failed to pause extraction pipeline" : "Failed to resume extraction pipeline");
 		console.log(chalk.red(`  ${readErr(err)}`));
+		process.exitCode = 1;
 	}
 }
 

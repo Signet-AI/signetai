@@ -16,12 +16,13 @@ type IntentionalProcessOwner = {
 
 const sourceRoot = fileURLToPath(new URL(".", import.meta.url));
 const compiledRuntimeLaunch =
-	/\b(?:nodeSpawn|spawn(?:Hidden)?)\s*\(\s*(?:(?:runtimePath|preferredExecutablePath)\s*\?\?\s*)?(?:process\.execPath|options\.executable)\b|\bBun\.spawn\s*\(\s*\[\s*process\.execPath\b/g;
+	/\b(?:nodeSpawn|(?:spawn|execFile)(?:Hidden)?)\s*\(\s*(?:runtimePath\s*\?\?\s*)?(?:process\.execPath|options\.executable|file)\b|\bBun\.spawn\s*\(\s*\[\s*process\.execPath\b/g;
 
 const intentionalProcessOwners: Readonly<Record<string, IntentionalProcessOwner>> = {
-	"daemon.ts": { count: 1, reason: "daemon replacement after an update" },
 	"db/owner/client.ts": { count: 1, reason: "exclusive synchronous SQLite owner" },
 	"harness/health/health.ts": { count: 1, reason: "killable connector health inspection child" },
+	"runtime/shutdown/lifecycle.ts": { count: 1, reason: "daemon replacement for a restart or an update" },
+	"runtime/shutdown/start-check.ts": { count: 1, reason: "bounded start check of the next daemon" },
 	"transcripts/recovery/transcript-recovery-supervisor.ts": {
 		count: 1,
 		reason: "killable transcript recovery supervisor",

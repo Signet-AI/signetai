@@ -509,7 +509,7 @@ Otherwise the route returns `404`.
 |---|---|---|---|
 | GET | `/api/org/operator/doctor` | `diagnostics` | `{ identity, serverTime, diagnostics, status }`. Audited. |
 | GET | `/api/org/operator/capabilities` | Admin | Whether a supervisor can restart the daemon. |
-| POST | `/api/org/operator/restart` | Unrestricted admin session | Empty body. Returns `202 { accepted, jobId, status, supervisor }`. Poll the job to see when the daemon is ready. `409 restart_pending` while one is running. |
+| POST | `/api/org/operator/restart` | Unrestricted admin session | Empty body. Returns `202 { accepted, jobId, status, supervisor }`. Poll the job to see when the daemon is ready. `409 restart_pending` while one is running. `409 restart_refused` when a new daemon could not start with the current `agent.yaml`; the running daemon stays up. |
 | POST | `/api/org/operator/jobs` | `admin` permission (`diagnostics` for an embedding audit) | Queue repair, embedding audit, or embedding backfill. Returns `202 { jobId }`. Busy queues return `503 busy` or `429 capacity` with `Retry-After`. |
 
 See [Organization administration](/organization/administration/) for when to

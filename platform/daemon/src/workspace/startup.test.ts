@@ -2,6 +2,7 @@ import { createMigrationDb } from "../../../core/binding/test/migrations/fixture
 
 import { afterEach, describe, expect, it } from "bun:test";
 import {
+	chmodSync,
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
@@ -9,6 +10,7 @@ import {
 	readdirSync,
 	renameSync,
 	rmSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -19,6 +21,8 @@ import { resolveWorkspaceLayout } from "../../../core/src/workspace-layout";
 import { createDbOwnerClient } from "../db/owner/client";
 import { runIncrementalDatabaseIntegrityCheck } from "../db/integrity/incremental";
 import { repairVectorAdmissionThroughOwner } from "../embeddings/vectors/projection";
+import { isPidAlive } from "../runtime/shutdown/lifecycle";
+import { checkDaemonStart } from "../runtime/shutdown/start-check";
 import { upgradeWorkspaceLayout } from "./layout-upgrade";
 import { reservePort } from "../../../../tests/support/reserve-port";
 
@@ -40,8 +44,8 @@ function runtimeEnv(root: string, workspace: string, port: number): NodeJS.Proce
 	};
 }
 
-async function until(check: () => boolean | Promise<boolean>): Promise<void> {
-	const deadline = Date.now() + 10_000;
+async function until(check: () => boolean | Promise<boolean>, limitMs = 10_000): Promise<void> {
+	const deadline = Date.now() + limitMs;
 	while (Date.now() < deadline) {
 		if (await check()) return;
 		await Bun.sleep(50);
@@ -295,6 +299,104 @@ describe("daemon workspace startup preflight", () => {
 			db.close();
 		}
 	}, 180_000);
+
+	it.skipIf(process.platform === "win32")(
+		"repairs a doubled configVersion at start and restarts only into a file that starts (#2639)",
+		async () => {
+			const root = mkdtempSync(join(tmpdir(), "signet-restart-admission-"));
+			tempDirs.push(root);
+			const workspace = join(root, "workspace");
+			mkdirSync(join(workspace, "memory"), { recursive: true });
+			writeFileSync(join(workspace, "memory", "memories.db"), "");
+			const config = "embedding:\n  provider: none\nmemory:\n  pipelineV2:\n    enabled: false\n";
+			const configPath = join(workspace, "agent.yaml");
+			writeFileSync(configPath, `configVersion: 9\n${config}configVersion: 8\n`);
+			const port = await reservePort();
+			const origin = `http://127.0.0.1:${port}`;
+			const readyPid = async (): Promise<number | null> => {
+				try {
+					const response = await fetch(`${origin}/health`, { signal: AbortSignal.timeout(2_000) });
+					const health: unknown = await response.json();
+					const ready = typeof health === "object" && health !== null && "db" in health && health.db === true;
+					return ready && "pid" in health && typeof health.pid === "number" ? health.pid : null;
+				} catch {
+					return null;
+				}
+			};
+			const restart = async (): Promise<string> =>
+				await (
+					await fetch(`${origin}/api/troubleshoot/exec`, {
+						method: "POST",
+						headers: { "content-type": "application/json" },
+						body: JSON.stringify({ key: "daemon-restart" }),
+					})
+				).text();
+			const daemon = startDaemon(runtimeEnv(root, workspace, port));
+			let replacement: number | null = null;
+			try {
+				await until(async () => daemon.child.exitCode !== null || (await readyPid()) === daemon.child.pid, 60_000);
+				expect(daemon.output()).not.toContain("cannot start");
+				expect(readFileSync(configPath, "utf8").match(/^configVersion:/gm)).toHaveLength(1);
+				const repaired = readFileSync(configPath, "utf8");
+
+				writeFileSync(configPath, "memory: [\n");
+				expect(await restart()).toContain("invalid YAML syntax");
+				expect(await readyPid()).toBe(daemon.child.pid);
+
+				writeFileSync(configPath, repaired);
+				expect(await restart()).toContain('"type":"accepted"');
+				await until(async () => {
+					const pid = await readyPid();
+					replacement = pid === daemon.child.pid ? null : pid;
+					return replacement !== null;
+				}, 60_000);
+				expect(await daemon.child.exited).toBe(0);
+			} finally {
+				if (replacement !== null) {
+					const pid = replacement;
+					process.kill(pid, "SIGTERM");
+					await until(() => !isPidAlive(pid), 30_000);
+				}
+				await daemon.stop();
+			}
+		},
+		180_000,
+	);
+
+	it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+		"refuses a repair that cannot be saved, in the start check as in the start (#2639)",
+		async () => {
+			const root = mkdtempSync(join(tmpdir(), "signet-readonly-config-"));
+			tempDirs.push(root);
+			const workspace = join(root, "workspace");
+			const target = join(root, "readonly");
+			mkdirSync(join(workspace, "memory"), { recursive: true });
+			mkdirSync(target);
+			writeFileSync(join(workspace, "memory", "memories.db"), "");
+			writeFileSync(join(target, "agent.yaml"), "configVersion: 9\nconfigVersion: 8\n");
+			symlinkSync(join(target, "agent.yaml"), join(workspace, "agent.yaml"));
+			chmodSync(target, 0o555);
+			const env = runtimeEnv(root, workspace, await reservePort());
+			const daemon = startDaemon(env);
+			try {
+				const refusal = await checkDaemonStart([process.execPath, daemonScript], env);
+				expect(refusal).toContain("duplicate key");
+				expect(await daemon.child.exited).toBe(1);
+				await daemon.stop();
+				expect(daemon.output()).toContain(`Signet cannot start: ${refusal?.split("could not start: ")[1]}`);
+			} finally {
+				chmodSync(target, 0o755);
+				await daemon.stop();
+			}
+		},
+		60_000,
+	);
+
+	it("refuses an executable that hangs in the start check, and not one that only exits", async () => {
+		const run = (script: string) => checkDaemonStart([process.execPath, "-e", script], process.env, 3_000);
+		expect(await run("setInterval(() => {}, 1000)")).toContain("did not answer within 3 seconds");
+		expect(await run("process.exit(1)")).toBeUndefined();
+	}, 30_000);
 
 	it("fails closed when the configured workspace is moved aside", async () => {
 		const root = mkdtempSync(join(tmpdir(), "signet-workspace-startup-"));
