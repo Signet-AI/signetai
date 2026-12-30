@@ -1,5 +1,6 @@
-import { constants } from "node:fs";
+import { accessSync, constants, realpathSync } from "node:fs";
 import { type FileHandle, open, readFile, stat } from "node:fs/promises";
+import { dirname } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
 	attempt,
@@ -28,6 +29,7 @@ import {
 	type YAMLMap,
 } from "yaml";
 import { logger } from "../runtime/logging/logger";
+import { parseSnapshot, readConfigSource, type RuntimeConfigSnapshot } from "./memory-config";
 
 interface MigrationLog {
 	readonly mutations: string[];
@@ -583,10 +585,7 @@ function upgradeConfig(doc: Document, text: string, version: number, log: Migrat
 	return upgraded === original && restamped !== null ? restamped : upgraded;
 }
 
-export async function migrateAgentConfig(workspace: string): Promise<void> {
-	const path = resolveAgentConfigFile(workspace);
-	if (path === null) return;
-	const text = await readFile(path, "utf-8");
+function planConfigMigration(path: string, text: string) {
 	const doc = parseDocument(text, { uniqueKeys: false, prettyErrors: false, logLevel: "silent" });
 	const duplicate = findDuplicateKey(doc.contents);
 	const problem =
@@ -595,12 +594,36 @@ export async function migrateAgentConfig(workspace: string): Promise<void> {
 	if (doc.contents !== null && !isMap(doc.contents)) throw new Error(`${path}: configuration must be a mapping`);
 	const versions = configVersions(doc);
 	const version = versions.length > 0 ? Math.min(...versions) : 0;
-	if (versions.length === 1 && version >= CURRENT_CONFIG_VERSION) return;
+	if (versions.length === 1 && version >= CURRENT_CONFIG_VERSION) return null;
 	const log: MigrationLog = { mutations: [], warnings: [] };
 	const migrated = attempt(() => upgradeConfig(doc, text, version, log));
 	if (migrated === undefined) throw new Error(`${path}: the file could not be rewritten and was left unchanged`);
+	return { version, migrated: text.includes("\r\n") ? migrated.replace(/\r?\n/g, "\r\n") : migrated, log };
+}
+
+function canSaveConfig(path: string): boolean {
+	const writable = attempt(() => {
+		for (const file of [path, realpathSync(path)]) accessSync(dirname(file), constants.W_OK | constants.X_OK);
+		return true;
+	});
+	return writable ?? false;
+}
+
+export function readStartupConfig(workspace: string): RuntimeConfigSnapshot {
+	const { path, source } = readConfigSource(workspace);
+	const migration = path === undefined ? null : attempt(() => planConfigMigration(path, source));
+	return parseSnapshot(workspace, path, path && migration && canSaveConfig(path) ? migration.migrated : source);
+}
+
+export async function migrateAgentConfig(workspace: string): Promise<void> {
+	const path = resolveAgentConfigFile(workspace);
+	if (path === null) return;
+	const text = await readFile(path, "utf-8");
+	const migration = planConfigMigration(path, text);
+	if (migration === null) return;
+	const { version, migrated, log } = migration;
 	const backup = await backUpConfig(path, version, text, (await stat(path)).mode & 0o777);
-	await atomicFileWrite(path, text.includes("\r\n") ? migrated.replace(/\r?\n/g, "\r\n") : migrated);
+	await atomicFileWrite(path, migrated);
 	for (const warning of log.warnings) logger.warn("config-migration", warning, { file: path, backup });
 	logger.info("config-migration", "Migrated agent.yaml", {
 		file: path,
