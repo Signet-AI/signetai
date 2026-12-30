@@ -135,7 +135,7 @@ signet desktop install
 - **Agent scope:** memory is scoped per agent; see [agent scope](https://docs.signetai.sh/knowledge-graph/#agent-scope).
 - **Secrets:** secrets are stored encrypted, with the master key in your OS keyring when one is available. Include the keyring in your backup plan; see [Secrets](https://docs.signetai.sh/secrets/).
 - **Credentials:** text that matches a known credential format, such as an API key, is redacted from recall and context results.
-- **Protection status:** `signet --local status --json` shows how your workspace is protected and whether a restore has been verified; see [Workspace v2](https://docs.signetai.sh/workspace-v2/).
+- **Protection status:** see [Workspace v2](https://docs.signetai.sh/workspace-v2/) to check how your workspace is protected and whether a restore has been verified.
 
 ## Telemetry
 

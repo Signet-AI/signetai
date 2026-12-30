@@ -772,8 +772,8 @@ instead. For other agents' sessions use
 
 ### GET /api/sessions/:key
 
-Returns one session, as the list item shape above or as the
-[transcript fields](#get-apisessionskeytranscript) without `content`. Returns
+Returns one session: the live list item above, or the stored session's details
+and [transcript fields](#get-apisessionskeytranscript) without `content`. Returns
 `404` when the caller can see no such session.
 
 ### GET /api/sessions/:key/transcript
