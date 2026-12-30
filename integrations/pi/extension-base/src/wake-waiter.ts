@@ -28,6 +28,7 @@ export interface WakeWaiterOptions {
 	readonly agentId: string | undefined;
 	readonly deliver: (inject: string) => unknown;
 	readonly context?: () => PeerContext | undefined;
+	readonly busy?: () => boolean;
 	readonly waitMs?: number;
 	readonly defaultRetryMs?: number;
 	readonly minLoopMs?: number;
@@ -109,6 +110,8 @@ export function createWakeWaiter(options: WakeWaiterOptions): WakeWaiter {
 					agentId: options.agentId,
 					project: session.project,
 					...contextField(),
+					persistent: true,
+					busy: options.busy?.() ?? false,
 					waitMs,
 				},
 				waitMs + 10_000,

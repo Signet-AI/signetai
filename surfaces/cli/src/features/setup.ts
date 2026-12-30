@@ -2,7 +2,6 @@ import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
 	disableGraphiqState,
-	formatYaml,
 	type IdentityMode,
 	loadConfiguredHarnesses,
 	type ResolvedIdentityMode,
@@ -29,7 +28,7 @@ import { setupPlanJsonSchema } from "./setup-plan.js";
 import { resolveCorePlugins, writeSetupCorePluginRegistry } from "./setup-plugins.js";
 import { enforceSetupProtection, printSetupProtectionSummary } from "./setup-protection.js";
 import { validateOllamaModelNonInteractive } from "./setup-providers.js";
-import { readErr, readRecord, readString } from "./setup-shared.js";
+import { readErr, readRecord, readString, writeExistingManifest } from "./setup-shared.js";
 import type { SetupDeps, SetupWizardOptions } from "./setup-types.js";
 import { promptTelemetryConsent } from "./telemetry-consent.js";
 
@@ -123,7 +122,7 @@ async function applyInstalled(setup: InstalledAdmission, deps: SetupDeps): Promi
 	});
 	const previousMode = resolveIdentityModeFromConfig(config);
 	const patch = compileSettingsPatch(config, { ...flags, harnesses: undefined });
-	if (Object.keys(patch).length > 0) writeFileSync(join(basePath, "agent.yaml"), formatYaml({ ...config, ...patch }));
+	writeExistingManifest(basePath, config, { ...config, ...patch });
 	if (flags.identityMode) scaffoldIdentityIfNeeded(basePath, flags.identityMode, previousMode);
 
 	if (flags.signetSecretsEnabled !== undefined || flags.graphiqEnabled !== undefined)
@@ -177,7 +176,7 @@ async function applyAdopt(setup: AdoptAdmission, deps: SetupDeps): Promise<void>
 	console.log(chalk.dim("    2. Preserve existing memory and transcript data for migration"));
 	console.log(chalk.dim("    3. Sync built-in skills + unify external skill sources"));
 	console.log(chalk.dim(`    4. Install connectors for ${flags.harnesses?.join(", ") ?? "detected harnesses"}`));
-	console.log(chalk.dim("    5. Keep all existing files unchanged"));
+	console.log(chalk.dim("    5. Keep your identity files unchanged (an existing agent.yaml is updated)"));
 	console.log();
 	await runExistingSetupWizard(setup, deps);
 }

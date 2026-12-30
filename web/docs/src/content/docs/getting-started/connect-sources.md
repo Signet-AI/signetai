@@ -44,7 +44,7 @@ signet secret put GITHUB_TOKEN
 3. Choose **Connect & index**.
 4. Expand the source's row on Home to [follow the job](#check-a-source).
 
-The forms have no filters, sync modes, or item limits. Set those with
+To set filters, sync modes, or item limits, use
 [`signet sources add`](/sources/) or the
 [sources API](/api/documents-sources/#sources).
 
@@ -121,9 +121,9 @@ The job line shows one of:
 | `queued…` | The job is waiting to start. |
 | A percentage, then a path or `scanning` | The job is running. |
 | `indexed N` | The last job finished. |
-| `paused · …` | The last vault scan was incomplete. The text says why. Signet scans again on its own. |
-| `error` | The last job failed, or finished with items it could not fetch. |
-| `no job` | There is no recent job to show. This is normal after a restart, for imported files, and in an organization. |
+| `paused · …` | Indexing is paused, for the reason shown. |
+| `error` | The last job had a problem. Check the expanded row for details. |
+| `no job` | There is no recent job to show. This is normal. |
 
 A row with a problem is labeled **Degraded**, **Unhealthy**, **Empty**, or
 **Couldn't check**. [Health](/sources/#health) explains each status.
@@ -135,16 +135,14 @@ own. Use **Re-index** to refresh a GitHub, Discord, or web source added from the
 dashboard.
 
 - **Choose vault folder** moves an Obsidian source to another folder. Signet
-  removes the old folder's index and indexes the new one, keeping the name and
-  excluded paths.
+  removes the old folder's index and indexes the new one.
 - **Snapshot** downloads the source's indexed artifacts as JSON. It is not a
   workspace backup.
 - **Remove** asks you to confirm with **Remove source**, then deletes what Signet
   indexed from the source. Your original vault, repository, or pages are not
   changed. Removing an imported file also deletes the copy Signet kept.
 
-If an action reports that another operation is in progress, wait for the row to
-refresh and try again. See [Removing a source](/sources/#removing-a-source).
+See [Removing a source](/sources/#removing-a-source).
 
 ## If something fails
 

@@ -12,8 +12,7 @@ The first-party Docker deployment in `deploy/docker/` runs one Signet daemon beh
 | `signet` | `ghcr.io/signet-ai/signet:${SIGNET_IMAGE_TAG:-latest}` | Listens on port 3850 inside the Compose network. The port is not published.                   |
 | `caddy`  | `caddy:2.9-alpine`                                     | Publishes `SIGNET_HTTP_PORT` (default 80) and `SIGNET_HTTPS_PORT` (default 443); proxies to `signet:3850`. |
 
-- The workspace lives in the `signet_data` volume, mounted at `/data/agents`. Docker names the volume `signet_signet_data`. It holds `agent.yaml`, the database, and `runtime/` (including `runtime/auth-secret` and `runtime/logs/`).
-- Caddy keeps its certificates and state in the `caddy_data` and `caddy_config` volumes.
+The workspace, including `agent.yaml` and the database, lives in the `signet_signet_data` volume, mounted at `/data/agents`.
 
 ## Start the stack
 
@@ -37,7 +36,7 @@ docker compose up -d
 
 A later `docker compose pull` replaces a locally built image with the published one.
 
-On a fresh volume, the container creates an `agent.yaml` with `auth.mode: team` that trusts the bundled Caddy proxy, and nothing else, for forwarded headers. It does not change an existing `agent.yaml`. A volume from an older image is upgraded in place when the daemon starts.
+On a fresh volume, the container creates an `agent.yaml` with `auth.mode: team` that trusts the bundled Caddy proxy. It does not change an existing `agent.yaml`. A volume from an older image is upgraded in place when the daemon starts.
 
 ## Check health
 
@@ -51,7 +50,6 @@ With the default `SIGNET_DOMAIN=localhost`, Caddy serves HTTPS with its own loca
 
 - `/health` answers HTTP 200 even when degraded. Read its `status` field.
 - `/health/ready` answers HTTP 503 until the daemon is ready.
-- A healthy container means the daemon answers; it does not mean it is ready.
 
 To investigate a daemon that is up but not ready, see [Diagnostics](/diagnostics/).
 
@@ -79,17 +77,10 @@ Mint the first admin token inside the running container:
 
 ```bash
 docker compose exec signet \
-  bun /app/deploy/docker/scripts/create-token.mjs --role admin --sub bootstrap
+  bun /app/deploy/docker/scripts/create-token.mjs --sub bootstrap
 ```
 
-| Flag       | Default                              | Meaning                                                      |
-| ---------- | ------------------------------------ | ------------------------------------------------------------ |
-| `--role`   | `admin`                              | `admin`, `operator`, `agent`, or `readonly`.                  |
-| `--sub`    | `docker:<role>`                      | Subject recorded in the token.                               |
-| `--ttl`    | `604800`                             | Lifetime in seconds (7 days). Must be a positive integer.    |
-| `--secret` | `/data/agents/runtime/auth-secret`   | Auth secret path.                                            |
-
-The script prints the token. Use it as a bearer credential:
+The script prints a token that lasts 7 days. To change that, pass `--ttl` with a number of seconds. Use the token as a bearer credential:
 
 ```bash
 curl -fsS -H "Authorization: Bearer $SIGNET_API_KEY" https://signet.example.com/api/status
@@ -103,7 +94,7 @@ Then create one named API key per client and stop using the bootstrap token. See
 
 Set these values in `deploy/docker/.env`. Do not commit a populated `.env`.
 
-| Key                       | Default in `.env.example` | Meaning                                                                                                   |
+| Key                       | Default                   | Meaning                                                                                                   |
 | ------------------------- | ------------------------- | --------------------------------------------------------------------------------------------------------- |
 | `SIGNET_DOMAIN`           | `localhost`               | Site address Caddy serves. A real domain gets automatic public TLS.                                       |
 | `SIGNET_IMAGE_TAG`        | `latest`                  | Tag of `ghcr.io/signet-ai/signet` to run.                                                                 |
@@ -114,7 +105,7 @@ Set these values in `deploy/docker/.env`. Do not commit a populated `.env`.
 | `OPENAI_API_KEY`          | empty                     | Passed to the daemon environment.                                                                         |
 | `OPENROUTER_API_KEY`      | empty                     | Passed to the daemon environment.                                                                         |
 | `SIGNET_CODEX_HOME`       | empty                     | Host Codex config directory. Used only with the `compose.codex.yml` overlay.                              |
-| `SIGNET_TELEMETRY_OPTOUT` | not listed                | Set to `1` to turn telemetry off. See [Telemetry](/analytics/).                                           |
+| `SIGNET_TELEMETRY_OPTOUT` | empty                     | Set to `1` to turn telemetry off. See [Telemetry](/analytics/).                                           |
 
 Published image tags:
 
@@ -163,7 +154,7 @@ git pull
 docker compose up -d --build
 ```
 
-After the restart, check `/health/ready` and the `version` field in `/health`. If you added the Compose network's subnet to `auth.trustedProxies` for an earlier version of the stack, replace it with Caddy's address: it now has its own network and a fixed address, `10.213.87.6` unless you set `SIGNET_PROXY_ADDRESS`. First check that `docker compose exec signet printenv SIGNET_PROXY_ADDRESS` prints it; if it prints nothing, `compose.yml` is still the old one. Follow the release checks in [Upgrading](/upgrading/). Do not remove the volume to get past a migration error; restore the backup instead.
+After the restart, check `/health/ready` and the `version` field in `/health`. If the volume comes from an earlier version of the stack, [trust Caddy's address](#troubleshooting) in `agent.yaml`, and remove the Compose subnet if you listed it there. Follow the release checks in [Upgrading](/upgrading/). Do not remove the volume to get past a migration error; restore the backup instead.
 
 ## Run the daemon without Docker
 
@@ -177,15 +168,15 @@ signet daemon status --json
 `signet daemon start` hands the daemon to the operating system's service manager when it can:
 
 - **macOS**: launchd restarts the daemon if it exits and starts it at login. After `signet daemon stop`, it stays stopped until you run `signet daemon start`.
-- **Linux**: the daemon runs as a systemd user unit. It is not restarted if it exits, and it is not started at boot.
+- **Linux**: the daemon runs as a systemd user unit. It is not restarted if it exits, and it is not started at boot. An automatic update or a restart through the [troubleshooting API](/api/operations/) moves the daemon to a new unit. An organization restart keeps the unit and its command.
 - **Otherwise**: the daemon runs as a detached process.
 
-For a supervised daemon that starts at boot on Linux, use the Docker stack. Do not make `signet daemon start` the supervised command: it hands the daemon off, so the supervisor cannot track the process. See [Daemon](/daemon/) and [Environment variables](/configuration/environment/).
+For a supervised daemon that starts at boot on Linux, use the Docker stack. See [Daemon](/daemon/) and [Environment variables](/configuration/environment/).
 
 ## Security checklist
 
 - The daemon binds `127.0.0.1` by default. `network.mode: tailscale` and an explicit non-loopback `SIGNET_BIND` take effect only with `auth.mode: team`. Use either only on a trusted network.
-- Keep `auth.mode: team` for shared, proxied, or public deployments. `hybrid` trusts uncredentialed loopback requests and is not a boundary for a reverse proxy.
+- Keep `auth.mode: team` for shared, proxied, or public deployments. Do not use `hybrid` behind a reverse proxy.
 - Do not publish port 3850 from the Compose stack. Caddy is the entry point.
 - Claim the daemon as an organization so each person and device has its own revocable credential. Revoke credentials when a person or client leaves.
 - Keep the workspace volume private and backed up.

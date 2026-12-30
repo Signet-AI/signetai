@@ -4,7 +4,7 @@ import { redactCredentialsDeep } from "@signet/core";
 
 import type { DbOwnerClient } from "../../db/owner/client";
 import { ownerReadAll, ownerReadOne } from "../../db/owner/sql";
-import type { TraversalConfig, TraversalResult } from "./traversal";
+import { followableLinksSql, type TraversalConfig, type TraversalResult } from "./traversal";
 
 const HYDRATION_TIMEOUT_MS = 5_000;
 
@@ -213,17 +213,10 @@ export async function expandKnowledgeGraphViaOwner(
 
 	const dependencies = await ownerReadAll<DependencyRow>(
 		owner,
-		`SELECT e.name AS target, ed.dependency_type AS type, ed.strength
-		 FROM entity_dependencies ed
-		 JOIN entities e
-		   ON e.id = ed.target_entity_id
-		  AND e.agent_id = ed.agent_id
-		  AND COALESCE(e.status, 'active') = 'active'
-		 WHERE ed.source_entity_id = ?
-		   AND ed.agent_id = ?
-		   AND ed.strength >= ?
-		 ORDER BY ed.strength DESC
-		 LIMIT ?`,
+		`${followableLinksSql({
+			columns: "t.name AS target, d.dependency_type AS type, d.strength",
+			where: "d.source_entity_id = ? AND d.agent_id = ? AND d.strength >= ?",
+		})} ORDER BY d.strength DESC LIMIT ?`,
 		[
 			params.primaryEntityId,
 			params.agentId,

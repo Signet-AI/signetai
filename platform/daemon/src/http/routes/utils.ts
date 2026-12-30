@@ -186,6 +186,11 @@ export function parseOptionalNumber(value: unknown): number | undefined {
 	return undefined;
 }
 
+export function parseImportance(value: unknown): number | undefined {
+	const parsed = typeof value === "string" && value.trim() ? Number(value) : value;
+	return typeof parsed === "number" && parsed >= 0 && parsed <= 1 ? parsed : undefined;
+}
+
 export function parseOptionalInt(value: unknown): number | undefined {
 	const parsed = parseOptionalNumber(value);
 	if (parsed === undefined) return undefined;
@@ -589,8 +594,8 @@ export function parseModifyPatch(
 	}
 
 	if (hasField("importance")) {
-		const importance = parseOptionalNumber(payload.importance);
-		if (importance === undefined || importance < 0 || importance > 1 || !Number.isFinite(importance)) {
+		const importance = parseImportance(payload.importance);
+		if (importance === undefined) {
 			return {
 				ok: false,
 				error: "importance must be a finite number between 0 and 1",

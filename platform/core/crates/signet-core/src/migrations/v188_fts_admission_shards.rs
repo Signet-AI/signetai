@@ -1,4 +1,4 @@
-use crate::compartments::run;
+use crate::compartments::{FTS_BASES, TURNS_FTS, run};
 use crate::{Connection, Result};
 pub(super) const ARTIFACTS: super::Artifacts = super::Artifacts {
     tables: &[
@@ -32,7 +32,7 @@ pub(super) fn up(conn: &mut dyn Connection, _ctx: &crate::migrations::Context) -
     conn.execute_batch(r###"CREATE INDEX IF NOT EXISTS idx_fts_shard_keys_agent ON fts_shard_keys(base,agent_id,id)"###)?;
     conn.execute_batch(r###"CREATE INDEX IF NOT EXISTS idx_fts_shard_keys_fingerprint ON fts_shard_keys(base,fingerprint,generation)"###)?;
     conn.execute_batch(r###"CREATE INDEX IF NOT EXISTS idx_fts_shard_keys_retired ON fts_shard_keys(base,retired_generation,id)"###)?;
-    for base in crate::compartments::FTS_BASES {
+    for base in FTS_BASES.into_iter().filter(|base| *base != TURNS_FTS) {
         run(
             conn,
             "INSERT OR IGNORE INTO fts_shard_repairs(base) VALUES(?)",

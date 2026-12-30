@@ -54,15 +54,20 @@ import { logger } from "../../runtime/logging/logger";
 
 const originalFetch = globalThis.fetch;
 
+async function untilShutdown(_ms: number, signal: AbortSignal): Promise<void> {
+	if (signal.aborted) return;
+	await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+}
+
 describe("Sources routes", () => {
 	let dir = "";
 	let vault = "";
-	let runs = new SourceRuns();
+	let runs = new SourceRuns(untilShutdown);
 	let previousSignetPath: string | undefined;
 	let previousSignetAgentId: string | undefined;
 
 	beforeEach(async () => {
-		runs = new SourceRuns();
+		runs = new SourceRuns(untilShutdown);
 		dir = mkdtempSync(join(tmpdir(), "signet-sources-routes-"));
 		vault = join(dir, "vault");
 		mkdirSync(join(vault, "permanent"), { recursive: true });
@@ -81,6 +86,7 @@ describe("Sources routes", () => {
 		setWebDnsLookupForTest(null);
 		setWebRequestForTest(null);
 		setActiveTelemetry(undefined);
+		void runs.stop();
 		await closeDbAccessor();
 		if (previousSignetPath === undefined) Reflect.deleteProperty(process.env, "SIGNET_PATH");
 		else process.env.SIGNET_PATH = previousSignetPath;
@@ -366,7 +372,7 @@ describe("Sources routes", () => {
 			return Promise.resolve(1);
 		});
 		expect(purges).toBe(0);
-		expect(JSON.parse(readFileSync(tombstonePath, "utf8"))).toHaveLength(1);
+		expect(JSON.parse(readFileSync(tombstonePath, "utf8"))).toHaveLength(0);
 
 		const app = makeApp();
 		const list = await app.request("/api/sources");
@@ -404,7 +410,7 @@ describe("Sources routes", () => {
 		if (readded.ok === false) throw new Error(readded.error);
 		expect(readded.source.generation).not.toBe(legacySource.generation);
 		await cleanupSourceDeletionTombstones(dir, () => Promise.resolve(1));
-		expect(JSON.parse(readFileSync(tombstonePath, "utf8"))).toHaveLength(1);
+		expect(JSON.parse(readFileSync(tombstonePath, "utf8"))).toHaveLength(0);
 		const listedResponse = await makeApp().request("/api/sources");
 		const listed = (await listedResponse.json()) as { sources: Array<{ id: string }> };
 		expect(listed.sources.map((source) => source.id)).toContain(added.source.id);
@@ -2360,7 +2366,7 @@ describe("Sources routes", () => {
 		const first = await app.request(`/api/sources/${encodeURIComponent(added.source.id)}`, { method: "DELETE" });
 		expect(first.status).toBe(202);
 		expect(await first.json()).toMatchObject({ pending: true, purged: 0, source: { id: added.source.id } });
-		expect(loadSourcesConfig(dir).sources).toHaveLength(1);
+		expect(loadSourcesConfig(dir).sources).toHaveLength(0);
 		expect((await (await app.request("/api/sources")).json()) as { sources: unknown[] }).toMatchObject({ sources: [] });
 		expect(JSON.parse(readFileSync(join(dir, ".daemon", "source-deletion-tombstones.json"), "utf8"))).toHaveLength(1);
 

@@ -112,7 +112,7 @@ import {
 	isRecord,
 	releaseNativeSyncLock,
 } from "./lib/native-sync.js";
-import { resolveDaemonLaunchSpec } from "./lib/daemon-launch-spec.js";
+import { checkDaemonLaunch, resolveDaemonLaunchSpec } from "./lib/daemon-launch-spec.js";
 import {
 	AGENTS_DIR,
 	DEFAULT_PORT,
@@ -121,7 +121,6 @@ import {
 	getReachableDaemonUrls,
 	hasDaemonProcess,
 	isDaemonRunning,
-	hasLaunchdDaemonJob,
 	sleep,
 	startDaemon,
 	stopDaemon,
@@ -434,7 +433,7 @@ async function syncNativeEmbeddingModel(basePath: string): Promise<{
 	} finally {
 		if (started) {
 			const stopped = await stopDaemon(basePath);
-			if (!stopped && result.status !== "error") {
+			if ("reason" in stopped && result.status !== "error") {
 				result = {
 					status: "error",
 					message: "native model warmed but daemon could not be stopped cleanly",
@@ -574,12 +573,12 @@ const daemonDeps = {
 	getDaemonStatus,
 	hasDaemonProcess,
 	isDaemonRunning,
-	hasLaunchdDaemonJob: (agentsDir = AGENTS_DIR) => Promise.resolve(hasLaunchdDaemonJob(agentsDir)),
 	normalizeAgentPath,
 	signetLogo,
 	sleep,
 	startDaemon,
 	resolveDaemonLaunchSpec: (request) => resolveDaemonLaunchSpec(process.env, request),
+	checkDaemonLaunch,
 	setupUnconfiguredWorkspace: async (agentsDir: string) => {
 		const workspace = preflightWorkspace();
 		if (workspace.path !== agentsDir) return false;
@@ -687,8 +686,7 @@ registerAuthCommands(program, {
 			print: console.log,
 			confirm: async (message) => {
 				const value = await confirm({ message, initialValue: false });
-				if (isCancel(value))
-					throw new Error("Connection cancelled; login was kept and no further harnesses were changed");
+				if (isCancel(value)) throw new SignetError("Login saved; no further harnesses were changed", "canceled");
 				return value;
 			},
 		}),

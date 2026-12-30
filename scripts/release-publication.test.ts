@@ -220,6 +220,11 @@ test("the asset gate rejects any missing native, desktop, or manifest asset", ()
 	}
 	value.write({ ...value.read(), assets });
 	expect(value.run("Verify all release assets").exitCode).toBe(0);
+	const slowList =
+		'printf() { local line; for line in "${@:2}"; do builtin printf "$1" "$line" || return; sleep 0.005; done; }';
+	const slow = value.run("Verify all release assets", `${slowList}\n${script("Verify all release assets")}`);
+	expect(new TextDecoder().decode(slow.stdout)).toBe("");
+	expect(slow.exitCode).toBe(0);
 });
 
 test("failed GitHub finalization leaves staged versions for an idempotent retry", () => {

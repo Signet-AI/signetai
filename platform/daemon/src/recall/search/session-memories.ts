@@ -1,4 +1,4 @@
-import { domainParentCall, type DomainWriteHeader, type DomainCommand } from "@signet/core-binding";
+import { type ChangedRows, domainParentCall, type DomainWriteHeader, type DomainCommand } from "@signet/core-binding";
 import type { WriteDb } from "../../db/owner/accessor";
 import { getDbOwner } from "../../db/owner/runtime";
 import { logger } from "../../runtime/logging/logger";
@@ -49,22 +49,22 @@ async function writeTelemetry(
 		header: DomainWriteHeader,
 		reader: ReturnType<typeof scopeReader>,
 	) => Extract<DomainCommand, { readonly op: SessionWrite }>,
-): Promise<boolean> {
+): Promise<number> {
 	try {
 		const reader = scopeReader(scope.readScope);
 		const header = telemetryHeader(sessionKey, scope, reader);
 		const owner = await getDbOwner();
-		await owner.submit(
+		const result = await owner.submit<ChangedRows>(
 			{ kind: "domain", ownerKind: "memory_lineage", command: command(header, reader) },
 			{ operation: op, lane: "write", deadlineMs: header.deadlineMs },
 		).result;
-		return true;
+		return result.changed;
 	} catch (error) {
 		logger.warn("session-memories", "Session lineage write failed", {
 			operation: op,
 			error: error instanceof Error ? error.message : String(error),
 		});
-		return false;
+		return 0;
 	}
 }
 
@@ -124,8 +124,8 @@ export async function recordAgentFeedback(
 	sessionKey: string | undefined,
 	feedback: Readonly<Record<string, number>>,
 	scope: SessionMemoryScope,
-): Promise<boolean> {
-	if (!sessionKey || Object.keys(feedback).length === 0) return false;
+): Promise<number> {
+	if (!sessionKey || Object.keys(feedback).length === 0) return 0;
 	return writeTelemetry("lineage.sessionFeedback", sessionKey, scope, (header, reader) => ({
 		op: "lineage.sessionFeedback",
 		payload: { ...header, input: { feedback, reader } },

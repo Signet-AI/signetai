@@ -935,20 +935,29 @@ const SignetPiExtension: PiExtensionFactory = (pi): void => {
 			config: PI_LIFECYCLE_CONFIG,
 		};
 
+		let turnRunning = false;
 		const wake =
 			typeof pi.sendUserMessage === "function"
 				? createWakeWaiter({
 						client: deps.client,
 						harness: HARNESS,
 						agentId,
-						deliver: (inject) => pi.sendUserMessage?.(inject, { deliverAs: "followUp" }),
+						deliver: (inject) => pi.sendUserMessage?.(inject, { deliverAs: "steer" }),
 						context: () => peers.latest(),
+						busy: () => turnRunning,
 					})
 				: undefined;
 
 		registerSessionLifecycleHandlers(pi, deps, daemonUrl, wake, peers);
 		registerToolObservers(pi, peers);
 		registerPromptHandlers(pi, deps);
+		pi.on("before_agent_start", () => {
+			turnRunning = true;
+			return undefined;
+		});
+		pi.on("agent_end", () => {
+			turnRunning = false;
+		});
 		registerContextHandlers(pi, deps);
 		registerCompactionHandlers(pi, deps);
 		registerCollabTools(pi, createDaemonClient(daemonUrl), agentId, peers);

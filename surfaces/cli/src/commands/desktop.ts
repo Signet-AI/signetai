@@ -1,4 +1,4 @@
-import { confirm } from "../lib/prompts.js";
+import { confirm, isPromptCanceled } from "../lib/prompts.js";
 import chalk from "chalk";
 import type { Command } from "commander";
 import { DESKTOP_MINIMUM_BUN_VERSION, prepareDesktopBun } from "../features/desktop-bun.js";
@@ -32,6 +32,7 @@ export function registerDesktopCommands(program: Command, deps: DesktopDeps): vo
 				console.log(chalk.dim(`  Artifacts: ${result.releaseDir}`));
 				printLocalChangeStatus(result);
 			} catch (err) {
+				if (isPromptCanceled(err)) throw err;
 				console.error(chalk.red("Signet desktop build failed"));
 				console.error(chalk.red(err instanceof Error ? err.message : String(err)));
 				process.exit(1);
@@ -79,6 +80,7 @@ export function registerDesktopCommands(program: Command, deps: DesktopDeps): vo
 				}
 				printLocalChangeStatus(result);
 			} catch (err) {
+				if (isPromptCanceled(err)) throw err;
 				console.error(chalk.red("Signet desktop install failed"));
 				console.error(chalk.red(err instanceof Error ? err.message : String(err)));
 				process.exit(1);

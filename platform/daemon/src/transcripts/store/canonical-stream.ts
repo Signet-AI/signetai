@@ -8,7 +8,7 @@ export interface CanonicalTranscriptFingerprint {
 	readonly units: number;
 }
 
-interface TextStage {
+export interface TextStage {
 	write(text: string): void;
 	end(): void;
 	clone(): TextStage;
@@ -25,6 +25,7 @@ const LINE_TERMINATOR = /[\r\u2028\u2029]/;
 const WHITESPACE = /\s/;
 const FENCE_WHITESPACE = /[ \t\r\n]*/y;
 const FENCE_NAMES = ["signet-memory-context", "signet-memory", "memory-context"] as const;
+const FENCE_CANDIDATE = /<\\?[ \t\r\n]*(?:\/[ \t\r\n]*)?([a-z-]*)/iy;
 const SPECULATION_CHARS = 4096;
 export const SNAPSHOT_RECORD_MAX_CHARS = 32 * 1024 * 1024;
 
@@ -258,6 +259,15 @@ class TurnHasher implements TextStage {
 	}
 }
 
+function nextFenceCandidate(text: string, from: number): number {
+	for (let lt = text.indexOf("<", from); lt >= 0; lt = text.indexOf("<", FENCE_CANDIDATE.lastIndex)) {
+		FENCE_CANDIDATE.lastIndex = lt;
+		const name = FENCE_CANDIDATE.exec(text)?.[1]?.toLowerCase();
+		if (FENCE_CANDIDATE.lastIndex === text.length || FENCE_NAMES.some((fence) => fence === name)) return lt;
+	}
+	return -1;
+}
+
 type FenceState =
 	| { readonly kind: "text" }
 	| { readonly kind: "lt" }
@@ -267,7 +277,7 @@ type FenceState =
 	| { readonly kind: "closeEnd" }
 	| { readonly kind: "body"; readonly quote: string | null };
 
-class FenceStripper implements TextStage {
+export class FenceStripper implements TextStage {
 	private constructor(
 		private next: TextStage,
 		private depth: number,
@@ -298,7 +308,7 @@ class FenceStripper implements TextStage {
 		while (position < text.length) {
 			const state = this.state;
 			if (state.kind === "text") {
-				const lt = text.indexOf("<", position);
+				const lt = nextFenceCandidate(text, position);
 				const stop = lt < 0 ? text.length : lt;
 				if (this.depth === 0 && stop > position) this.next.write(text.slice(position, stop));
 				if (lt < 0) return;
@@ -487,6 +497,8 @@ export class SnapshotCanonicalComparison {
 	private readonly raw: TextStage;
 	private readonly generic: TextStage;
 	private readonly genericLines: JoinedLines;
+	private readonly withToolOutput: TextStage;
+	private readonly toolOutputLines: JoinedLines;
 	private readonly codex: TextStage | null;
 	private readonly codexTap: EmissionTap | null;
 	private readonly codexLines: JoinedLines | null;
@@ -499,6 +511,8 @@ export class SnapshotCanonicalComparison {
 		this.raw = strips(2, TurnHasher.create(stored));
 		this.generic = strips(3, TurnHasher.create(stored));
 		this.genericLines = new JoinedLines(this.generic);
+		this.withToolOutput = strips(3, TurnHasher.create(stored));
+		this.toolOutputLines = new JoinedLines(this.withToolOutput);
 		if (harness.trim().toLowerCase() === "codex") {
 			this.codexTap = EmissionTap.create(strips(2, TurnHasher.create(stored)));
 			this.codex = FenceStripper.create(this.codexTap);
@@ -519,9 +533,11 @@ export class SnapshotCanonicalComparison {
 		this.finishLine();
 		this.raw.end();
 		this.generic.end();
+		this.withToolOutput.end();
 		this.codex?.end();
 		if (this.codex?.emitted()) return this.codex.extendsPrefix();
-		if (this.parsed >= Math.ceil(this.lines * 0.6)) return this.generic.extendsPrefix();
+		if (this.parsed >= Math.ceil(this.lines * 0.6))
+			return this.generic.extendsPrefix() || this.withToolOutput.extendsPrefix();
 		return this.raw.extendsPrefix();
 	}
 
@@ -567,6 +583,8 @@ export class SnapshotCanonicalComparison {
 					this.parsed += 1;
 					const normalized = normalizeJsonConversationRecord(parsed);
 					if (normalized) this.genericLines.line(normalized);
+					const withToolOutput = normalizeJsonConversationRecord(parsed, true);
+					if (withToolOutput) this.toolOutputLines.line(withToolOutput);
 				}
 				if (this.codexLines) {
 					const codex = codexTranscriptLine(parsed);

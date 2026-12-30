@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { classificationFixture } from "../../memory/classifications/test-support/classification-fixture.test";
+import { currentClassificationFixture } from "../../memory/classifications/test-support/classification-fixture.test";
 import { getQueueDiagnosticsSnapshot } from "./queue";
 import { readDatabaseSchemaAsync, readTableSampleAsync } from "../../http/routes/database-diagnostics";
 import type { ReadDb } from "../../db/owner/accessor";
@@ -9,7 +9,7 @@ const scope: ReadScope = { reach: { kind: "all" }, compartments: [], projects: n
 const audience: ReadScope = { ...scope, compartments: [1] };
 
 function fixture() {
-	const db = classificationFixture();
+	const db = currentClassificationFixture();
 	db.exec("INSERT INTO compartments(id,key) VALUES(1,'secret'); UPDATE memories SET compartment_id=1 WHERE id='m'");
 	db.exec(
 		"INSERT INTO memories(id,content,agent_id,created_at,updated_at) VALUES('visible','visible','default','2026-01-01','2026-01-01')",

@@ -51,7 +51,7 @@ export async function importOrganizationEvidence(
 				...classifications.map((item) => ({ value: item.id, label: item.name })),
 			],
 		});
-		if (isCancel(choice)) throw new SignetError("Import cancelled; nothing was uploaded", "cancelled");
+		if (isCancel(choice)) throw new SignetError("Import canceled; nothing was uploaded", "canceled");
 		classificationId = choice || undefined;
 	}
 

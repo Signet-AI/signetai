@@ -3,6 +3,7 @@ import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { reservePort } from "../tests/support/reserve-port";
 
 const root = join(import.meta.dir, "..");
 const enabled = process.env.SIGNET_NATIVE_FIRST_USE_SMOKE === "1";
@@ -46,13 +47,6 @@ function parseJsonOutput(output: string): Record<string, unknown> {
 		throw new Error(`command returned non-object JSON:\n${output}`);
 	}
 	return parsed as Record<string, unknown>;
-}
-
-async function freePort(): Promise<number> {
-	const server = Bun.serve({ port: 0, fetch: () => new Response("ok") });
-	const port = server.port;
-	await server.stop(true);
-	return port;
 }
 
 async function waitForHealth(
@@ -233,7 +227,7 @@ process.stdout.write(JSON.stringify({ schemaVersion: native.latestSchemaVersion(
 			const workspace = join(smokeHome, ".agents");
 			const sourceCheckout = join(workspace, "signetai");
 			const gitLog = join(smokeHome, "git-trace.log");
-			const port = await freePort();
+			const port = await reservePort();
 			const origin = `http://127.0.0.1:${port}`;
 			const env = {
 				...smokeEnv(smokeHome, workspace),

@@ -4,6 +4,7 @@ import { SignetTransport } from "../transport.js";
 import { SignetClient } from "../index.js";
 import { SignetApiError, SignetNetworkError, SignetTimeoutError } from "../errors.js";
 import type { Server } from "bun";
+import { reserveClosedPort } from "../../../../tests/support/reserve-port";
 
 let servers: Server[] = [];
 
@@ -253,12 +254,10 @@ describe("SignetTransport", () => {
 	});
 
 	test("GET retries on network error up to retries count", async () => {
-		const tempServer = Bun.serve({ port: 0, fetch: () => new Response() });
-		const port = tempServer.port;
-		tempServer.stop(true);
+		const port = await reserveClosedPort();
 
 		const transport = new SignetTransport({
-			baseUrl: `http://localhost:${port}`,
+			baseUrl: `http://127.0.0.1:${port}`,
 			retries: 2,
 			retryDelayMs: 10,
 		});
@@ -273,12 +272,10 @@ describe("SignetTransport", () => {
 	});
 
 	test("POST does not retry on network error", async () => {
-		const tempServer = Bun.serve({ port: 0, fetch: () => new Response() });
-		const port = tempServer.port;
-		tempServer.stop(true);
+		const port = await reserveClosedPort();
 
 		const transport = new SignetTransport({
-			baseUrl: `http://localhost:${port}`,
+			baseUrl: `http://127.0.0.1:${port}`,
 			retries: 2,
 			retryDelayMs: 10,
 			timeoutMs: 1000,

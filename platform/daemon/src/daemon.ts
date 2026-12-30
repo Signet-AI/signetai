@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { workspaceLayoutStartup } from "./workspace/layout-startup";
+import { admitDaemonStart } from "./runtime/shutdown/start-admission";
 import type { ListenPlan } from "@signet/core";
 import { stopProjectionWorkers } from "./embeddings/vectors/projection-worker-client";
 import { stopContentCompute } from "./transcripts/content/client";
@@ -26,13 +27,11 @@ import {
 	buildArchitectureDoc,
 	configuredRoutingTargetRefs,
 	DAEMON_RUNTIME_ENV,
-	formatWorkspacePreflightError,
 	loadSourcesConfig,
 	normalizeAgentRosterEntry,
 	parseRoutingConfig,
 	parseRoutingTargetRef,
 	AGENT_CONFIG_FILE,
-	preflightWorkspace,
 	resolveWorkspacePath,
 	resolveWorkspaceLayout,
 	routingTargetLocality,
@@ -62,12 +61,13 @@ import { readRetainedMigrationVerifyStatus } from "./db/integrity/migration-star
 import { initializeOperatorRestart, reconcileSupervisedRestart } from "./runtime/operator/restart";
 import {
 	awaitReplacedDaemon,
-	type DaemonLifecycleAccepted,
-	type DaemonLifecycleAction,
 	isPidAlive,
-	planDaemonLifecycle,
+	launchReplacementDaemon,
+	planDaemonRestart,
 	registerDaemonLifecycle,
+	requestDaemonLifecycle,
 } from "./runtime/shutdown/lifecycle";
+import { currentSystemdService, isTransientDaemonUnit } from "./runtime/service/systemd";
 import {
 	closeDbOwnerDuringShutdown,
 	createShutdownRequestGate,
@@ -276,14 +276,11 @@ import {
 	analyticsCollector,
 	authConfig,
 	authSecret,
-	BIND_HOST,
 	BIND_OVERRIDE,
 	bindAbort,
-	CONFIGURED_NETWORK_MODE,
 	CURRENT_VERSION,
 	DAEMON_DIR,
 	DAEMON_RUNTIME,
-	HOST,
 	invalidateDiagnosticsCache,
 	LOG_DIR,
 	MEMORY_DB,
@@ -303,6 +300,8 @@ import {
 	setShuttingDown,
 	setTelemetryRef,
 	embeddingTrackerHandle as sharedEmbeddingTrackerHandle,
+	setStartupNetwork,
+	startupNetwork,
 	shuttingDown,
 	workspaceRoots,
 } from "./http/routes/state.js";
@@ -364,7 +363,7 @@ import {
 	startTranscriptRecoveryWorker,
 	type TranscriptRecoveryWorkerHandle,
 } from "./transcripts/recovery/transcript-recovery-worker";
-import { initUpdateSystem, startUpdateTimer, stopUpdateTimer } from "./runtime/update/system";
+import { initUpdateSystem, pendingRestartExecutable, startUpdateTimer, stopUpdateTimer } from "./runtime/update/system";
 import { createAgentsWatcherIgnoreMatcher } from "./sources/providers/filesystem/watcher-ignore";
 import { MigrationControlBoundary } from "./db/maintenance/workspace-writer-barrier";
 
@@ -1858,20 +1857,20 @@ async function startPipelineRuntime(memoryCfg: ResolvedMemoryConfig, telemetry?:
 		...DEFAULT_RETENTION,
 		telemetryRetentionMs: memoryCfg.pipelineV2.telemetry.retentionDays * 86400000,
 	};
+	startPipeline(
+		getDbAccessor(),
+		memoryCfg.pipelineV2,
+		activeEmbeddingCfg,
+		fetchEmbedding,
+		memoryCfg.search,
+		defaultAgentId,
+		providerTracker,
+		analyticsCollector,
+		telemetry,
+		dbOwnerMaintenanceHandle ?? undefined,
+		retentionConfig,
+	);
 	if (memoryCfg.pipelineV2.enabled && !pipelinePaused) {
-		startPipeline(
-			getDbAccessor(),
-			memoryCfg.pipelineV2,
-			activeEmbeddingCfg,
-			fetchEmbedding,
-			memoryCfg.search,
-			defaultAgentId,
-			providerTracker,
-			analyticsCollector,
-			telemetry,
-			dbOwnerMaintenanceHandle ?? undefined,
-			retentionConfig,
-		);
 		if (activeEmbeddingCfg.provider === "native" && activeEmbeddingCfg.warmNative !== false) {
 			const { configureNativeEmbeddingAssets } = await import("./inference/embeddings/native");
 			configureNativeEmbeddingAssets({
@@ -2256,42 +2255,28 @@ process.on("unhandledRejection", (reason) => {
 	requestShutdown("error:unhandledRejection", 1, reason);
 });
 
-async function main() {
-	if (workspaceLayoutStartup.status === "failed") {
-		console.error(`Signet cannot start: workspace layout upgrade failed: ${workspaceLayoutStartup.reason}`);
-		logger.shutdown(false);
-		process.exitCode = 1;
-		return;
-	}
-	const workspace = preflightWorkspace();
-	if (workspace.status === "missing" || workspace.status === "incomplete") {
-		console.error(formatWorkspacePreflightError(workspace));
-		logger.shutdown(false);
-		process.exitCode = 1;
-		return;
-	}
+function refuseStart(reason: string): void {
+	console.error(`Signet cannot start: ${reason}`);
+	logger.shutdown(false);
+	process.exitCode = 1;
+}
 
-	if (DAEMON_RUNTIME === null) {
-		console.error(
-			`Signet cannot start: unsupported ${DAEMON_RUNTIME_ENV} value ${JSON.stringify(process.env.SIGNET_DAEMON_RUNTIME)}. Choose compiled or bun-js.`,
+async function main() {
+	if (workspaceLayoutStartup.status === "failed")
+		return refuseStart(`workspace layout upgrade failed: ${workspaceLayoutStartup.reason}`);
+	if (DAEMON_RUNTIME === null)
+		return refuseStart(
+			`unsupported ${DAEMON_RUNTIME_ENV} value ${JSON.stringify(process.env.SIGNET_DAEMON_RUNTIME)}. Choose compiled or bun-js.`,
 		);
-		logger.shutdown(false);
-		process.exitCode = 1;
-		return;
-	}
 	try {
-		for (const path of retiredDreamingIdentityFiles(readRuntimeConfig(AGENTS_DIR).yaml)) {
+		for (const path of retiredDreamingIdentityFiles(admitDaemonStart().runtime.yaml)) {
 			logger.warn(
 				"config",
 				`identity.special lists ${path} with the retired kind "dreaming"; it is ignored. Dreaming instructions are set per pass type under memory.dreaming.policies.`,
 			);
 		}
 	} catch (error) {
-		const detail = error instanceof Error ? error.message : "invalid runtime configuration";
-		console.error(`Signet cannot start: ${detail}`);
-		logger.shutdown(false);
-		process.exitCode = 1;
-		return;
+		return refuseStart(error instanceof Error ? error.message : "invalid runtime configuration");
 	}
 
 	await ensureRuntimeDirectory(DAEMON_DIR);
@@ -2311,16 +2296,8 @@ async function main() {
 		logger.info("daemon", "Workspace upgraded in place to layout v2", workspaceLayoutStartup);
 	if (workspaceLayoutStartup.status === "blocked" || workspaceLayoutStartup.status === "skipped")
 		logger.warn("daemon", "Workspace layout upgrade did not run", workspaceLayoutStartup);
-	logger.info("daemon", "Network configured", { port: PORT, host: HOST, bindHost: BIND_HOST });
 	let lock: ReturnType<typeof acquireSingleInstanceLock>;
-	if (
-		!(await awaitReplacedDaemon(process.env, isPidAlive, (ms) => new Promise((resolve) => setTimeout(resolve, ms))))
-	) {
-		logger.error("daemon", "The daemon being replaced did not exit within 30s. Exiting.");
-		logger.shutdown(false);
-		process.exitCode = 1;
-		return;
-	}
+	await awaitReplacedDaemon(process.env, isPidAlive, (ms) => new Promise((resolve) => setTimeout(resolve, ms)));
 	try {
 		lock = acquireSingleInstanceLock(join(DAEMON_DIR, "daemon.lock"));
 	} catch (error) {
@@ -2351,11 +2328,23 @@ async function main() {
 			error: err instanceof Error ? err.message : String(err),
 		});
 	}
-	const startupMemoryConfig = openRuntimeConfig(AGENTS_DIR).memory;
+	const startup = openRuntimeConfig(AGENTS_DIR);
+	const startupMemoryConfig = startup.memory;
+	setStartupNetwork(startup.runtime.network);
+	logger.info("daemon", "Network configured", { port: PORT, ...startupNetwork });
 	reloadAuthState(AGENTS_DIR);
 	dbOwnerClient = recallOwner;
 	await registerDbOwnerClient(MEMORY_DB, dbOwnerClient);
-	await dbOwnerClient.start();
+	let schemaRefusal: { readonly error: "DB_SCHEMA_TOO_NEW"; readonly message: string } | null = null;
+	const refuseFutureSchema = (error: unknown): boolean => {
+		if (!(error instanceof Error) || !("code" in error) || error.code !== "DB_SCHEMA_TOO_NEW") return false;
+		schemaRefusal = { error: error.code, message: error.message };
+		logger.error("daemon", error.message, undefined, { code: error.code });
+		return true;
+	};
+	await dbOwnerClient.start().catch((error: unknown) => {
+		if (!refuseFutureSchema(error)) throw error;
+	});
 	const owner = dbOwnerClient;
 	const { createServer: nodeCreateServer } = await import("node:http");
 	const BIND_MAX_DELAY_MS = 30_000;
@@ -2366,7 +2355,8 @@ async function main() {
 	const bootstrapAuth = createAuthMiddleware(authConfig, authSecret);
 	bootstrapApp.use("*", async (c, next) => {
 		if (c.req.method === "GET" && diagnosticPaths.has(c.req.path)) return next();
-		if (c.req.header("authorization") || c.req.header("cookie")) return c.json({ error: "database_initializing" }, 503);
+		if (c.req.header("authorization") || c.req.header("cookie"))
+			return c.json(schemaRefusal ?? { error: "database_initializing" }, 503);
 		return bootstrapAuth(c, next);
 	});
 	bootstrapApp.all("*", (c) => {
@@ -2387,12 +2377,12 @@ async function main() {
 				agentsDir: AGENTS_DIR,
 				db: false,
 				dbOwner: health,
-				...(readable ? {} : { error: "database_initializing" }),
+				...(schemaRefusal ?? (readable ? {} : { error: "database_initializing" })),
 			},
 			answers ? 200 : 503,
 		);
 	});
-	const listen = planDaemonListen(CONFIGURED_NETWORK_MODE, BIND_OVERRIDE, authConfig.mode);
+	const listen = planDaemonListen(startupNetwork.mode, BIND_OVERRIDE, authConfig.mode);
 	recordDaemonListen(listen, []);
 	if (listen.status === "loopback" || listen.status === "tailnet")
 		logger.info("daemon", "Listen addresses planned", { ...listen });
@@ -2446,6 +2436,7 @@ async function main() {
 		recordDaemonListen(plan, [...listenerAddresses.values()]);
 		return { bound: [...listenerAddresses.values()], failed };
 	};
+	if (schemaRefusal !== null) return;
 	const retainedMigrationBackupPath = pendingMigrationBackupPath(MEMORY_DB);
 	let retainedMigrationCorrupt = false;
 	let retainedMigrationStatus: string | null = null;
@@ -2459,6 +2450,7 @@ async function main() {
 			);
 			retainedMigrationCorrupt = retainedMigrationStatus === MIGRATION_VERIFY_FAILED_STATUS;
 		} catch (error) {
+			if (refuseFutureSchema(error)) return;
 			retainedMigrationReadFailed = true;
 			logger.warn(
 				"startup-recovery",
@@ -2469,7 +2461,13 @@ async function main() {
 	}
 
 	const initResult =
-		retainedMigrationCorrupt || retainedMigrationReadFailed ? null : await owner.initialize(AGENTS_DIR);
+		retainedMigrationCorrupt || retainedMigrationReadFailed
+			? null
+			: await owner.initialize(AGENTS_DIR).catch((error: unknown) => {
+					if (!refuseFutureSchema(error)) throw error;
+					return null;
+				});
+	if (schemaRefusal !== null) return;
 	const initExtensionPath = initResult?.extensionPath ?? getVectorRuntimeStatus().extensionPath ?? "builtin:sqlite-vec";
 	const deferredMigrationVerification = initResult?.deferredMigrationVerification === true;
 	if (retainedMigrationCorrupt) {
@@ -2773,36 +2771,39 @@ async function main() {
 					error: error instanceof Error ? error.message : String(error),
 				});
 			});
-	const runLifecycle = (
-		action: DaemonLifecycleAction,
-		reason: string,
-		preferredExecutablePath?: string,
-	): DaemonLifecycleAccepted => {
-		const plan = planDaemonLifecycle(action, {
-			env: process.env,
-			script: process.argv[1],
-			pid: process.pid,
-			overrides: { SIGNET_PORT: String(PORT), SIGNET_HOST: HOST, SIGNET_PATH: AGENTS_DIR },
-		});
-		if (plan.mode === "replacement") {
-			logger.info("daemon", "Spawning replacement daemon that waits for this process to exit", { reason });
-			spawn(preferredExecutablePath ?? process.execPath, [...plan.args], {
-				detached: true,
-				stdio: "ignore",
-				env: plan.env,
-			}).unref();
-		} else {
-			logger.info("daemon", "Daemon lifecycle request accepted", { reason, mode: plan.mode });
-		}
-		setTimeout(() => requestShutdown(`${reason}:${plan.mode}`, 0, undefined, reason !== "update"), 500);
-		return { accepted: true, action, mode: plan.mode };
-	};
-	registerDaemonLifecycle(runLifecycle);
+	registerDaemonLifecycle({
+		agentsDir: AGENTS_DIR,
+		planRestart: async (supervised) =>
+			planDaemonRestart({
+				env: process.env,
+				execPath: process.execPath,
+				installedExecutable: pendingRestartExecutable(),
+				script: process.argv[1],
+				pid: process.pid,
+				overrides: { SIGNET_PORT: String(PORT), SIGNET_HOST: startupNetwork.host, SIGNET_PATH: AGENTS_DIR },
+				supervised,
+				transientUnit: isTransientDaemonUnit(await currentSystemdService()),
+			}),
+		run: async (plan, reason) => {
+			if (plan.mode === "replacement") {
+				if (shuttingDown) throw new Error("The daemon is stopping and cannot restart");
+				logger.info("daemon", "Starting a replacement daemon that waits for this process to exit", {
+					reason,
+					command: plan.command,
+					unit: plan.unit?.name,
+				});
+				await launchReplacementDaemon(plan, join(LOG_DIR, "startup.log"));
+			} else {
+				logger.info("daemon", "Daemon lifecycle request accepted", { reason, mode: plan.mode });
+			}
+			setTimeout(() => requestShutdown(`${reason}:${plan.mode}`, 0, undefined, reason !== "update"), 500);
+		},
+	});
 	initUpdateSystem(
 		CURRENT_VERSION,
 		AGENTS_DIR,
-		(preferredExecutablePath) => {
-			runLifecycle("restart", "update", preferredExecutablePath);
+		async () => {
+			await requestDaemonLifecycle("restart", "update");
 		},
 		{
 			logger,
@@ -3377,7 +3378,7 @@ async function main() {
 				throw error;
 			}
 		}
-		const plan = planDaemonListen(CONFIGURED_NETWORK_MODE, BIND_OVERRIDE, next.mode);
+		const plan = planDaemonListen(startupNetwork.mode, BIND_OVERRIDE, next.mode);
 		await closeListenersOutside(plan);
 		commitAuthState(next);
 		const listeners = await bindListeners(plan);

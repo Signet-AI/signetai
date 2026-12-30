@@ -146,19 +146,9 @@ export function startPipeline(
 		logger.warn("pipeline", "Pipeline already running, skipping start");
 		return;
 	}
-	if (!pipelineCfg.enabled) {
-		logger.info("pipeline", "Pipeline disabled; worker start skipped");
-		return;
-	}
-	if (pipelineCfg.paused) {
-		logger.info("pipeline", "Pipeline paused; worker start skipped");
-		return;
-	}
-	configureLlmConcurrency(pipelineCfg.worker.maxLlmConcurrency);
-
-	const provider = getLlmProvider();
-	ensureRetentionWorker(accessor, retentionConfig, ownerMaintenance);
-	if (!maintenanceHandle && providerTracker) {
+	const active = pipelineCfg.enabled && !pipelineCfg.paused;
+	if (active) ensureRetentionWorker(accessor, retentionConfig, ownerMaintenance);
+	if (!maintenanceHandle && providerTracker && (active || ownerMaintenance)) {
 		maintenanceHandle = startMaintenanceWorker(
 			accessor,
 			pipelineCfg,
@@ -175,6 +165,15 @@ export function startPipeline(
 			ownerMaintenance,
 		);
 	}
+	if (!active) {
+		logger.info(
+			"pipeline",
+			pipelineCfg.paused ? "Pipeline paused; worker start skipped" : "Pipeline disabled; worker start skipped",
+		);
+		return;
+	}
+	configureLlmConcurrency(pipelineCfg.worker.maxLlmConcurrency);
+	const provider = getLlmProvider();
 	if (!documentWorkerHandle) {
 		documentWorkerHandle = startDocumentWorker({
 			accessor,

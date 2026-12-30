@@ -54,10 +54,7 @@ export async function purgeManagedImportOriginal(
 	};
 	await remove(managed.original, false);
 	await remove(managed.managed, true);
-	await dbOwnerTransaction(
-		deleteImportAdmissionStatements(row).map((statement) => ownerStatement(statement.sql, [...statement.params])),
-		{ operation: "sources.import.admission.delete", lane: "write", deadlineMs: 10_000, estimatedWorkUnits: 2 },
-	);
+	await deleteImportAdmission(row);
 }
 
 const ITEM_BATCH = 100;
@@ -140,4 +137,15 @@ export async function purgeImportOriginals(
 			admissions++;
 		}
 	}
+}
+
+export async function deleteImportAdmission(row: {
+	readonly key: string;
+	readonly agentId: string;
+	readonly workspaceId: string;
+}): Promise<void> {
+	await dbOwnerTransaction(
+		deleteImportAdmissionStatements(row).map((statement) => ownerStatement(statement.sql, [...statement.params])),
+		{ operation: "sources.import.admission.delete", lane: "write", deadlineMs: 10_000, estimatedWorkUnits: 2 },
+	);
 }

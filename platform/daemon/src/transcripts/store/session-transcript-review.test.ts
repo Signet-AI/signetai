@@ -19,6 +19,7 @@ import {
 	upsertSessionTranscriptAsync,
 	deleteSessionTranscriptOwned,
 	deleteSessionTranscriptInTx,
+	filterTranscriptRecordsInDb,
 } from "./session-transcripts";
 import { bypassSession, isSessionBypassed } from "../../sessions/tracker";
 import { writeCanonicalTranscriptFromSnapshot } from "../capture/capture";
@@ -701,13 +702,15 @@ test("deletion uses the longest matching harness prefix and preserves other scop
 	expect(
 		await getDbAccessor().withReadDbAsync((db) => db.prepare("SELECT source_path FROM memory_artifacts").all()),
 	).toEqual([]);
-	await getDbAccessor().withWriteTxAsync((db) =>
-		db
-			.prepare(
-				"UPDATE session_transcripts SET content='User: shared review' WHERE agent_id='review' AND session_key IN ('multi-harness','session:multi-harness')",
-			)
-			.run(),
-	);
+	for (const [index, harness] of harnesses.entries())
+		await upsertSessionTranscriptAsync(
+			index === 0 ? "multi-harness" : "session:multi-harness",
+			"User: shared review",
+			harness,
+			null,
+			"review",
+			"2020-01-01",
+		);
 	let result = await deleteSessionTranscript({
 		agentId: "review",
 		sessionKey: "multi-harness",
@@ -731,15 +734,17 @@ test("deletion uses the longest matching harness prefix and preserves other scop
 		const key = index === 0 ? "multi-harness" : "session:multi-harness";
 		const transcript = `User: shared review\n${index === 0 ? "" : "Assistant: longer deleted prefix\n"}Assistant: fresh ${harness}`;
 		expect(
-			await writeCanonicalTranscriptFromSnapshot({
-				basePath: root,
-				agentId: "review",
-				harness,
-				sessionKey: key,
-				transcript,
-				rawTranscript: transcript,
-				capturedAt: new Date().toISOString(),
-			}),
+			(
+				await writeCanonicalTranscriptFromSnapshot({
+					basePath: root,
+					agentId: "review",
+					harness,
+					sessionKey: key,
+					transcript,
+					rawTranscript: transcript,
+					capturedAt: new Date().toISOString(),
+				})
+			)?.text,
 		).toBe(`Assistant: fresh ${harness}`);
 	}
 });
@@ -865,6 +870,42 @@ test("receipt count remains authoritative when positional rows extend past its b
 	expect((await getStoredSessionTranscriptInfoAsync(key, "review"))?.content).toBe("User: fresh");
 });
 
+test("a source read with its tool output is matched to receipts written without it", async () => {
+	const key = "receipt-form";
+	await upsertSessionTranscriptAsync(
+		key,
+		"User: first\nUser: second",
+		"claude-code",
+		null,
+		"review",
+		"2020-01-01T00:00:00.000Z",
+	);
+	await deleteSessionTranscript({ agentId: "review", sessionKey: key, hard: false, changedBy: "test" });
+	const output = { type: "tool_result", tool_use_id: "toolu_1", content: "output" };
+	const rawTranscript = [
+		[output, { type: "text", text: "first" }],
+		[output],
+		[output, { type: "text", text: "second" }],
+		"fresh",
+	]
+		.map((content) => JSON.stringify({ message: { role: "user", content } }))
+		.join("\n");
+	for (const toolOutput of [false, true]) {
+		const transcript = normalizeSessionTranscript("claude-code", rawTranscript, undefined, toolOutput);
+		const kept = getDbAccessor().withReadDb((db) =>
+			filterTranscriptRecordsInDb(db, {
+				agentId: "review",
+				sessionKey: key,
+				harness: "claude-code",
+				transcript,
+				rawTranscript,
+				toolOutput,
+			}),
+		);
+		expect(kept).toBe("User: fresh");
+	}
+});
+
 test("partial deletion reimports the same source fingerprint and retains its new suffix", async () => {
 	const { signetExportV1Adapter } = await import("../import/adapter");
 	const { buildCompletedTranscriptCommit, commitCompletedTranscriptBatchInTx } = await import("../import/commit");
@@ -891,15 +932,11 @@ test("partial deletion reimports the same source fingerprint and retains its new
 		},
 	);
 	const apply = () => getDbAccessor().withWriteTxAsync((db) => commitCompletedTranscriptBatchInTx(db, [commit]));
-	expect(await apply()).toMatchObject([{ outcome: "imported" }]);
-	await upsertSessionTranscriptAsync(
-		commit.canonicalKey,
-		"User: old",
-		"codex",
-		null,
-		"review",
-		"2020-01-01T00:00:00.000Z",
-	);
+	expect(
+		await getDbAccessor().withWriteTxAsync((db) =>
+			commitCompletedTranscriptBatchInTx(db, [{ ...commit, messages: commit.messages.slice(0, 1) }]),
+		),
+	).toMatchObject([{ outcome: "imported" }]);
 	let result = await deleteSessionTranscript({
 		agentId: "review",
 		sessionKey: commit.canonicalKey,
@@ -918,9 +955,9 @@ test("partial deletion reimports the same source fingerprint and retains its new
 	expect(result.status).toBe("complete");
 	await updateTranscriptLifecycle({ agentId: "review", sessionKey: commit.canonicalKey, action: "start" });
 	expect(await apply()).toMatchObject([{ outcome: "imported" }]);
-	expect(
-		JSON.parse((await getStoredSessionTranscriptInfoAsync(commit.canonicalKey, "review"))?.content ?? "null"),
-	).toEqual([{ role: "assistant", content: "post-watermark turn" }]);
+	expect((await getStoredSessionTranscriptInfoAsync(commit.canonicalKey, "review"))?.content).toBe(
+		"Assistant: post-watermark turn",
+	);
 	const identity = await getDbAccessor().withReadDbAsync((db) =>
 		db
 			.prepare(
@@ -973,9 +1010,92 @@ test("filtered imports preserve system tool unknown roles and literal User lines
 	expect(
 		await getDbAccessor().withWriteTxAsync((db) => commitCompletedTranscriptBatchInTx(db, [commit])),
 	).toMatchObject([{ outcome: "imported" }]);
+	expect((await getStoredSessionTranscriptInfoAsync(commit.canonicalKey, "review"))?.content).toBe(
+		"Assistant: retained reply\nSystem: system directive\nTool: result\nUser: literal output\nunclassified",
+	);
 	expect(
-		JSON.parse((await getStoredSessionTranscriptInfoAsync(commit.canonicalKey, "review"))?.content ?? "null"),
-	).toEqual(kept);
+		await getDbAccessor().withReadDbAsync((db) =>
+			db
+				.prepare("SELECT turn_count FROM session_transcripts WHERE agent_id=? AND session_key=?")
+				.get("review", commit.canonicalKey),
+		),
+	).toEqual({ turn_count: kept.length });
+});
+
+test("deletion maintenance never replays a completed receipt against a new generation", async () => {
+	const { resumeSessionTranscriptDeletions } = await import("./session-transcripts");
+	const key = "finished-receipt";
+	await upsertSessionTranscriptAsync(key, "User: removed", "claude", null, "review", "2020-01-01T00:00:00Z");
+	const deletion = await deleteSessionTranscript({ agentId: "review", sessionKey: key, hard: true, changedBy: "test" });
+	expect(deletion.status).toBe("complete");
+	await updateTranscriptLifecycle({ agentId: "review", sessionKey: key, action: "start" });
+	await upsertSessionTranscriptAsync(
+		key,
+		"User: surviving generation",
+		"claude",
+		null,
+		"review",
+		new Date(Date.now() + 1000).toISOString(),
+	);
+	expect((await getStoredSessionTranscriptInfoAsync(key, "review"))?.content).toBe("User: surviving generation");
+	await resumeSessionTranscriptDeletions(getDbAccessor(), ["", ""]);
+	expect((await getStoredSessionTranscriptInfoAsync(key, "review"))?.content).toBe("User: surviving generation");
+});
+
+test("paged turn rows and legacy text leave the same replay fence", async () => {
+	const { buildCompletedTranscriptCommit, commitCompletedTranscriptBatchInTx } = await import("../import/commit");
+	const { filterTranscriptRecordsInDb } = await import("./session-transcripts");
+	const messages = [
+		{ role: "user", content: "aé".repeat(195_000) },
+		{ role: "assistant", content: "old reply \n" },
+	] as const;
+	const text = `User: ${messages[0].content}\nAssistant: ${messages[1].content}`;
+	const commit = buildCompletedTranscriptCommit(
+		{
+			source: "signet",
+			id: "replay-parity",
+			agent_id: "review",
+			session_key: "row-oracle",
+			harness: "claude",
+			project: null,
+			timestamp: "2020-01-01T00:00:00Z",
+			messages,
+			message_count: messages.length,
+		},
+		{ author: { userId: null, credential: "local" }, agentId: "review", sourceId: "parity", sourceRecordId: "row" },
+	);
+	await getDbAccessor().withWriteTxAsync((db) => {
+		commitCompletedTranscriptBatchInTx(db, [commit]);
+		db.prepare(
+			"INSERT INTO session_transcripts(agent_id,session_key,content,harness,created_at) VALUES ('review','legacy-oracle',?,'claude','2020-01-01')",
+		).run(text);
+	});
+	for (const sessionKey of [commit.canonicalKey, "legacy-oracle"]) {
+		let result = await deleteSessionTranscript({ agentId: "review", sessionKey, hard: true, changedBy: "test" });
+		for (let i = 0; i < 8 && result.status === "pending"; i++)
+			result = await deleteSessionTranscript({ agentId: "review", sessionKey, hard: true, changedBy: "test" });
+		expect(result.status).toBe("complete");
+	}
+	await getDbAccessor().withReadDbAsync((db) => {
+		const receipts = db
+			.prepare(
+				"SELECT record_count,record_hash FROM session_transcript_deleted_prefixes WHERE agent_id='review' AND origin='row' ORDER BY session_key",
+			)
+			.all();
+		expect(receipts).toHaveLength(2);
+		expect(receipts[0]).toEqual(receipts[1]);
+		expect(receipts[0]).toMatchObject({ record_count: 2 });
+		for (const sessionKey of [commit.canonicalKey, "legacy-oracle"])
+			expect(
+				filterTranscriptRecordsInDb(db, {
+					agentId: "review",
+					sessionKey,
+					harness: "claude",
+					transcript: text,
+					rawTranscript: text,
+				}),
+			).toBe("");
+	});
 });
 
 test("journaled lifecycle intent survives restart and a backward clock", () => {
@@ -1307,7 +1427,7 @@ test("a resumed snapshot stores only new undated records in the row and canonica
 		transcript,
 		capturedAt: new Date().toISOString(),
 	});
-	expect(output).toBe("Assistant: new reply");
+	expect(output?.text).toBe("Assistant: new reply");
 	const records = readFileSync(canonicalTranscriptPath(root, "claude-code"), "utf8");
 	expect(records).not.toContain("deleted turn");
 	expect(records).toContain("new reply");
@@ -1329,15 +1449,17 @@ test("positional replay removes only the deleted prefix, not repeated new turns"
 		await upsertSessionTranscriptAsync(key, transcript, "codex", null, "review", new Date().toISOString());
 		expect((await getStoredSessionTranscriptInfoAsync(key, "review"))?.content).toBe("User: ok");
 		expect(
-			await writeCanonicalTranscriptFromSnapshot({
-				basePath: root,
-				agentId: "review",
-				harness: "codex",
-				sessionKey: key,
-				rawTranscript: transcript,
-				transcript,
-				capturedAt: new Date().toISOString(),
-			}),
+			(
+				await writeCanonicalTranscriptFromSnapshot({
+					basePath: root,
+					agentId: "review",
+					harness: "codex",
+					sessionKey: key,
+					rawTranscript: transcript,
+					transcript,
+					capturedAt: new Date().toISOString(),
+				})
+			)?.text,
 		).toBe("User: ok");
 	}
 });
@@ -1478,7 +1600,8 @@ test("inline transcript deletion uses the write handle rather than the read faca
 		if (prior === undefined) delete process.env.SIGNET_DB_OWNER_WORKER;
 		else process.env.SIGNET_DB_OWNER_WORKER = prior;
 	}
-	const result = await owner.submit(
+	const result = await runtime.dbOwnerTranscriptOperation(
+		owner,
 		{
 			kind: "session_transcript_delete",
 			input: {
@@ -1491,7 +1614,7 @@ test("inline transcript deletion uses the write handle rather than the read faca
 			},
 		},
 		{ operation: "test.inline-delete", lane: "write", deadlineMs: 2000 },
-	).result;
+	);
 	expect(result).toMatchObject({ status: "complete" });
 	expect(await getStoredSessionTranscriptInfoAsync("inline-write", "review")).toBeUndefined();
 });
@@ -1528,12 +1651,14 @@ test("canonical-only records leave a scoped positional prefix that rejects repla
 	await updateTranscriptLifecycle({ agentId: identity.agentId, sessionKey: identity.sessionKey, action: "start" });
 	const replay = "User: canonical secret\nAssistant: fresh after canonical";
 	expect(
-		await writeCanonicalTranscriptFromSnapshot({
-			...identity,
-			rawTranscript: replay,
-			transcript: replay,
-			capturedAt: new Date().toISOString(),
-		}),
+		(
+			await writeCanonicalTranscriptFromSnapshot({
+				...identity,
+				rawTranscript: replay,
+				transcript: replay,
+				capturedAt: new Date().toISOString(),
+			})
+		)?.text,
 	).toBe("Assistant: fresh after canonical");
 	await upsertSessionTranscriptAsync(
 		identity.sessionKey,
@@ -1565,7 +1690,7 @@ test("deletion completes beyond 65536 records without a hash receipt limit", asy
 		changedBy: "test",
 		principal: { kind: "local" } as const,
 	});
-	for (let i = 0; result.status === "pending" && i < 20; i++)
+	for (let i = 0; result.status === "pending" && i < 4_000; i++)
 		result = await deleteSessionTranscript({
 			agentId: "review",
 			sessionKey: "hash-budget",
@@ -1619,9 +1744,7 @@ test.each([true, false])("reimport admits repeated new turns with replay=%s", as
 	);
 	const result = await getDbAccessor().withWriteTxAsync((db) => commitCompletedTranscriptBatchInTx(db, [commit]));
 	expect(result).toMatchObject([{ outcome: "imported" }]);
-	expect((await getStoredSessionTranscriptInfoAsync(commit.canonicalKey, "review"))?.content).toBe(
-		JSON.stringify([{ role: "user", content: "ok" }]),
-	);
+	expect((await getStoredSessionTranscriptInfoAsync(commit.canonicalKey, "review"))?.content).toBe("User: ok");
 });
 
 test("legacy-only mixed provenance is marked stale without touching pinned memories", async () => {
@@ -1739,6 +1862,6 @@ test("record timestamps reject pre-watermark replay even when content has change
 		transcript: normalizeSessionTranscript("claude-code", raw),
 		capturedAt: new Date().toISOString(),
 	});
-	expect(output).toBe("Assistant: fresh dated reply");
+	expect(output?.text).toBe("Assistant: fresh dated reply");
 	expect(readFileSync(canonicalTranscriptPath(root, "claude-code"), "utf8")).not.toContain("old changed content");
 });

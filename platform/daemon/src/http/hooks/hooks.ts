@@ -1,9 +1,11 @@
 import { isolationPrincipal, type Principal } from "../../auth/principal";
 import {
 	HookUploadBusy,
+	hookUploadCapturedAt,
 	hookUploadScope,
 	hookUploadStaging,
 	hookUploadResult,
+	hookUploadShutdown,
 	hookUploadWorkSignal,
 	type HookUploadRow,
 	type HookUploadEndState,
@@ -18,6 +20,7 @@ import {
 	type PROMPT_CONTEXT_VERSION,
 	type ReadScope,
 	createPromptContext,
+	normalizePromptContext,
 	identityModeManagesFiles,
 	identityModeReadsFiles,
 	requireReadScope,
@@ -83,7 +86,8 @@ import {
 	setTraversalStatus,
 	traverseKnowledgeGraphViaOwner,
 } from "../../recall/graph/traversal";
-import { estimateTokens } from "../../recall/text/tokenizer";
+import { countTokens, estimateTokens } from "../../recall/text/tokenizer";
+import { appendNotificationInject, type HookNotificationsBlock } from "../../agents/cross-agent/notifications";
 import { getDefaultPluginHost } from "../../plugins/index";
 import type { PluginPromptTargetV1 } from "../../plugins/types";
 import { type PromptEntityMatch, matchPromptEntities } from "../../recall/context/prompt-entity-context";
@@ -213,7 +217,7 @@ function scheduleDeferredSessionEndWork(params: {
 	const work = deferredSessionEndWorkTail.then(async () => {
 		await yieldToEventLoop();
 		try {
-			await runTranscriptCaptureOnce(dbAccessor, basePath, undefined, () => params.workspaces);
+			await runTranscriptCaptureOnce(dbAccessor, basePath, hookUploadShutdown, () => params.workspaces);
 		} catch (error) {
 			logger.warn("hooks", "Deferred transcript capture job failed", {
 				error: error instanceof Error ? error.message : String(error),
@@ -537,12 +541,12 @@ async function getSessionGapSummary(scope: ReadScope): Promise<string | undefine
 		}>(
 			await getDbOwner(),
 			`WITH last_session AS (
-				SELECT MAX(st.completed_at) AS last_end FROM session_transcripts st WHERE 1 = 1${sessions.sql}
+				SELECT MAX(st.completed_at) AS last_end FROM session_transcripts st WHERE st.turn_storage <> 2${sessions.sql}
 			)
 			SELECT
 				last_end,
 				(SELECT COUNT(*) FROM memories m WHERE m.created_at > last_end AND m.is_deleted = 0${memories.sql}) AS memory_count,
-				(SELECT COUNT(*) FROM session_transcripts st WHERE st.completed_at > last_end${sessions.sql}) AS session_count
+				(SELECT COUNT(*) FROM session_transcripts st WHERE st.completed_at > last_end AND st.turn_storage <> 2${sessions.sql}) AS session_count
 			FROM last_session`,
 			[...sessions.args, ...memories.args, ...sessions.args],
 			{
@@ -643,17 +647,25 @@ async function getRecentMemories(
 	}
 }
 
+const TOKEN_SEAM = 8;
+
+function deliveredTokens(content: string, notices: HookNotificationsBlock | null = null): number {
+	return countTokens(appendNotificationInject(createPromptContext(content)?.serialized, notices));
+}
+
 function boundSessionStartAggregate(stableSystemPrompt: string, rawInject: string, maxTokens: number): string {
-	const boundedInject = applyTokenBudget(rawInject, maxTokens);
-	if (boundedInject === stableSystemPrompt || boundedInject.startsWith(`${stableSystemPrompt}\n`)) {
-		return boundedInject;
-	}
-	return "";
+	const excess = deliveredTokens(rawInject) - maxTokens;
+	if (excess <= 0) return rawInject;
+	const content = normalizePromptContext(rawInject);
+	const bounded = applyTokenBudget(content, countTokens(content) - excess - TOKEN_SEAM);
+	if (bounded.startsWith(`${stableSystemPrompt}\n`)) return bounded;
+	return deliveredTokens(stableSystemPrompt) <= maxTokens ? stableSystemPrompt : "";
 }
 
 export async function handleSessionStart(
 	req: SessionStartRequest,
 	readScope: ReadScope,
+	collectNotices?: () => Promise<HookNotificationsBlock | null>,
 ): Promise<SessionStartResponse> {
 	const scope = requireReadScope(readScope);
 	requireWriteAuthor(req.author);
@@ -1194,8 +1206,9 @@ export async function handleSessionStart(
 		estimateTokens(inheritedSection);
 	const mainBudget = Math.max(0, maxTokens - reservedTokens);
 	const dynamicBudget = Math.max(0, mainBudget - estimateTokens(stableSystemPrompt));
+	let mainContext = applyTokenBudget(dynamicParts.join("\n").replace(/\r\n?/g, "\n"), dynamicBudget);
 	const buildDynamicContext = (sessionContinuitySection: string): string => {
-		let context = applyTokenBudget(dynamicParts.join("\n"), dynamicBudget);
+		let context = mainContext;
 		if (sessionContinuitySection) {
 			context += sessionContinuitySection;
 		}
@@ -1210,15 +1223,21 @@ export async function handleSessionStart(
 		}
 		return context;
 	};
+	const buildRawInject = (sessionContinuitySection: string): string =>
+		[stableSystemPrompt, buildDynamicContext(sessionContinuitySection)]
+			.filter((part) => part.trim().length > 0)
+			.join("\n");
 	const buildBoundedContext = (
 		sessionContinuitySection: string,
 	): {
 		readonly dynamicContext: string;
 		readonly inject: string;
 	} => {
-		const rawDynamicContext = buildDynamicContext(sessionContinuitySection);
-		const rawInject = [stableSystemPrompt, rawDynamicContext].filter((part) => part.trim().length > 0).join("\n");
-		const boundedInject = boundSessionStartAggregate(stableSystemPrompt, rawInject, maxTokens);
+		const boundedInject = boundSessionStartAggregate(
+			stableSystemPrompt,
+			buildRawInject(sessionContinuitySection),
+			maxTokens,
+		);
 		if (boundedInject === stableSystemPrompt) {
 			return { dynamicContext: "", inject: boundedInject };
 		}
@@ -1237,8 +1256,17 @@ export async function handleSessionStart(
 			reservedTokens,
 		});
 	}
+	const shrinkMainContext = (notices: HookNotificationsBlock | null): boolean => {
+		const excess = deliveredTokens(buildRawInject(sessionContinuity.section), notices) - maxTokens;
+		if (excess > 0) mainContext = applyTokenBudget(mainContext, countTokens(mainContext) - excess - TOKEN_SEAM);
+		return excess > 0;
+	};
+	shrinkMainContext(null);
 	let boundedContext = buildBoundedContext(sessionContinuity.section);
-	if (sessionContinuity.section && !boundedContext.inject.includes(sessionContinuity.section)) {
+	if (
+		sessionContinuity.section &&
+		!normalizePromptContext(boundedContext.inject).includes(normalizePromptContext(sessionContinuity.section))
+	) {
 		sessionContinuity = renderSessionContinuity([], sessionContinuityOptions);
 		boundedContext = buildBoundedContext("");
 	}
@@ -1271,6 +1299,9 @@ export async function handleSessionStart(
 		project: req.project ?? null,
 		readScope: scope,
 	});
+	const notices = (await collectNotices?.()) ?? null;
+	if (notices && shrinkMainContext(notices))
+		({ dynamicContext, inject } = buildBoundedContext(sessionContinuity.section));
 
 	logger.info("hooks", "Session start completed", {
 		harness: req.harness,
@@ -1572,7 +1603,7 @@ type UserPromptSubmitDeps = {
 	readonly resolveAgentId: typeof resolveAgentId;
 	readonly getAgentScope: typeof getAgentScope;
 	readonly parseFeedback: typeof parseFeedback;
-	readonly recordAgentFeedback: (...args: Parameters<typeof recordAgentFeedback>) => void | Promise<boolean>;
+	readonly recordAgentFeedback: (...args: Parameters<typeof recordAgentFeedback>) => void | Promise<number>;
 	readonly recordPrompt: typeof recordPrompt;
 	readonly shouldCheckpoint: typeof shouldCheckpoint;
 	readonly consumeState: typeof consumeState;
@@ -2164,7 +2195,9 @@ async function captureSessionEndEvidence(
 ): Promise<SessionEndResponse> {
 	const sessionKey = req.sessionKey || req.sessionId;
 	const agentId = resolveAgentId({ agentId: req.agentId, sessionKey });
-	const capturedAt = req.capturedAt ?? new Date().toISOString();
+	const capturedAt = upload
+		? hookUploadCapturedAt(upload, req.capturedAt)
+		: (req.capturedAt ?? new Date().toISOString());
 	await ensureAgentRegistered(agentId);
 	const rawTranscript = req.transcriptPath ? "" : (req.transcript ?? "");
 	const transcript = rawTranscript ? normalizeSessionTranscript(req.harness, rawTranscript) : "";
@@ -2513,12 +2546,20 @@ export async function handleCheckpointExtract(
 				});
 			}
 		}
-		if (!transcript) {
-			transcript = (await getStoredSessionTranscriptInfoAsync(req.sessionKey, agentId))?.content ?? "";
+		let available = transcript.length > 0;
+		if (!available) {
+			const stored = await getStoredSessionTranscriptInfoAsync(
+				req.sessionKey,
+				agentId,
+				getDbAccessor(),
+				undefined,
+				false,
+			);
+			available = (stored?.contentBytes ?? 0) > 0;
 			fromStore = true;
 		}
 
-		if (!transcript) {
+		if (!available) {
 			logger.info("hooks", "Checkpoint extract skipped — no transcript available", {
 				sessionKey: req.sessionKey,
 			});

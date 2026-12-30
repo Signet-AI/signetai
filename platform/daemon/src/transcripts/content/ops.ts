@@ -1,49 +1,41 @@
 import { createHash } from "node:crypto";
 import { parseTranscriptSkills, stripInternalMemoryContext } from "@signet/core";
-import { fallbackSentence, hashNormalizedBody, normalizeMarkdownBody } from "../../sources/lifecycle/artifact-body";
+import { fallbackSentence, normalizeMarkdownBody } from "../../sources/lifecycle/artifact-body";
 import type {
+	CanonicalSnapshot,
 	CanonicalSnapshotInput,
 	ContentComputeRequest,
 	ContentComputeResults,
 	NormalizedTranscript,
 	TranscriptSkillScan,
-	TranscriptSourceRead,
 } from "./compute";
 import { ClientTranscriptRefusedError, readClientTranscriptFile } from "../capture/client-file";
+import { readTranscriptSource } from "./source";
+import { transcriptCopyRelation } from "../store/transcript-copy";
 import { normalizeSessionTranscript } from "../store/normalization";
-import { canonicalSessionText, inferTranscriptSourceFormat, writeCanonicalTranscriptSnapshot } from "../store/jsonl";
+import {
+	canonicalSessionText,
+	inferTranscriptSourceFormat,
+	isLaterLiveTurn,
+	writeCanonicalTranscriptSnapshot,
+} from "../store/jsonl";
 
 function sha256(value: Uint8Array | string): string {
 	return createHash("sha256").update(value).digest("hex");
 }
 
-function normalizeTranscript(harness: string, raw: string, transcript?: string): NormalizedTranscript {
-	const base = transcript || (raw ? normalizeSessionTranscript(harness, raw) : "");
+function normalizeTranscript(
+	harness: string,
+	raw: string,
+	transcript?: string,
+	toolOutput?: boolean,
+): NormalizedTranscript {
+	const base = transcript || (raw ? normalizeSessionTranscript(harness, raw, undefined, toolOutput) : "");
 	return {
 		snapshot: stripInternalMemoryContext(base),
 		empty: base.trim().length === 0,
 		sourceFormat: raw ? inferTranscriptSourceFormat(raw) : "normalized",
 		sha256: sha256(base || raw),
-	};
-}
-
-async function readTranscriptSource(
-	path: string,
-	agentsDir: readonly string[],
-	harness: string,
-): Promise<TranscriptSourceRead> {
-	const file = await readClientTranscriptFile(path, { agentsDir });
-	if (file.changed) throw new Error(`transcript source changed while reading: ${file.realPath}`);
-	return {
-		...normalizeTranscript(harness, file.content),
-		raw: file.content,
-		links: file.links,
-		fingerprint: {
-			path: file.realPath,
-			sha256: sha256(file.bytes),
-			sizeBytes: file.afterRead.sizeBytes,
-			mtimeMs: file.afterRead.mtimeMs,
-		},
 	};
 }
 
@@ -66,19 +58,41 @@ function parseSkills(content: string): TranscriptSkillScan {
 	return { status: "parsed", ...parseTranscriptSkills(content) };
 }
 
-async function writeSnapshot(input: CanonicalSnapshotInput): Promise<{ readonly text: string | null }> {
-	const records = await writeCanonicalTranscriptSnapshot(input, { lockHeld: true });
-	return { text: records ? canonicalSessionText(records) : null };
+async function writeSnapshot(input: CanonicalSnapshotInput): Promise<CanonicalSnapshot | null> {
+	let held: readonly string[] = [];
+	const records = await writeCanonicalTranscriptSnapshot(
+		{
+			...input,
+			onWaitingTurnsHeld(ids) {
+				held = ids;
+			},
+		},
+		{ lockHeld: true },
+	);
+	if (!records) return null;
+	const text = canonicalSessionText(records);
+	const kept = input.preserveExistingSession ? [] : records.filter((record) => isLaterLiveTurn(input, record));
+	if (!kept.length) return { text, covered: text, later: [], held };
+	return {
+		held,
+		text,
+		covered: canonicalSessionText(records.slice(0, -kept.length)),
+		later: kept.map(({ role, content, captured_at: capturedAt }) => ({ role, content, capturedAt })),
+	};
 }
 
 export async function runContentOperation(
 	request: ContentComputeRequest,
+	signal?: AbortSignal,
 ): Promise<ContentComputeResults[ContentComputeRequest["op"]]> {
 	switch (request.op) {
 		case "source":
-			return readTranscriptSource(request.path, request.agentsDir, request.harness);
+			return readTranscriptSource(request.path, request.agentsDir, request.harness, {
+				signal,
+				toolOutput: request.toolOutput,
+			});
 		case "normalize":
-			return normalizeTranscript(request.harness, request.raw, request.transcript);
+			return normalizeTranscript(request.harness, request.raw, request.transcript, request.toolOutput);
 		case "snapshot":
 			return {
 				snapshot: stripInternalMemoryContext(request.transcript),
@@ -86,11 +100,22 @@ export async function runContentOperation(
 			};
 		case "write-snapshot":
 			return writeSnapshot(request.input);
+		case "plan-turn-snapshot":
+		case "plan-live-turns":
+		case "convert-turns":
+		case "deletion-fence":
+		case "compare-copy":
+			throw new Error("Turn planning requires an owner exchange");
 		case "artifact": {
 			const content = normalizeMarkdownBody(request.transcript);
+			const { session } = request;
+			const held =
+				typeof session === "object"
+					? ["equal", "prefix"].includes(transcriptCopyRelation("artifact", content, session.text))
+					: session === "written";
 			return {
-				content,
-				contentSha256: hashNormalizedBody(content),
+				content: held ? "" : content,
+				contentSha256: createHash("sha256").update(content, "utf8").digest("hex"),
 				memorySentence: fallbackSentence(content, request.project, request.harness, "transcript"),
 			};
 		}

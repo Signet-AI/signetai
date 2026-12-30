@@ -33,3 +33,9 @@ Owner: `platform/core/crates/signet-core/src/migrations/runner.rs`.
 A publisher writes `agent.yaml`, then calls `reloadRuntimeConfig` in `platform/daemon/src/config/runtime-config-store.ts`, which reads the file again. It never publishes the text it holds, because a slow save can finish after a newer one. The inference router rebuilds when the snapshot object changes, so nobody notifies it.
 
 The file watcher in `daemon.ts` applies auth and telemetry after every accepted change, even with identical bytes, so a later edit retries a failed one. Publishers do not apply them: an auth mode change can close the listener that carries the request.
+
+## Unloading a launchd job ends the daemon that asks for it
+
+A launchd job has `KeepAlive`, so ending the process is not a stop: the job must be unloaded and its login item removed. `launchctl bootout` sends SIGTERM to the job, and `launchctl` may return only after the job has ended. A daemon that stops itself therefore treats its own SIGTERM as the answer and removes the login item then, instead of waiting for `launchctl`. Exit status 36 means that the job is still ending; 3, 113 and 125 mean that no such job is loaded. Every other status is a refusal, and nothing is signaled or removed after it.
+
+Owner: `platform/daemon/src/runtime/service/launchd.ts`, `platform/daemon/src/runtime/shutdown/lifecycle.ts`.

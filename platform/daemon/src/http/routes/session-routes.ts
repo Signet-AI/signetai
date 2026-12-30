@@ -3,6 +3,7 @@ import { isolationPrincipal } from "../../auth/principal";
 import { readPointerMiddleware } from "../../recall/scope/pointers";
 import type { Hono } from "hono";
 import { resolveAgentId } from "../../agents/identity/agent-id.js";
+import { parentSessionKeyFromOpenClaw } from "../../agents/cross-agent/subagent-context";
 import { requirePermission, requirePermissionWithRateLimit } from "../../auth";
 
 import {
@@ -26,6 +27,7 @@ import {
 	unbypassSession,
 } from "../../sessions/tracker.js";
 import { deleteSessionTranscript } from "../../transcripts/store/lifecycle";
+import { readCopiedNode } from "../../recall/temporal/copied-node";
 
 import { clampGitSyncIntervalSeconds } from "./git-config.js";
 import { authAdminLimiter, authConfig, authForgetLimiter } from "./state.js";
@@ -98,10 +100,21 @@ export interface SessionRoutesDeps {
 	gitSync: () => Promise<Record<string, unknown>>;
 }
 
-async function transcriptList(scope: ReadScope, signal: AbortSignal): Promise<readonly TranscriptRow[]> {
+async function transcriptList(
+	scope: ReadScope,
+	signal: AbortSignal,
+	sessionKey: string | null = null,
+): Promise<readonly TranscriptRow[]> {
 	const { result } = await contentRead(
 		scopeReader(scope),
-		{ op: "transcripts", mode: "list", sessionKey: null, query: null, excludeSessionKey: null, limit: 500 },
+		{
+			op: "transcripts",
+			mode: "list",
+			sessionKey,
+			query: null,
+			excludeSessionKey: null,
+			limit: sessionKey === null ? 500 : 1,
+		},
 		signal,
 	);
 	if (result.mode !== "list") throw new Error("transcripts answered the wrong mode");
@@ -197,13 +210,16 @@ export function registerSessionRoutes(app: Hono, deps: SessionRoutesDeps): void 
 		if (resolved instanceof Response) return resolved;
 		const raw = typeof body.limit === "number" ? body.limit : Number(c.req.query("limit") ?? 10);
 		const limit = Number.isFinite(raw) ? Math.max(1, Math.min(20, Math.trunc(raw))) : 10;
+		const currentSessionKey = parseOptionalString(body.currentSessionKey);
+		const parentSessionKey = currentSessionKey && parentSessionKeyFromOpenClaw(normalizeSessionKey(currentSessionKey));
 		const { result } = await contentRead(
 			scopeReader(resolved.scope),
 			{
 				op: "transcripts",
 				mode: "search",
 				query,
-				sessionKey: parseOptionalString(body.sessionKey) ?? parseOptionalString(body.session_key) ?? null,
+				sessionKey:
+					parseOptionalString(body.sessionKey) ?? parseOptionalString(body.session_key) ?? (parentSessionKey || null),
 				excludeSessionKey: null,
 				limit,
 			},
@@ -307,15 +323,14 @@ export function registerSessionRoutes(app: Hono, deps: SessionRoutesDeps): void 
 		const key = normalizeSessionKey(c.req.param("key"));
 		const resolved = await resolveRouteReadScope(c, { allowAllAgents: true });
 		if (resolved instanceof Response) return resolved;
-		const stored = await transcriptDetail(resolved.scope, key, c.req.raw.signal);
+		const [stored] = await transcriptList(resolved.scope, c.req.raw.signal, key);
 		if (!c.get("organization") && (resolved.scope.projects === null || stored)) {
 			const live = listLiveSessions(resolved.agentId).find((row) => row.key === key);
 			if (live) return c.json(live);
 		}
 		if (!stored) return c.json({ error: "Session not found" }, 404);
-		const { content: _content, ...row } = stored;
 		return c.json({
-			...row,
+			...stored,
 			key: `session:${stored.sessionKey}`,
 			runtimePath: "transcript",
 			provider: "session_transcripts",
@@ -455,7 +470,13 @@ export function registerSessionRoutes(app: Hono, deps: SessionRoutesDeps): void 
 		if (!result) {
 			return c.json({ error: "summary node not found" }, 404);
 		}
-		return c.json(result);
+		const read = (node: typeof result.node) => readCopiedNode(node, node.agentId, resolved.scope);
+		return c.json({
+			...result,
+			node: await read(result.node),
+			parents: await Promise.all(result.parents.map(read)),
+			children: await Promise.all(result.children.map(read)),
+		});
 	});
 
 	app.get("/api/git/status", async (c) => {

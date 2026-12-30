@@ -79,7 +79,7 @@ Aggregate options:
 | Option | Default | Meaning |
 |---|---|---|
 | `--aggregate` | off | Write one answer from the recalled memories. |
-| `--aggregate-budget <budget>` | `small` | `small`, `medium`, or `large`. A value other than `small` turns on `--aggregate`. |
+| `--aggregate-budget <budget>` | `small` | `small`, `medium`, or `large`. `medium` and `large` also turn on `--aggregate`. |
 | `--no-save-aggregate` | | Do not save the answer as a memory. Saving needs remember permission. |
 
 Session options, used by harness integrations:
@@ -89,7 +89,7 @@ Session options, used by harness integrations:
 | `--session-key <key>` | Skip memories already recalled in this session. |
 | `--include-recalled` | Include them anyway. |
 
-With `--json`, `meta.partial: true` means the keyword index is still being built and results may be incomplete. Retry later.
+With `--json`, `meta.partial: true` means the results may be incomplete.
 
 ## `signet search`
 
@@ -124,7 +124,7 @@ signet session search "handoff notes" --session-key parent-session --limit 5
 | Option | Default | Meaning |
 |---|---|---|
 | `--session-key <key>` | | Search one session. |
-| `--current-session-key <key>` | | Your current session. |
+| `--current-session-key <key>` | | An OpenClaw sub-agent's session key. Searches its parent session. |
 | `--agent <name>` | | Agent scope. |
 | `--project <project>` | | Only this project. |
 | `-l, --limit <n>` | `10` | Results, at most 20. |

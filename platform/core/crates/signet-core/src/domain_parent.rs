@@ -80,6 +80,14 @@ pub enum DomainParentOperation {
     CancelBoardProjection(BoardProjectionDeletion),
     #[serde(rename = "capture.purgeSession")]
     PurgeCaptureSession(TranscriptDeletion),
+    #[serde(rename = "capture.openLiveTurn")]
+    OpenLiveTurn(LiveTurnTarget),
+    #[serde(rename = "capture.commitLiveTurn")]
+    CommitLiveTurn(CaptureIndexTarget),
+    #[serde(rename = "capture.holdLiveTurns")]
+    HoldLiveTurns(HoldLiveTurns),
+    #[serde(rename = "capture.finish")]
+    FinishCapture(FinishCaptureJobPayload),
     #[serde(rename = "capture.requeueQuarantined")]
     RequeueQuarantinedCaptures(RequeueQuarantinedCapturesPayload),
 }
@@ -172,6 +180,12 @@ fn require_workspace_maintenance(header: &DomainWriteHeader) -> Result<()> {
         return Err(Error::Isolation(IsolationErrorCode::Permission));
     }
     Ok(())
+}
+
+fn capture_permit(tx: &mut Tx<'_>, header: &DomainWriteHeader) -> Result<Permit<'static>> {
+    let permit = authorize_write_in_tx(tx, DomainOperation::FinishCaptureJob, header)?;
+    permit.require_fresh()?;
+    Ok(permit)
 }
 
 fn principal(
@@ -521,6 +535,30 @@ pub fn invoke(tx: &mut Tx<'_>, command: DomainParentCommand) -> Result<serde_jso
         CancelBoardProjection(input) => {
             let permit = principal(tx, &header, MixedParent::BoardDeletion)?;
             result(crate::jobs::cancel_board_projection_in_tx(
+                tx, &permit, &input,
+            ))
+        }
+        OpenLiveTurn(input) => {
+            let permit = capture_permit(tx, &header)?;
+            result(crate::capture_jobs::open_live_turn_in_tx(
+                tx, &permit, &input,
+            ))
+        }
+        CommitLiveTurn(input) => {
+            let permit = capture_permit(tx, &header)?;
+            result(crate::capture_jobs::commit_live_turn_in_tx(
+                tx, &permit, &input,
+            ))
+        }
+        HoldLiveTurns(input) => {
+            let permit = capture_permit(tx, &header)?;
+            result(crate::capture_jobs::hold_live_turns_in_tx(
+                tx, &permit, &input,
+            ))
+        }
+        FinishCapture(input) => {
+            let permit = capture_permit(tx, &header)?;
+            result(crate::capture_jobs::finish_capture_in_tx(
                 tx, &permit, &input,
             ))
         }

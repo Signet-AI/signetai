@@ -271,5 +271,6 @@ pub(super) fn up(conn: &mut dyn Connection, ctx: &Context) -> Result<()> {
         Params::Positional(&[ctx.now.as_str().into()]),
     )?;
     super::install_evidence_purge_lifecycle(conn)?;
+    crate::compartments::install_fts_admission_triggers(conn)?;
     agent_write_fence::install(conn)
 }

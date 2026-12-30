@@ -23,6 +23,7 @@ mkdirSync(join(agentsDir, "memory"), { recursive: true });
 const { closeDbAccessor, getDbAccessor } = await import("../../db/owner/accessor");
 const { getState } = await import("../../sessions/continuity-state");
 const { runTranscriptCaptureOnce } = await import("../../transcripts/capture/worker");
+const { transcriptTextSql } = await import("../../transcripts/store/transcript-reader");
 const { handlePreCompaction, handleSessionStart, handleUserPromptSubmit } = await import("./hooks");
 const { loadMemoryConfig } = await import("../../config/memory-config");
 const { resolveHookReadScope } = await import("./read-scope");
@@ -478,7 +479,11 @@ describe("hook injection read scope", () => {
 			expect(prompted.inject).not.toContain("HRSECRET");
 			while (await runTranscriptCaptureOnce(getDbAccessor(), agentsDir)) {}
 			const stored = getSyncDbAccessor().withReadDb((db) =>
-				db.prepare("SELECT content, compartment_id FROM session_transcripts WHERE session_key='prompt-relabel'").all(),
+				db
+					.prepare(
+						`SELECT ${transcriptTextSql("t")} AS content, compartment_id FROM session_transcripts t WHERE session_key='prompt-relabel'`,
+					)
+					.all(),
 			);
 			expect(JSON.stringify(stored)).toContain("Atlas relabel evidence");
 			expect(stored).toMatchObject([{ compartment_id: hr }]);

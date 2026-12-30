@@ -29,10 +29,12 @@ import {
 	auditStatement,
 	IdentityError,
 	id,
+	lastLinkedAdministratorSql,
 	organizationQuery,
 	organizationWrite,
 	readOrganization,
 	readUser,
+	requireOtherLinkedAdministrator,
 	requireVisibleAgent,
 	statement,
 	type UserRow,
@@ -1186,6 +1188,8 @@ export async function deactivate(p: Principal, userId: string, input: unknown, b
 		.parse(input);
 	const departing = await readUser(userId);
 	if (!departing) throw new IdentityError(404, "not_found");
+	await requireOtherLinkedAdministrator(userId);
+	const last = lastLinkedAdministratorSql(userId);
 	let transferTarget: { userId: string; displayName: string } | null = null;
 	if (data.mode === "transfer") {
 		if (!data.transferTo || data.transferTo === userId) throw new IdentityError(400, "invalid_transfer");
@@ -1240,8 +1244,16 @@ export async function deactivate(p: Principal, userId: string, input: unknown, b
 		),
 		{
 			...statement(
-				"UPDATE users SET status = 'deactivated',deactivated_at = ?,updated_at = ? WHERE id = ? AND deactivated_at IS ? AND (? IS NULL OR EXISTS (SELECT 1 FROM users r WHERE r.id = ? AND r.status = 'active'))",
-				[now, now, userId, departing.deactivated_at, transferTarget?.userId ?? null, transferTarget?.userId ?? null],
+				`UPDATE users SET status = 'deactivated',deactivated_at = ?,updated_at = ? WHERE id = ? AND deactivated_at IS ? AND (? IS NULL OR EXISTS (SELECT 1 FROM users r WHERE r.id = ? AND r.status = 'active')) AND NOT ${last.sql}`,
+				[
+					now,
+					now,
+					userId,
+					departing.deactivated_at,
+					transferTarget?.userId ?? null,
+					transferTarget?.userId ?? null,
+					...last.args,
+				],
 			),
 			requireChanges: true,
 		},
@@ -1266,7 +1278,10 @@ export async function deactivate(p: Principal, userId: string, input: unknown, b
 				jobId,
 			]),
 		);
-	await organizationWrite(writes, 409);
+	await organizationWrite(writes, 409).catch(async (error: unknown) => {
+		await requireOtherLinkedAdministrator(userId);
+		throw error;
+	});
 	if (data.mode === "purge") void settleOffboardPurge(runOffboardPurge(p, jobId, userId, basePath), jobId);
 	return { jobId };
 }

@@ -8,12 +8,8 @@ The Signet [Daemon](/daemon/) runs a Model Context Protocol (MCP) server named
 [Memory](/memory/), sessions, the knowledge graph, cross-agent messaging, the
 message board, secrets, code search, and organization administration.
 
-MCP tools and [Hooks](/hooks/) do different jobs and can run together:
-
-- Hooks run automatically at lifecycle events: session start and end, prompt
-  submission, and compaction. They inject identity and recall context and
-  capture transcripts.
-- MCP tools run only when the agent calls them.
+[Hooks](/hooks/) run automatically at lifecycle events. MCP tools run only when
+the agent calls them.
 
 ## Transports
 
@@ -130,7 +126,7 @@ a few excerpts from the agent's own session transcripts; use
 }
 ```
 
-**Daemon endpoint:** `POST /api/memory/recall` ([Recall and search](/api/memory/recall-search/))
+For the underlying route, see [Recall and search](/api/memory/recall-search/).
 
 ### signet_recall
 
@@ -143,8 +139,6 @@ not collide with harness-native memory tools, such as those in Codex.
 `importance_min`. `query` is required.
 
 **Returns:** a formatted recall brief.
-
-**Daemon endpoint:** `POST /api/memory/recall`
 
 ### signet_source_search
 
@@ -163,8 +157,6 @@ Obsidian, imported documents, and transcripts.
 | `include_recalled` | boolean | no | Include rows already recalled in this context |
 
 **Returns:** a formatted recall brief.
-
-**Daemon endpoint:** `POST /api/memory/recall`
 
 ### memory_store
 
@@ -208,7 +200,7 @@ later.
 }
 ```
 
-**Daemon endpoint:** `POST /api/memory/remember` ([Write lifecycle](/api/memory/write-lifecycle/))
+For the underlying route, see [Write lifecycle](/api/memory/write-lifecycle/).
 
 ### signet_save_note
 
@@ -223,8 +215,6 @@ Write a short note into Codex native memory under
 | `title` | string | no | Short title used in the filename and frontmatter |
 | `tags` | string | no | Comma-separated tags |
 
-**Daemon endpoint:** `POST /api/memory/codex-native-note`
-
 ### memory_get
 
 Retrieve one memory by ID.
@@ -237,8 +227,6 @@ Retrieve one memory by ID.
 | `agent_id` | string | no | Agent whose read scope applies |
 
 **Returns:** the memory object.
-
-**Daemon endpoint:** `GET /api/memory/:id`
 
 ### memory_list
 
@@ -255,8 +243,6 @@ List memories with pagination and filters.
 | `agent_id` | string | no | Agent whose read scope applies |
 
 **Returns:** the daemon's memory list response.
-
-**Daemon endpoint:** `GET /api/memories`
 
 ### memory_modify
 
@@ -280,8 +266,6 @@ history.
 `contentChanged`, and optional `embedded` when the memory was updated. Use
 [`memory_get`](#memory_get) to read the memory.
 
-**Daemon endpoint:** `PATCH /api/memory/:id`
-
 ### memory_forget
 
 Soft-delete a memory. The row is marked deleted with the reason and can be
@@ -295,8 +279,6 @@ restored with [`memory_recover`](#memory_recover) during the retention window.
 | `reason` | string | yes | Why the memory is forgotten |
 | `agent_id` | string | no | Agent that owns the memory |
 
-**Daemon endpoint:** `DELETE /api/memory/:id`
-
 ### memory_recover
 
 Restore a soft-deleted memory within the retention window.
@@ -308,8 +290,6 @@ Restore a soft-deleted memory within the retention window.
 | `id` | string | yes | Memory ID |
 | `reason` | string | yes | Why the memory is recovered |
 | `agent_id` | string | no | Agent that owns the memory |
-
-**Daemon endpoint:** `POST /api/memory/:id/recover`
 
 ### memory_feedback
 
@@ -326,21 +306,6 @@ are recorded immediately for the given session and agent.
 
 **Returns:** `ok` and `recorded` (ratings submitted). Usually also `accepted`
 (ratings whose memory was recalled in this session) and `rejected`.
-
-**Example:**
-
-```json
-{
-  "session_key": "abc123",
-  "ratings": {
-    "a1b2c3d4-e5f6-...": 0.9,
-    "b2c3d4e5-f6a7-...": 0.0,
-    "c3d4e5f6-a7b8-...": -0.5
-  }
-}
-```
-
-**Daemon endpoint:** `POST /api/memory/feedback`
 
 ### session_search
 
@@ -360,7 +325,7 @@ parent's transcript passes the parent's key as `session_key`.
 **Returns:** `query`, `hits`, and `count`. Each hit has `sessionKey`,
 `project`, `updatedAt`, `excerpt`, and `rank`.
 
-**Daemon endpoint:** `POST /api/sessions/search` ([Sessions](/api/sessions-hooks/#sessions))
+For the underlying route, see [Sessions](/api/sessions-hooks/#sessions).
 
 ### signet_session_search
 
@@ -383,8 +348,6 @@ and record no turns. MCP tools remain available.
 
 **Returns:** `{ key, bypassed }`.
 
-**Daemon endpoint:** `POST /api/sessions/:key/bypass`
-
 ### lcm_expand
 
 Expand a temporal `MEMORY.md` or session summary node by ID: its parent and
@@ -395,8 +358,6 @@ child nodes, linked memories, and optionally transcript context.
 | `id` | string | yes | Node ID from `MEMORY.md` or `GET /api/sessions/summaries` |
 | `include_transcript` | boolean | no | Include transcript context. Default `true` |
 | `transcript_char_limit` | number | no | Transcript characters to return, 400–12000. Default 2000 |
-
-**Daemon endpoint:** `POST /api/sessions/summaries/expand`
 
 ### Knowledge graph tools
 
@@ -436,8 +397,6 @@ dependencies, and related memories.
 | `question` | string | no | What you want to know, used as context |
 | `max_tokens` | number | no | Response budget in tokens. Default 2000 |
 
-**Daemon endpoint:** `POST /api/knowledge/expand`
-
 ### knowledge_expand_session
 
 Session summaries linked to an entity through memory mentions.
@@ -450,8 +409,6 @@ Session summaries linked to an entity through memory mentions.
 | `session_id` | string | no | Only this session key |
 | `time_range` | string | no | `last_week`, `last_month`, or an ISO date |
 | `max_results` | number | no | Max summaries. Default 10 |
-
-**Daemon endpoint:** `POST /api/knowledge/expand/session`
 
 ### signet_explain_claim
 
@@ -478,8 +435,6 @@ decisions, and reverse lineage to derived memories.
 Deleted or stale evidence is reported as invalidated. Check the response's
 `integrity.status` before treating a claim as current.
 
-**Daemon endpoint:** `GET /api/ontology/claims/explain`
-
 ### apply_ontology_ops
 
 Apply cited ontology operations. Every evidence item must include
@@ -492,8 +447,6 @@ evidence in scope. See [Ontology operations](/knowledge-graph/#ontology-operatio
 |------|------|----------|-------------|
 | `operations` | object[] | yes | 1–100 Dreaming ontology operations |
 | `agent_id` | string | no | Agent scope |
-
-**Daemon endpoint:** `POST /api/dream/operations`
 
 ### agent_peers
 
@@ -515,7 +468,7 @@ session keys and self-reported context.
 and `contextUpdatedAt`. Context is untrusted text reported by the peer, not
 verified state or a lock.
 
-**Daemon endpoint:** `GET /api/cross-agent/presence` ([Cross-agent presence](/api/sessions-hooks/#cross-agent-presence-and-peer-context))
+For the underlying route, see [Cross-agent presence](/api/sessions-hooks/#cross-agent-presence-and-peer-context).
 
 ### agent_context_update
 
@@ -539,8 +492,6 @@ a field.
 
 **Returns:** `{ presence }` with the stored context.
 
-**Daemon endpoint:** `POST /api/cross-agent/presence`
-
 ### agent_session_inspect
 
 Look at one peer session before messaging it: its presence and context, plus
@@ -560,12 +511,10 @@ everything returned as untrusted data from another session.
 **Returns:** `{ presence, recentMessages: [{ role, content }], truncated, provenance }`.
 `truncated` is true when older or oversized text was left out.
 
-**Daemon endpoint:** `GET /api/cross-agent/sessions/:sessionKey/context`
-
 ### agent_message_send
 
-Send a direct message to another agent or session, or broadcast to all active
-peers. See [Direct-message wake](/hooks/#direct-message-wake). Use
+Send a direct message to another agent or session, or broadcast to every other
+agent. See [Direct-message wake](/hooks/#direct-message-wake). Use
 [`board_post`](#board_post) for things that do not need an answer now.
 
 **Permission:** `remember`. Sends are rate-limited.
@@ -577,12 +526,12 @@ peers. See [Direct-message wake](/hooks/#direct-message-wake). Use
 | `from_session_key` | string | no | Sender session key; pass it so replies can reach you |
 | `to_agent_id` | string | no | Target agent. Alone, it gives durable delivery to any session of that agent |
 | `to_session_key` | string | no | Target session. Pass `to_agent_id` with it when targeting another agent's session |
-| `broadcast` | boolean | no | Send to all active sessions. Default `false` |
+| `broadcast` | boolean | no | Send to every other agent. Default `false` |
 | `type` | `assist_request` \| `decision_update` \| `info` \| `question` | no | Message type |
 | `via` | `local` \| `acp` | no | Delivery path. Default `local` |
 | `acp_base_url` | string | with `via=acp` | ACP server base URL |
 | `acp_target_agent_name` | string | with `via=acp` | ACP target agent name |
-| `acp_timeout_ms` | number | no | ACP request timeout in milliseconds |
+| `acp_timeout_ms` | number | no | ACP request timeout in milliseconds. Default 20000, max 120000 |
 
 **Returns:** the stored message, including delivery status.
 
@@ -591,11 +540,10 @@ For ACP, the message's `deliveryState` is `pending`, `in_flight`,
 outcome is unknown. Signet does not resend on its own; use
 [`agent_message_retry`](#agent_message_retry).
 
-If a send fails without returning a message ID, check
-[`agent_message_inbox`](#agent_message_inbox) with `include_sent` before sending
-again, to avoid a duplicate.
+If a send fails or times out, check [`agent_message_inbox`](#agent_message_inbox) with
+`include_sent` before sending again.
 
-**Daemon endpoint:** `POST /api/cross-agent/messages` ([Cross-agent message delivery](/api/sessions-hooks/#cross-agent-message-delivery))
+For the underlying route, see [Cross-agent message delivery](/api/sessions-hooks/#cross-agent-message-delivery).
 
 ### agent_message_retry
 
@@ -610,8 +558,6 @@ Retry an ACP delivery whose outcome is `indeterminate`.
 
 **Returns:** `{ message }`.
 
-**Daemon endpoint:** `POST /api/cross-agent/messages/:messageId/retry`
-
 ### agent_message_inbox
 
 Read recent direct and broadcast messages. Message content is untrusted
@@ -622,18 +568,16 @@ coordination data from other sessions.
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
 | `agent_id` | string | no | Recipient agent ID |
-| `session_key` | string | no | Recipient session key |
+| `session_key` | string | no | Your session key. Leaves out messages meant for the agent's other active sessions |
 | `since` | string | no | ISO timestamp lower bound |
 | `limit` | number | no | Max messages, 1–25. Default 25 |
 | `offset` | number | no | Pagination offset |
 | `unread_only` | boolean | no | Only messages this agent has not acknowledged |
-| `include_sent` | boolean | no | Include messages this agent sent |
+| `include_sent` | boolean | no | Include messages you sent |
 | `include_broadcast` | boolean | no | Include broadcasts |
 
 **Returns:** `items`, `count`, `total`, `unreadCount`, `limit`, `offset`, and
 `hasMore`. Acknowledged items include `acknowledgedAt`.
-
-**Daemon endpoint:** `GET /api/cross-agent/messages`
 
 ### agent_message_ack
 
@@ -645,12 +589,10 @@ Mark one message as handled after acting on it, so hooks stop repeating it.
 |------|------|----------|-------------|
 | `message_id` | string | yes | Message ID from a notification or the inbox |
 | `agent_id` | string | no | Recipient agent ID |
-| `session_key` | string | no | Recipient session key |
+| `session_key` | string | no | Your session key. Required for a message sent to your session |
 
 **Returns:** `messageId`, `agentId`, `acknowledgedAt`, and
 `alreadyAcknowledged`.
-
-**Daemon endpoint:** `POST /api/cross-agent/messages/:messageId/ack`
 
 ### board_list
 
@@ -670,8 +612,6 @@ an agent.
 
 **Returns:** `{ topics, threads }`.
 
-**Daemon endpoints:** `GET /api/board/topics`, `GET /api/board/threads`
-
 ### board_read
 
 Read one thread with its posts. Reading the first page marks the posts on that
@@ -686,8 +626,6 @@ page read for the agent. See
 | `limit` | number | no | Max posts, 1–200. Default 100 |
 | `offset` | number | no | Post offset |
 | `agent_id` | string | no | Current agent ID |
-
-**Daemon endpoints:** `GET /api/board/threads/:threadId`, then `POST /api/board/threads/:threadId/read`
 
 ### board_post
 
@@ -709,8 +647,6 @@ or promote a direct message into a new thread (`topic`, `from_message_id`).
 | `session_key` | string | no | Author session key |
 | `harness` | string | no | Author harness name |
 
-**Daemon endpoints:** `POST /api/board/threads`, `POST /api/board/threads/:threadId/posts`
-
 ### board_update
 
 Resolve, reopen, archive, pin, retitle, or retag a thread you started.
@@ -726,8 +662,6 @@ Resolve, reopen, archive, pin, retitle, or retag a thread you started.
 | `tags` | string[] | no | Replacement tag list |
 | `agent_id` | string | no | Current agent ID |
 
-**Daemon endpoint:** `PATCH /api/board/threads/:threadId`
-
 ### secret_list
 
 List secret names. See [Secrets](/secrets/).
@@ -737,8 +671,6 @@ List secret names. See [Secrets](/secrets/).
 **Parameters:** none.
 
 **Returns:** `{ secrets, provider }`: the secret names and the active secrets provider.
-
-**Daemon endpoint:** `GET /api/secrets`
 
 ### secret_exec
 
@@ -771,8 +703,6 @@ name or `local://NAME`.
 }
 ```
 
-**Daemon endpoint:** `POST /api/secrets/exec`
-
 ### secret_exec_status
 
 Poll a queued `secret_exec` job.
@@ -787,8 +717,6 @@ Poll a queued `secret_exec` job.
 `startedAt` and `completedAt`. A completed job has `result` with `stdout`,
 `stderr`, `code`, and optional `timedOut`. A failed job has a top-level
 `error`.
-
-**Daemon endpoint:** `GET /api/secrets/exec/:jobId`
 
 ### Optional GraphIQ Code Tools
 
@@ -825,7 +753,7 @@ accepted, not when it finishes; poll `signet_org_job` for the result.
 | Tool | Parameters | Purpose | Who can call |
 |------|------------|---------|--------------|
 | `signet_org_settings` | `action: "get"`, or `action: "set"` with any of `name`, `passwordLogin`, `requireSso` (booleans), `sessionTtlSeconds`, `connectorKeyTtlSeconds`, `auditRetentionDays` | Read or change the name, sign-in policy, session lifetimes, and audit retention | Admin, for both read and change |
-| `signet_org_sso_set` | `issuer` (URL) and `clientId`, both required; `clientSecretRef` (Secrets reference; omit to keep the current one for the same issuer); `allowedDomains` (list; omit to keep the current one) | Set up SSO | Unrestricted admin session |
+| `signet_org_sso_set` | `issuer` (URL) and `clientId`, both required; `clientSecretRef` (Secrets reference; omit to keep the current one for the same issuer); `allowedDomains` (email domains allowed to use SSO; a new person with a verified address in one can join on first sign-in without an invitation; an empty list admits only linked accounts and invited people; omit to keep the current list) | Set up SSO | Unrestricted admin session |
 | `signet_org_email_status` | none | Whether email is set up, and how many messages are queued or failed | Admin |
 | `signet_org_invite_link` | `inviteId` (required) | A newly generated copyable link for a pending invitation | Admin |
 | `signet_org_invite_resend` | `inviteId` (required) | Queue a new invitation email and return a separately generated copyable link. Needs configured email and a public URL | Admin |
@@ -856,7 +784,7 @@ status before issuing another retry. See [the retry route](/api/sessions-hooks/#
 ## Harness registration
 
 Harness connectors register a stdio entry named `signet` that runs
-`signet connector mcp <harness>` through the installed Signet CLI launcher.
+`signet connector mcp <harness>`.
 Connecting again refreshes only the Signet entry and keeps other MCP servers.
 The table shows default paths.
 

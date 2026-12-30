@@ -3,9 +3,10 @@ import { join } from "node:path";
 import { readFile, stat, rm, mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { buildHermeticEnvironment } from "../../../scripts/run-hermetic-tests";
-import { repo, reservePort, terminateOwnedGroup } from "./daemon";
+import { repo, terminateOwnedGroup } from "./daemon";
 import { browser, request, success } from "./http";
 import { resolveWorkspaceLayout } from "../../../platform/core/src/workspace-layout";
+import { reservePort } from "../../support/reserve-port";
 
 beforeAll(async () => {
 	const build = Bun.spawn([process.execPath, "build.ts"], {

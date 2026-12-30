@@ -1,41 +1,25 @@
 ---
 title: "Dreaming and semantic writes"
-description: "How Signet keeps evidence separate from derived knowledge, and how Dreaming reviews evidence and writes to the knowledge graph."
+description: "How Dreaming reviews evidence, what it files in the knowledge graph, and when it runs."
 ---
 
-## Overview
+Dreaming is the background process that turns evidence into knowledge. It reads memories, source content, and completed transcripts with a model, then submits audited changes to the knowledge graph: entities, aspects, claims, and links. It does not rewrite the evidence it used.
 
-Signet separates source evidence from the knowledge derived from it. A memory, transcript, document, or other source is stored as evidence first. It stays available for recall, provenance, and later processing.
-
-Dreaming is the background process that turns evidence into knowledge. It reads evidence with a model and submits audited changes: entities, aspects, claims, and links. It does not rewrite the evidence it used.
-
-For the graph model, see [Knowledge architecture](/knowledge-architecture/).
-
-## What remember writes
-
-[`POST /api/memory/remember`](/api/memory/write-lifecycle/#post-apimemoryremember) saves evidence. It does not change the graph.
-
-- A saved memory is available to keyword search right away. If embedding it fails, the memory is still saved.
-- Entity and aspect suggestions in a `structured` payload are kept with the memory for Dreaming to read later. They are not applied to the graph.
-- Content that duplicates an existing memory returns that memory with `deduped: true` instead of saving a new one.
+For the graph model and who else can write to it, see [Knowledge architecture](/knowledge-architecture/).
 
 ## Dreaming passes
 
-If nothing is waiting, a scheduled pass skips the model call. A pass you trigger with a request runs against evidence already recorded.
+Dreaming works in passes. Content passes read new evidence. Hygiene passes clean up the graph, for example by merging duplicate entities.
 
-### 1. Select evidence
+### What the model sees
 
-Dreaming reads explicit memories, source artifacts, and completed transcripts that it has not finished reviewing. Credentials are redacted before the model sees the evidence.
+The model works through a fixed set of tools. It can search evidence, read the agent's graph, check a proposed change, and submit changes. It cannot run SQL or edit memories.
 
-### 2. Reason with bounded capabilities
+Credentials are redacted before the model sees evidence. In transcripts, tool calls become short markers, and tool output and model reasoning are left out.
 
-The model works through a fixed set of tools. It can search evidence, read the agent's graph, check a proposed change, acknowledge what it reviewed, and submit changes. It cannot run SQL or edit memories.
+### What gets filed
 
-Evidence counts as reviewed only when the pass acknowledges it or cites it in a successful change. Anything else stays queued for a later pass.
-
-### 3. Model instructions
-
-Dreaming's instructions tell the model what to file:
+Dreaming's instructions tell the model to file:
 
 - settled facts such as outcomes, decisions, and shipped changes, not suggestions, hypotheses, or open questions;
 - deliverables made for the user's own project, such as a budget or schedule, worded as proposed rather than confirmed;
@@ -45,30 +29,24 @@ Dreaming's instructions tell the model what to file:
 
 These are instructions to a model, not guarantees. You can replace them with `memory.dreaming.policies`; see [Pipeline configuration](/configuration/pipeline/#dreaming).
 
-### 4. Validate and apply ontology operations
+### How changes are applied
 
-The daemon checks every change before writing it, including its scope, its citations, duplicate entities, and write caps. Applied changes keep their evidence and version history.
+The daemon checks every change before writing it, including its agent scope and its citations. Applied changes keep their evidence and version history.
 
-To submit operations yourself, see [`POST /api/dream/operations`](/api/knowledge-ontology/#post-apidreamoperations).
+When the evidence is ambiguous, Dreaming can save a change as a pending proposal instead. List proposals with `signet ontology proposals`, then [apply or reject them](/cli/knowledge/#proposals).
 
-### 5. Record pass state
+A content pass also updates the [`MEMORY.md`](/pipeline/#memorymd) summary.
 
-Each pass records its status, tool calls, applied and failed changes, and a summary. [`GET /api/dream/status`](/api/knowledge-ontology/#get-apidreamstatus) returns recent passes.
+### Check a pass
 
-A successful content pass also commits the updated working-memory summary. If the pass fails, the previous one stays current.
+`signet dream status` shows recent passes, and `signet dream attach` follows a running one. See [`signet dream`](/cli/knowledge/#signet-dream).
 
 ## When Dreaming runs
 
-Scheduled passes run while Dreaming and Pipeline V2 are enabled, the pipeline is not paused, `mutationsFrozen` is off, and an inference provider is available. [Triggering a pass yourself](/api/knowledge-ontology/#post-apidreamtrigger) works with `dreaming.enabled` off, but still needs the rest.
+Dreaming is on by default. It starts a pass when enough new evidence has built up, when evidence has waited long enough, or when something in the graph needs review. [Pipeline configuration](/configuration/pipeline/#dreaming) lists the thresholds and intervals.
 
-Dreaming is on by default. If `memory.dreaming.enabled` is `false` in an existing workspace, run `signet setup --non-interactive --enable-dreaming`.
+Scheduled passes need Dreaming and the pipeline enabled, the pipeline not paused, `mutationsFrozen` off, and an inference provider. If no provider is connected, Dreaming waits and resumes by itself once one is available. See [Inference and routing](/configuration/inference-routing/).
 
-If no inference provider is connected, the scheduler reports `blocked` with `reason: "inference_unavailable"` and resumes by itself once one is available. See [Inference and routing](/configuration/inference-routing/) for model selection and [Pipeline configuration](/configuration/pipeline/#dreaming) for thresholds and intervals.
+If `memory.dreaming.enabled` is `false` in an existing workspace, run `signet setup --non-interactive --enable-dreaming`.
 
-## Explicit ontology extraction
-
-[`POST /api/ontology/extract`](/api/knowledge-ontology/#post-apiontologyextract) proposes graph changes from evidence you select. It is separate from scheduled Dreaming and is a dry run by default. With `write_proposals`, it saves pending proposals for a person to apply; it never applies them itself.
-
-## Content normalization and deduplication
-
-When looking for duplicates, Signet ignores case, extra whitespace, and common trailing punctuation.
+To start a pass yourself, run `signet dream trigger`. This works with `memory.dreaming.enabled` off, but the other conditions still apply.

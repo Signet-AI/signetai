@@ -83,7 +83,7 @@ The extension shows no notices in Oh My Pi. To check it:
 signet disconnect oh-my-pi
 ```
 
-Disconnect removes the extension and `~/.config/signet/oh-my-pi.json`. It then deletes the saved connection and its key file, and requests revocation of the key.
+Disconnect removes the extension and `oh-my-pi.json`. It then deletes the saved connection and its key file, and requests revocation of the key.
 
 It leaves your other extensions and everything stored in Signet. Session evidence still waiting to upload is kept unless you pass `--purge-outbox`.
 

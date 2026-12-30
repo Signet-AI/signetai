@@ -1,7 +1,7 @@
 import { controlImport, createOwnerTranscriptImportStore } from "../../transcripts/import/store";
 import { dbOwnerQuery, dbOwnerSourcePurge } from "../../db/owner/runtime";
 import { migrateTranscriptImports } from "../../transcripts/import/migration";
-import { resolveWorkspacePath, loadSourcesConfig } from "@signet/core";
+import { resolveWorkspacePath, loadSourcesConfig, type SignetSourceEntry } from "@signet/core";
 import { purgeTranscriptBytes, bindTranscriptSource } from "../../transcripts/import/bytes";
 import type { PurgeSourceOwnedRowsInput } from "./purge-tx";
 import { withTranscriptImportOperationLock } from "../../transcripts/import/operation-lock";
@@ -30,33 +30,36 @@ async function invalidateTranscriptImportSource(input: PurgeSourceOwnedRowsInput
 	}
 }
 
-function readImportPurgeWork(input: PurgeSourceOwnedRowsInput, checkAdmissions: boolean) {
+function readImportPurgeWork(input: PurgeSourceOwnedRowsInput) {
 	return dbOwnerQuery<{ files: number; pending: number }>(
 		{
 			sql: `SELECT EXISTS(SELECT 1 FROM source_import_files WHERE source_id = ?1 AND (?2 IS NULL OR agent_id = ?2)) AS files,
-				CASE WHEN ?3 THEN EXISTS(SELECT 1 FROM import_admission_ledger WHERE source_id = ?1 AND (?2 IS NULL OR agent_id = ?2))
-				OR EXISTS(SELECT 1 FROM source_import_migrations WHERE agent_id = ?2 AND state != 'complete') ELSE 0 END AS pending`,
-			params: [input.sourceId, input.agentId ?? null, checkAdmissions ? 1 : 0],
+				EXISTS(SELECT 1 FROM import_admission_ledger WHERE source_id = ?1 AND (?2 IS NULL OR agent_id = ?2))
+				OR EXISTS(SELECT 1 FROM source_import_migrations WHERE agent_id = ?2 AND state != 'complete') AS pending`,
+			params: [input.sourceId, input.agentId ?? null],
 			result: "get",
 			readonly: true,
 		},
-		{ operation: checkAdmissions ? "sources.import.purge.witness" : "sources.import.purge.remaining", lane: "read" },
+		{ operation: "sources.import.purge.witness", lane: "read" },
 	);
 }
 
-export async function purgeSourceOwnedRows(input: PurgeSourceOwnedRowsInput): Promise<number> {
+export async function purgeSourceOwnedRows(
+	input: PurgeSourceOwnedRowsInput,
+	removed?: SignetSourceEntry,
+): Promise<number> {
 	return withTranscriptImportOperationLock("transcript-import", async () => {
 		if (!input.sourceId.trim()) return 0;
 		const root = resolveWorkspacePath().path;
 		const registration = () =>
-			loadSourcesConfig(root).sources.find(
+			(removed ? [removed] : loadSourcesConfig(root).sources).find(
 				(source) =>
 					source.id === input.sourceId &&
 					source.kind === "import" &&
 					(input.agentId === undefined || source.providerSettings?.agentId === input.agentId),
 			);
-		const work = registration() ? undefined : await readImportPurgeWork(input, true);
-		if (work?.files === 0 && work.pending === 0) return purgeSourceRows(input, 0, false);
+		const work = registration() ? undefined : await readImportPurgeWork(input);
+		if (work?.files === 0 && work.pending === 0) return purgeSourceRows(input, 0);
 		if (input.agentId !== undefined) await migrateTranscriptImports(root, input.agentId, () => true);
 		const registered = registration();
 		const key = registered?.providerSettings?.importKey;
@@ -100,21 +103,14 @@ export async function purgeSourceOwnedRows(input: PurgeSourceOwnedRowsInput): Pr
 				cursor = file.id;
 			}
 		}
-		return purgeSourceRows(input, originals.originals + originals.admissions, true);
+		return purgeSourceRows(input, originals.originals + originals.admissions);
 	});
 }
 
-async function purgeSourceRows(
-	input: PurgeSourceOwnedRowsInput,
-	purged: number,
-	verifyImports: boolean,
-): Promise<number> {
+async function purgeSourceRows(input: PurgeSourceOwnedRowsInput, purged: number): Promise<number> {
 	for (;;) {
 		const result = await dbOwnerSourcePurge(input, { operation: "sources.purge", lane: "write" });
-		purged += typeof result === "number" ? result : result.purged;
-		if (typeof result !== "number" && result.complete === false) continue;
-		if (!verifyImports) return purged;
-		const remains = await readImportPurgeWork(input, false);
-		if (remains?.files === 0) return purged;
+		purged += result.purged;
+		if (!result.pending) return purged;
 	}
 }

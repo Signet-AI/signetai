@@ -1,8 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, platform } from "node:os";
-import { basename, dirname, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
+import { attempt } from "./attempt";
 import { resolveWorkspacePath } from "./workspace";
+import { resolveWorkspaceLayout } from "./workspace-layout";
 
 export type SignetSourceKind = "obsidian" | "web" | (string & {});
 export type SignetSourceMode = "read-only";
@@ -185,6 +187,14 @@ export type RemoveSourceResult =
 	| { readonly ok: true; readonly source: SignetSourceEntry }
 	| { readonly ok: false; readonly error: string };
 
+export interface SourceRemovalMarker {
+	readonly principal?: unknown;
+	readonly id: string;
+	readonly source: SignetSourceEntry;
+	readonly agentId: string;
+	readonly deletedAt: string;
+}
+
 export type SourceRemoval = "removed" | "pending" | "cleanup_pending";
 
 export interface SourceRemovalResponse {
@@ -257,6 +267,16 @@ function loadSourcesConfigForWrite(agentsDir = getAgentsDir()): SignetSourcesCon
 	return { version: SOURCES_CONFIG_VERSION, sources: parsed.sources.map(normalizeSourceEntry) };
 }
 
+function loadSourcesConfigForAdd(agentsDir: string): SignetSourcesConfig {
+	const config = loadSourcesConfigForWrite(agentsDir);
+	const removals = attempt(() => loadSourceRemovals(agentsDir)) ?? [];
+	const sources = config.sources.filter(
+		(source) =>
+			!removals.some((entry) => entry.source.id === source.id && entry.source.generation === source.generation),
+	);
+	return { ...config, sources };
+}
+
 function newSourceGeneration(): string {
 	return randomUUID();
 }
@@ -296,7 +316,7 @@ function addWebSourceUnlocked(input: AddWebSourceInput, agentsDir = getAgentsDir
 		const url = normalizePublicWebUrl(input.url);
 		if (!url) return { ok: false, error: "Web page URL must be a public http(s) URL" };
 		const now = input.now ?? new Date().toISOString();
-		const config = loadSourcesConfigForWrite(agentsDir);
+		const config = loadSourcesConfigForAdd(agentsDir);
 		const sourceId = `web:${createHash("sha256").update(url).digest("hex").slice(0, 16)}`;
 		const existing = config.sources.find((source) => source.id === sourceId);
 		const source: SignetSourceEntry = {
@@ -339,7 +359,7 @@ export function addImportedSource(input: AddImportedSourceInput, agentsDir = get
 		if (!format) return { ok: false, error: "Imported file format is required" };
 
 		const now = input.now ?? new Date().toISOString();
-		const config = loadSourcesConfigForWrite(agentsDir);
+		const config = loadSourcesConfigForAdd(agentsDir);
 		const mode = input.duplicateMode ?? "skip";
 		const adopt = (existing: SignetSourceEntry): SignetSourceEntry => {
 			const identity = sourceWriteIdentity(input, existing);
@@ -429,7 +449,7 @@ function addDiscordSourceChecked(input: AddDiscordSourceInput, agentsDir = getAg
 	if ("error" in settings) return { ok: false, error: settings.error };
 
 	const now = input.now ?? new Date().toISOString();
-	const cfg = loadSourcesConfigForWrite(agentsDir);
+	const cfg = loadSourcesConfigForAdd(agentsDir);
 	const root =
 		settings.syncMode === "desktop-cache"
 			? (settings.desktopCachePath ?? DEFAULT_DISCORD_DESKTOP_CACHE_PATH)
@@ -491,7 +511,7 @@ function addGitHubSourceChecked(input: AddGitHubSourceInput, agentsDir = getAgen
 	if ("error" in settings) return { ok: false, error: settings.error };
 
 	const now = input.now ?? new Date().toISOString();
-	const cfg = loadSourcesConfigForWrite(agentsDir);
+	const cfg = loadSourcesConfigForAdd(agentsDir);
 	const settingsKey = settings.repos.slice().sort().join(",");
 	const sourceId = `github:${createHash("sha256").update(settingsKey).digest("hex").slice(0, 16)}`;
 	const root = `github://repos/${settings.repos.slice().sort().join(",")}`;
@@ -548,7 +568,7 @@ function addNotionSourceUnlocked(input: AddNotionSourceInput, agentsDir = getAge
 
 function addNotionSourceChecked(input: AddNotionSourceInput, agentsDir = getAgentsDir()): AddSourceResult {
 	const now = input.now ?? new Date().toISOString();
-	const cfg = loadSourcesConfigForWrite(agentsDir);
+	const cfg = loadSourcesConfigForAdd(agentsDir);
 	const tokenRef = typeof input.tokenRef === "string" ? input.tokenRef.trim() : "";
 	const sourceId = notionSourceId(tokenRef);
 	const existing = cfg.sources.find((source) => source.id === sourceId);
@@ -879,7 +899,7 @@ function addObsidianSourceChecked(input: AddObsidianSourceInput, agentsDir = get
 	}
 
 	const now = input.now ?? new Date().toISOString();
-	const cfg = loadSourcesConfigForWrite(agentsDir);
+	const cfg = loadSourcesConfigForAdd(agentsDir);
 	const existing = cfg.sources.find((source) => source.kind === "obsidian" && source.root === root);
 	const identity = sourceWriteIdentity(input, existing);
 	if (existing) {
@@ -952,8 +972,9 @@ export function removeSourceIfGeneration(
 	sourceId: string,
 	generation: string | undefined,
 	agentsDir = getAgentsDir(),
+	options: { readonly wait?: boolean } = {},
 ): RemoveSourceIfGenerationResult {
-	return withSourcesConfigLock(agentsDir, () => {
+	const remove = (): RemoveSourceIfGenerationResult => {
 		try {
 			const id = sourceId.trim();
 			if (!id) return { ok: false, error: "Source id is required" };
@@ -969,7 +990,32 @@ export function removeSourceIfGeneration(
 			const detail = err instanceof Error ? err.message : String(err);
 			return { ok: false, error: detail };
 		}
-	});
+	};
+	return withSourcesConfigLock(agentsDir, remove, options.wait === false ? 1 : undefined);
+}
+
+export function getSourceRemovalsPath(agentsDir = getAgentsDir()): string {
+	return join(resolveWorkspaceLayout(agentsDir).runtime, "source-deletion-tombstones.json");
+}
+
+export function loadSourceRemovals(agentsDir = getAgentsDir()): readonly SourceRemovalMarker[] {
+	const path = getSourceRemovalsPath(agentsDir);
+	try {
+		const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+		if (Array.isArray(parsed) && parsed.every(isSourceRemovalMarker)) return parsed;
+		throw new Error("not a list of source removals");
+	} catch (error) {
+		if (error instanceof Error && Reflect.get(error, "code") === "ENOENT") return [];
+		const detail = error instanceof Error ? error.message : String(error);
+		throw new Error(`Source removal markers cannot be read; repair or restore ${path}: ${detail}`);
+	}
+}
+
+function isSourceRemovalMarker(value: unknown): value is SourceRemovalMarker {
+	if (!isRecord(value) || !isRecord(value.source)) return false;
+	return [value.id, value.agentId, value.deletedAt, value.source.id, value.source.kind].every(
+		(field) => typeof field === "string",
+	);
 }
 
 function removeSourceUnlocked(sourceId: string, agentsDir = getAgentsDir()): RemoveSourceResult {
@@ -1001,19 +1047,19 @@ function emptyConfig(): SignetSourcesConfig {
 	return { version: SOURCES_CONFIG_VERSION, sources: [] };
 }
 
-function withSourcesConfigLock<T>(agentsDir: string, fn: () => T): T {
+function withSourcesConfigLock<T>(agentsDir: string, fn: () => T, attempts = 500): T {
 	const configPath = getSourcesConfigPath(agentsDir);
 	mkdirSync(dirname(configPath), { recursive: true });
 	const lockDir = `${configPath}.lock`;
 	let locked = false;
-	for (let attempt = 0; attempt < 500; attempt++) {
+	for (let attempt = 0; attempt < attempts; attempt++) {
 		try {
 			mkdirSync(lockDir);
 			locked = true;
 			break;
 		} catch (err) {
 			if (!isFileExistsError(err)) throw err;
-			Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+			if (attempt + 1 < attempts) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
 		}
 	}
 	if (!locked) throw new Error(`Timed out waiting for Sources config lock: ${lockDir}`);

@@ -9,6 +9,7 @@ import {
 	connectorRegistryKey,
 	disconnectHarness,
 	forgetConnection,
+	type BaseConnector,
 } from "@signet/connector-base";
 import {
 	SUPPORTED_HARNESSES,
@@ -29,6 +30,7 @@ import {
 import { SignetApiError, SignetUnauthorizedError } from "../../../../libs/sdk/src/index.js";
 import { runConnectorMcp } from "../lib/connector-mcp.js";
 import { inspectConnectorFiles } from "../lib/connector-doctor.js";
+import { select } from "../lib/prompts.js";
 import { reportCommandError, type AuthCommandDeps } from "./auth.js";
 
 interface ConnectorInstallOptions {
@@ -46,12 +48,35 @@ interface ConnectorInstallOptions {
 interface ConnectorDeps extends AuthCommandDeps {
 	readonly agentsDir: string;
 	readonly version?: string;
+	readonly nonInteractive?: boolean;
 }
 export const supportedHarnesses = SUPPORTED_HARNESSES;
 export async function connectorFor(harness: string, profile?: string, version?: string) {
 	const connector = await createHarnessConnector(harness, { profile, version });
 	if (!connector) throw new Error(`Unsupported harness: ${harness}`);
 	return connector;
+}
+async function chooseKimiHome(
+	connector: BaseConnector,
+	verb: "connect" | "disconnect",
+	options: ConnectorInstallOptions,
+	deps: ConnectorDeps,
+): Promise<BaseConnector> {
+	if (connector.harnessId !== "kimi") return connector;
+	const { KimiConnector } = await import("@signet/connector-kimi");
+	if (!(connector instanceof KimiConnector)) return connector;
+	const found = connector.homeChoices();
+	if (!found) return connector;
+	if (!process.stdin.isTTY || !process.stdout.isTTY || deps.nonInteractive || options.json) connector.requireHome();
+	const [code, legacy] = found;
+	const home = await select({
+		message: `Which Kimi client should Signet ${verb}?`,
+		choices: [
+			{ name: `Kimi Code CLI (${code})`, value: code },
+			{ name: `Older Kimi CLI (${legacy})`, value: legacy },
+		],
+	});
+	return new KimiConnector(home);
 }
 const harnessAliases: ReadonlyMap<string, string> = new Map([["hermes", "hermes-agent"]]);
 function canonicalHarness(harness: string): string {
@@ -117,7 +142,8 @@ export async function installConnector(
 	deps: ConnectorDeps,
 ): Promise<void> {
 	const harness = canonicalHarness(raw);
-	const installer = await connectorFor(harness, options.profile, deps.version);
+	const resolved = await connectorFor(harness, options.profile, deps.version);
+	const installer = await chooseKimiHome(resolved, "connect", options, deps);
 	const target = await resolveTarget({ ...deps, flagUrl: options.url ?? deps.flagUrl });
 	const transport = new NodeTransport(target, { env: deps.env });
 	const identity = await transport.get<Identity>("/api/auth/whoami");
@@ -279,7 +305,8 @@ export async function installConnector(
 async function disconnect(raw: string, options: ConnectorInstallOptions, deps: ConnectorDeps): Promise<void> {
 	const harness = canonicalHarness(raw);
 	const registry = new ConnectorRegistry(deps);
-	const installer = await connectorFor(harness, options.profile);
+	const resolved = await connectorFor(harness, options.profile);
+	const installer = await chooseKimiHome(resolved, "disconnect", options, deps);
 	const registryKey = connectorRegistryKey(
 		harness,
 		harness === "hermes-agent" ? dirname(installer.getConfigPath()) : undefined,
@@ -344,7 +371,8 @@ function addOptions(command: Command): Command {
 export function registerConnectorCommands(program: Command, baseDeps: ConnectorDeps): void {
 	let deps = baseDeps;
 	program.hook("preAction", (_root, command) => {
-		deps = credentialOptions(baseDeps, command.optsWithGlobals().nonInteractive === true);
+		const nonInteractive = command.optsWithGlobals().nonInteractive === true;
+		deps = { ...credentialOptions(baseDeps, nonInteractive), nonInteractive };
 	});
 	const action =
 		(run: (harness: string, options: ConnectorInstallOptions, deps: ConnectorDeps) => Promise<void>) =>

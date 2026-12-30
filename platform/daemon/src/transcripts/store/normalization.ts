@@ -15,23 +15,24 @@ export function normalizeSessionTranscript(
 	harness: string,
 	raw: string,
 	onEmptyJsonConversation?: EmptyJsonConversationReporter,
+	toolOutput = false,
 ): string {
 	if (harness.trim().toLowerCase() === "codex") {
 		const codex = normalizeCodexTranscript(raw);
 		if (codex) return stripInternalMemoryContext(codex);
-		const generic = normalizeJsonConversationTranscript(raw);
+		const generic = normalizeJsonConversationTranscript(raw, toolOutput);
 		if (generic !== null) return stripInternalMemoryContext(generic);
 		return stripInternalMemoryContext(raw);
 	}
 
-	const result = normalizeJsonConversationTranscript(raw);
+	const result = normalizeJsonConversationTranscript(raw, toolOutput);
 	if (result === null) return stripInternalMemoryContext(raw);
 	if (result === "" && raw.length > 500) {
 		onEmptyJsonConversation?.({ harness, rawChars: raw.length });
 	}
 	return stripInternalMemoryContext(result);
 }
-export function normalizeJsonConversationTranscript(raw: string): string | null {
+export function normalizeJsonConversationTranscript(raw: string, toolOutput = false): string | null {
 	const rawLines = raw
 		.split(/\r?\n/)
 		.map((line) => line.trim())
@@ -62,7 +63,7 @@ export function normalizeJsonConversationTranscript(raw: string): string | null 
 	const conversationLines: string[] = [];
 	for (const record of parsedLines) {
 		if (!record) continue;
-		const normalized = normalizeJsonConversationRecord(record);
+		const normalized = normalizeJsonConversationRecord(record, toolOutput);
 		if (normalized) {
 			conversationLines.push(normalized);
 		}
@@ -71,7 +72,7 @@ export function normalizeJsonConversationTranscript(raw: string): string | null 
 	return stripInternalMemoryContext(conversationLines.join("\n"));
 }
 
-export function normalizeJsonConversationRecord(record: Record<string, unknown>): string {
+export function normalizeJsonConversationRecord(record: Record<string, unknown>, toolOutput = false): string {
 	if (record.type === "item.completed") {
 		if (isRecord(record.item) && record.item.type === "agent_message") {
 			const itemRecord = record.item;
@@ -91,14 +92,14 @@ export function normalizeJsonConversationRecord(record: Record<string, unknown>)
 	if (isRecord(record.message)) {
 		const msg = record.message;
 		const role = extractString(msg, ["role", "speaker", "author"]);
-		const text = extractMessageText(msg);
+		const text = extractMessageText(msg, toolOutput);
 		const label = normalizeRoleLabel(role);
 		if (label && text) return `${label}: ${text}`;
 	}
 
 	const role = extractString(record, ["role", "speaker", "author"]);
 	if (role) {
-		const text = extractMessageText(record);
+		const text = extractMessageText(record, toolOutput);
 		const label = normalizeRoleLabel(role);
 		if (label && text) return `${label}: ${text}`;
 	}
@@ -152,7 +153,7 @@ function extractString(record: Record<string, unknown>, keys: readonly string[])
 	return "";
 }
 
-function extractMessageText(record: Record<string, unknown>): string {
+function extractMessageText(record: Record<string, unknown>, toolOutput: boolean): string {
 	const direct = extractString(record, ["content", "text", "message", "output"]);
 	if (direct) return direct;
 
@@ -161,7 +162,7 @@ function extractMessageText(record: Record<string, unknown>): string {
 
 	const parts = content.flatMap((item) => {
 		if (typeof item === "string") return [withoutLineBreaks(item.trim())].filter(Boolean);
-		if (!isRecord(item)) return [];
+		if (!isRecord(item) || (item.type === "tool_result" && !toolOutput)) return [];
 		const text = extractString(item, ["text", "input_text", "content", "message"]);
 		return text ? [text] : [];
 	});

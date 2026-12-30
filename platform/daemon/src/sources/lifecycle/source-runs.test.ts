@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { join } from "node:path";
 import type { SignetSourceEntry } from "@signet/core";
 import { type SourceRun, type SourceRunRequest, type SourceRunResult, SourceRuns } from "./source-runs";
 
@@ -364,5 +365,46 @@ describe("source run admission", () => {
 		started[0]?.finish({ status: "complete", indexed: 1 });
 		await hold.settled;
 		expect(Reflect.get(runs, "slots").size).toBe(0);
+	});
+});
+
+describe("the wait before a source removal is retried", () => {
+	test("does not keep an otherwise idle process alive (#2699)", () => {
+		const started = Date.now();
+		const child = Bun.spawnSync(
+			[
+				process.execPath,
+				"-e",
+				`import { SourceRuns } from ${JSON.stringify(join(import.meta.dir, "source-runs.ts"))}; void new SourceRuns().wait(20_000);`,
+			],
+			{ timeout: 30_000 },
+		);
+		expect(child.exitCode).toBe(0);
+		expect(Date.now() - started).toBeLessThan(15_000);
+	}, 40_000);
+
+	test("lets shutdown finish only after a removal lets go of its source (#2699)", async () => {
+		const runs = new SourceRuns();
+		const hold = runs.hold(AGENT, "obsidian:one");
+		let stopped = false;
+		const stopping = runs.stop().then(() => {
+			stopped = true;
+		});
+		const unheld = new SourceRuns();
+		const letGo = unheld.hold(AGENT, "obsidian:one");
+		const finished = unheld.stop();
+		letGo.release();
+		await finished;
+		expect(stopped).toBe(false);
+		hold.release();
+		await stopping;
+	});
+
+	test("ends without another attempt when the daemon stops (#2699)", async () => {
+		const runs = new SourceRuns();
+		const waiting = runs.wait(60_000);
+		await runs.stop();
+		expect(await waiting).toBe(false);
+		expect(await runs.wait(60_000)).toBe(false);
 	});
 });

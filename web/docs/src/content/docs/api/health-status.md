@@ -25,7 +25,10 @@ While the daemon is starting, it answers:
 
 `status` is `starting`, `migrating`, `failed`, or `shutting_down`. `dbOwner`
 is the DB-owner health object described under [`GET /health`](#get-health);
-while migrating, `dbOwner.migration` reports progress.
+while migrating, `dbOwner.migration` reports progress. If the applied database
+schema is newer than this build supports, the daemon stays in `failed` without
+opening the workspace for use. These responses include `error: "DB_SCHEMA_TOO_NEW"`
+and a `message` with both schema versions. Update Signet or restore a compatible backup.
 
 After startup, three global conditions apply to every route except where
 noted:

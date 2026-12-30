@@ -325,6 +325,8 @@
 		"POST /api/auth/device/token": "records",
 		"POST /api/auth/handoff": "records",
 		"POST /api/auth/handoff/redeem": "records",
+		"POST /api/auth/identity/link": "records",
+		"POST /api/auth/identity/unlink": "records",
 		"POST /api/auth/invites/accept": "records",
 		"POST /api/auth/invites/lookup": "records",
 		"POST /api/auth/login": "records",

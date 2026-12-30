@@ -338,6 +338,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 	let livenessTimer: ReturnType<typeof setInterval> | null = null;
 	let livenessPending = false;
 	let initialization: DbOwnerInitializationState = "not_started";
+	let everInitialized = false;
 	let migration: import("@signet/core").MigrationProgress | null = null;
 	let initializationAgentsDir: string | undefined;
 	let recovery: Promise<void> | null = null;
@@ -349,6 +350,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 	let stderr = "";
 	let writeBlocked = false;
 	let staleEpoch = false;
+	let schemaRefusal: DbOwnerError | null = null;
 	let coreEpoch: number | undefined;
 	const migrationControl =
 		options.migrationControl ?? new MigrationControlBoundary(`db-owner:${options.dbPath}:${process.pid}`);
@@ -652,13 +654,9 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 		const timer = setTimeout(
 			() => {
 				if (closed || child !== owner || !hardDeadlineTimers.has(jobId)) return;
-				const reinitialize = initialization === "ready";
 				retireOwner(new DbOwnerRetiredError(entry.job, entry.startedAt), owner, "failed", true);
 				initialization = "not_started";
-				const replacement = (async () => {
-					await start();
-					if (reinitialize && !closed) await initialize(initializationAgentsDir);
-				})();
+				const replacement = start();
 				recovery = replacement;
 				void replacement.then(
 					() => {
@@ -666,11 +664,11 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 					},
 					(error: unknown) => {
 						if (recovery === replacement) recovery = null;
-						if (!closed) {
-							state = "failed";
-							initialization = "failed";
-							lastError = error instanceof Error ? error.message : String(error);
-						}
+						if (closed) return;
+						lastError = error instanceof Error ? error.message : String(error);
+						if (child !== null) return;
+						state = "failed";
+						initialization = "failed";
 					},
 				);
 			},
@@ -770,6 +768,12 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 		}
 		if (event.type === "fatal") {
 			const fatalError = messageFromError(event.error);
+			if (fatalError.code === "DB_SCHEMA_TOO_NEW") {
+				schemaRefusal = fatalError;
+				initialization = "failed";
+				retireOwner(fatalError, owner, "failed");
+				return;
+			}
 			retireOwner(
 				new DbOwnerDiedError(fatalError.message, fatalError.code, fatalError.causeFamily, fatalError.sqliteCode),
 				owner,
@@ -794,7 +798,10 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 		}
 		abandonedWorkloadClasses.delete(event.jobId);
 		if (pendingJob?.job.request.kind === "initialize") {
-			initialization = event.outcome === "completed" ? "ready" : "failed";
+			if (event.outcome === "completed") {
+				initialization = "ready";
+				everInitialized = true;
+			} else initialization = event.outcome === "cancelled" ? "not_started" : "failed";
 		}
 		settle(event.jobId, (job) => {
 			if (job.settled) return;
@@ -882,6 +889,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 
 	async function start(): Promise<void> {
 		if (closed) throw new DbOwnerClosedError();
+		if (schemaRefusal !== null) throw schemaRefusal;
 		if (state === "ready" && child !== null) {
 			const owner = child;
 			if (ownerIsDead(owner)) {
@@ -890,6 +898,11 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 			}
 			await new Promise<void>((resolve) => setTimeout(resolve, 0));
 			if (child !== owner || state !== "ready") return await start();
+			if (everInitialized && initialization === "not_started" && startPromise === null) {
+				startPromise = reinitialize();
+				recovery = startPromise;
+				await finishStart(startPromise);
+			}
 			return;
 		}
 		if (staleEpoch) throw new DbOwnerEpochRetiredError();
@@ -908,8 +921,8 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 			return await start();
 		}
 		const timeoutMs = resolveStartupTimeoutMs(options);
-		const reinitialize = initialization === "ready";
-		if (reinitialize) initialization = "not_started";
+		const mustReinitialize = everInitialized && initialization !== "running" && initialization !== "migrating";
+		if (mustReinitialize) initialization = "not_started";
 		state = "starting";
 		coreEpoch = undefined;
 		relabelState = null;
@@ -967,18 +980,29 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 				rejectStartup?.(error);
 			};
 		});
-		if (reinitialize) {
-			startPromise = startPromise.then(async () => {
-				await initialize(initializationAgentsDir);
-			});
+		if (mustReinitialize) {
+			startPromise = startPromise.then(reinitialize);
 			recovery = startPromise;
 		}
-		const currentStartPromise = startPromise;
+		await finishStart(startPromise);
+	}
+
+	async function reinitialize(): Promise<void> {
+		const owner = child;
 		try {
-			await currentStartPromise;
+			await initialize(initializationAgentsDir);
+		} catch (error) {
+			if (error instanceof DbOwnerDeadlineError && owner !== null) retireOwner(error, owner, "failed", true);
+			throw error;
+		}
+	}
+
+	async function finishStart(current: Promise<void>): Promise<void> {
+		try {
+			await current;
 		} finally {
-			if (startPromise === currentStartPromise) startPromise = null;
-			if (recovery === currentStartPromise) recovery = null;
+			if (startPromise === current) startPromise = null;
+			if (recovery === current) recovery = null;
 		}
 	}
 
@@ -1353,7 +1377,12 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 			{ kind: "initialize", agentsDir },
 			{ operation: "db.initialize", lane: "maintenance", deadlineMs: 60_000, estimatedWorkUnits: 10_000 },
 		);
-		return await handle.result;
+		try {
+			return await handle.result;
+		} catch (error) {
+			if (error instanceof DbOwnerCancelledError && initialization === "running") initialization = "not_started";
+			throw error;
+		}
 	}
 
 	return {

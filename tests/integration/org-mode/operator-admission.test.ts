@@ -13,6 +13,7 @@ const evidenceTables = [
 	"memories",
 	"memory_artifacts",
 	"session_transcripts",
+	"session_transcript_turns",
 	"session_summaries",
 	"session_checkpoints",
 	"documents",

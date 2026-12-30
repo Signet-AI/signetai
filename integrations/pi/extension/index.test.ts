@@ -13,6 +13,7 @@ import SignetPiExtension, {
 	searchSessions,
 	searchSourceArtifacts,
 } from "./src/index.js";
+import { reserveClosedPort } from "../../../tests/support/reserve-port";
 
 const tempDirs: string[] = [];
 const servers: Array<{ stop: () => void }> = [];
@@ -349,12 +350,7 @@ describe("daemon-unavailable helper behavior", () => {
 			warnings.push(args.map(String).join(" "));
 		};
 
-		const offlineServer = Bun.serve({
-			port: 0,
-			fetch: () => new Response(),
-		});
-		const offlinePort = offlineServer.port;
-		offlineServer.stop();
+		const offlinePort = await reserveClosedPort();
 		const daemonUrl = `http://127.0.0.1:${offlinePort}`;
 
 		await expect(recallMemories(daemonUrl, "query")).rejects.toThrow("Recall failed: offline");
@@ -644,10 +640,12 @@ describe("SignetPiExtension", () => {
 
 		await handlers.session_start[0]?.({}, ctxFor("tui", "session-tui"));
 		for (let attempt = 0; attempt < 50 && wakeCount < 2; attempt++) await Bun.sleep(20);
-		expect(delivered).toEqual([{ text: "peer says hi", options: { deliverAs: "followUp" } }]);
+		expect(delivered).toEqual([{ text: "peer says hi", options: { deliverAs: "steer" } }]);
 		expect(requests.find((r) => r.path === "/api/cross-agent/wake")?.body).toMatchObject({
 			harness: "pi",
 			sessionKey: "session-tui",
+			persistent: true,
+			busy: false,
 		});
 		await handlers.session_shutdown[0]?.({}, ctxFor("tui", "session-tui"));
 	});

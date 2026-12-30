@@ -648,6 +648,30 @@ impl Sqlite {
         })
     }
 
+    pub(crate) fn check_migration_compatibility(&mut self) -> Result<()> {
+        let option = rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE;
+        let previous = self.db.db_config(option).map_err(sqlite_error)?;
+        self.db.set_db_config(option, true).map_err(sqlite_error)?;
+        match signet_core::migrations::runner::check_compatibility(self) {
+            Err(Error::Sqlite { code, .. })
+                if matches!(
+                    code & 0xff,
+                    rusqlite::ffi::SQLITE_CORRUPT | rusqlite::ffi::SQLITE_NOTADB
+                ) => {}
+            result => {
+                result?;
+            }
+        }
+        self.db
+            .set_db_config(option, previous)
+            .map_err(sqlite_error)?;
+        Ok(())
+    }
+
+    pub fn register_search_functions(&self) -> Result<()> {
+        crate::phrase_counts::register(unsafe { self.db.handle() })
+    }
+
     pub fn cursor(&mut self, sql: &str, params: Params<'_>) -> Result<u64> {
         let statement = self.db.prepare(sql).map_err(sqlite_error)?;
         if !statement.readonly() {
@@ -1120,6 +1144,10 @@ impl Connection for Sqlite {
             scope.started.elapsed().as_millis() * 2 < u128::from(scope.budget.deadline_ms)
                 && scope.work.load(Relaxed).saturating_mul(2) < scope.budget.max_work_units
         })
+    }
+
+    fn tokenizer(&mut self) -> Result<Box<dyn signet_core::Tokenizer>> {
+        crate::tokenizer::unicode61(unsafe { self.db.handle() })
     }
 
     fn is_autocommit(&self) -> bool {

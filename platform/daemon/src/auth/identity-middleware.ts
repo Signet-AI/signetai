@@ -100,6 +100,7 @@ export function createIdentityMiddleware(config: AuthConfig, secret: Buffer | nu
 		"/api/auth/sso/start",
 		"/api/auth/sso/callback",
 	]);
+	const passwordPaths = new Set(["/api/auth/password", "/api/auth/identity/link", "/api/auth/identity/unlink"]);
 	function admit(limiter: AuthRateLimiter, key: string, c: Context): boolean {
 		const result = limiter.check(key);
 		if (!result.allowed) {
@@ -352,7 +353,7 @@ export function createIdentityMiddleware(config: AuthConfig, secret: Buffer | nu
 				return failure(c, new IdentityError(429, "rate_limit"));
 			if (
 				c.req.method === "POST" &&
-				c.req.path === "/api/auth/password" &&
+				passwordPaths.has(c.req.path) &&
 				(!admit(ipLimits, `${c.req.path}:${rateLimitClientAddress(c) ?? "unknown"}`, c) ||
 					!admit(pairLimits, JSON.stringify([p.userId ?? `${p.credential.kind}:${p.credential.id}`]), c))
 			)

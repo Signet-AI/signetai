@@ -17,6 +17,7 @@ import {
 	DEFAULT_DISCORD_DESKTOP_CACHE_PATH,
 	execFileHidden as execFile,
 	LEGACY_OBSIDIAN_CHUNK_SOURCE_TYPE,
+	loadSourceRemovals,
 	loadSourcesConfig,
 	markSourceIndexed,
 	normalizePublicWebUrl,
@@ -41,7 +42,7 @@ import {
 } from "../../sources/providers/native-memory/provider";
 import { jsonBody } from "../server/request-body";
 import { SOURCE_OPERATION_IN_PROGRESS_ERROR } from "../../sources/lifecycle/deletion-lock";
-import { type SourceIndexJob, type SourceRuns, sourceRuns } from "../../sources/lifecycle/source-runs";
+import { type SourceIndexJob, type SourceRuns, failureOf, sourceRuns } from "../../sources/lifecycle/source-runs";
 import { admitSourceIndex, sourceRunAgent } from "../../sources/lifecycle/source-index";
 import {
 	isSourceGenerationTombstoned,
@@ -755,7 +756,15 @@ export function registerSourcesRoutes(app: Hono, deps: RegisterSourcesRoutesDeps
 		const sourceId = c.req.param("sourceId") ?? "";
 		const writeScope = resolveSourceWriteIdentity(c);
 		if (!writeScope.ok) return c.json({ error: writeScope.error }, 403);
-		const source = findConfiguredSource(sourceId, agentsDir, writeScope.identity.agentId, { includeTombstoned: true });
+		let source = findConfiguredSource(sourceId, agentsDir, writeScope.identity.agentId, { includeTombstoned: true });
+		if (source === undefined) {
+			const unreadable = await failureOf(() => {
+				source = loadSourceRemovals(agentsDir).find(
+					(removal) => removal.source.id === sourceId && removal.agentId === writeScope.identity.agentId,
+				)?.source;
+			});
+			if (unreadable !== undefined) return c.json({ error: unreadable }, 500);
+		}
 		if (source === undefined || (source.writeIdentity && source.writeIdentity.agentId !== writeScope.identity.agentId))
 			return c.json({ error: "Source not found" }, 404);
 		if (legacySourceMutationDenied(c, source)) return c.json({ error: "permission", required: "admin" }, 403);
@@ -773,7 +782,7 @@ export function registerSourcesRoutes(app: Hono, deps: RegisterSourcesRoutesDeps
 			purgeNativeSource: deps.purgeNativeSource,
 			drainMs: deps.runDrainMs,
 		});
-		if (removal.status === "busy") return c.json({ error: removal.error }, 409);
+		if ("error" in removal) return c.json({ error: removal.error }, removal.status === "busy" ? 409 : 500);
 		const body = {
 			source: publicSource(source, Boolean(c.get("organization"))),
 			purged: removal.purged,

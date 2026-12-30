@@ -1683,6 +1683,25 @@ fn attach_remember_transcript(
         && (authority.local()
             || authority.has(crate::isolation_contract::IsolationPermission::Admin));
     let captured = captured.as_deref().unwrap_or(permit.now());
+    let head = tx.query("SELECT turn_storage,turn_revision,turn_staging,content_hash,turn_storage=0 AND octet_length(content)>0 AS whole_text,turn_storage=2 AND turn_revision=0 AS unpublished,
+        (?3 OR project IS ?4) AND (speaker_user_id IS NULL OR speaker_user_id=?5) AS permitted FROM session_transcripts WHERE agent_id=?1 AND session_key=?2",
+        Params::Positional(&[scope.agent_id.as_str().into(),key.into(),Value::Integer(i64::from(allow_move)),text(scope.project.as_deref()),text(author.user_id.as_deref())]))?;
+    if row_int(&head, "whole_text") != Some(1) {
+        if row_int(&head, "unpublished") == Some(0) && row_int(&head, "permitted") != Some(1) {
+            return Err(foreign_transcript());
+        }
+        let staged = transcript
+            .staged
+            .as_ref()
+            .filter(|staged| staged.generation == generation)
+            .ok_or(Error::TranscriptStageRequired)?;
+        publish_staged_transcript(tx, &scope.agent_id, key, &head, staged, captured)?;
+        tx.execute(
+            "UPDATE session_transcripts SET harness=?3,project=COALESCE(?4,project),compartment_id=?5,speaker_user_id=COALESCE(speaker_user_id,?6) WHERE agent_id=?1 AND session_key=?2",
+            Params::Positional(&[scope.agent_id.as_str().into(),key.into(),transcript.harness.as_str().into(),text(scope.project.as_deref()),nullable_compartment(compartment),text(author.user_id.as_deref())]),
+        )?;
+        return Ok(());
+    }
     let result = tx.query("INSERT INTO session_transcripts(session_key,content,harness,project,agent_id,created_at,updated_at,content_hash,speaker_user_id,compartment_id)
         VALUES(?1,?2,?3,?4,?5,?6,?6,?7,?8,?9)
         ON CONFLICT(agent_id,session_key) DO UPDATE SET content=excluded.content,harness=excluded.harness,content_hash=excluded.content_hash,
@@ -1694,10 +1713,50 @@ fn attach_remember_transcript(
         RETURNING session_key",Params::Positional(&[key.into(),content.into(),transcript.harness.as_str().into(),text(scope.project.as_deref()),
         scope.agent_id.as_str().into(),captured.into(),sha256(content).into(),text(author.user_id.as_deref()),nullable_compartment(compartment),Value::Integer(i64::from(allow_move))]))?;
     if result.is_empty() {
-        return Err(Error::Conflict(
-            "this session's transcript belongs to another project".into(),
-        ));
+        return Err(foreign_transcript());
     }
+    Ok(())
+}
+
+fn foreign_transcript() -> Error {
+    Error::Conflict("this session's transcript belongs to another project".into())
+}
+
+fn publish_staged_transcript(
+    tx: &mut Tx<'_>,
+    agent: &str,
+    key: &str,
+    head: &crate::Rows,
+    staged: &StagedTranscript,
+    at: &str,
+) -> Result<()> {
+    let size = |n: u64| {
+        i64::try_from(n).map_err(|_| Error::Invalid("Invalid staged transcript size".into()))
+    };
+    let revision = size(staged.revision)?;
+    let progress = format!("{}:{}", staged.token, staged.batch_count);
+    if row_int(head, "turn_storage") != Some(1) && row_int(head, "unpublished") != Some(1)
+        || row_int(head, "turn_revision") != Some(revision)
+        || row_text(head, "turn_staging") != Some(progress.as_str())
+    {
+        return Err(Error::TranscriptStageRequired);
+    }
+    if staged.batch_count == 0 {
+        tx.execute(
+            "UPDATE session_transcripts SET turn_staging=NULL WHERE agent_id=? AND session_key=?",
+            Params::Positional(&[agent.into(), key.into()]),
+        )?;
+        return Ok(());
+    }
+    let hash = sha256(&format!(
+        "{}\0{}",
+        row_text(head, "content_hash").unwrap_or_default(),
+        staged.change
+    ));
+    tx.execute(
+        "UPDATE session_transcripts SET turn_storage=1,turn_revision=?3,turn_staging=NULL,turn_canceled=0,turn_count=?4,content_bytes=?5,content_hash=?6,updated_at=?7,completed_at=NULL WHERE agent_id=?1 AND session_key=?2",
+        Params::Positional(&[agent.into(),key.into(),(revision + 1).into(),size(staged.turn_count)?.into(),size(staged.bytes)?.into(),hash.into(),at.into()]),
+    )?;
     Ok(())
 }
 

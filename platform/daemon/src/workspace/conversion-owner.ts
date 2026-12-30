@@ -318,7 +318,7 @@ export async function commitConversion(plan: CommitPlan): Promise<void> {
 			},
 			{
 				...statement(
-					"UPDATE organization SET name=?,claimed_at=?,claimed_by=?,setup_token_hash=NULL,legacy_key_deadline=NULL,organization_agent_id=?,conversion_job_id=?,agent_model='personal',updated_at=? WHERE id=1 AND claimed_at IS NULL AND setup_token_hash=?",
+					"UPDATE organization SET name=?,claimed_at=?,claimed_by=?,setup_token_hash=NULL,password_login=1,require_sso=0,legacy_key_deadline=NULL,organization_agent_id=?,conversion_job_id=?,agent_model='personal',updated_at=? WHERE id=1 AND claimed_at IS NULL AND setup_token_hash=?",
 					[plan.organizationName, now, claimant.id, plan.organizationAgentId, plan.jobId, now, plan.setupTokenHash],
 				),
 				requireChanges: true,

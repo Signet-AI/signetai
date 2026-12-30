@@ -35,7 +35,7 @@ mod scope_cache;
 pub mod storage;
 
 pub use error::{Error, Result};
-pub use storage::{Changes, Connection, Params, Rows, Value};
+pub use storage::{Changes, Connection, Params, Rows, TokenVisitor, Tokenizer, Value};
 pub mod cli_telemetry;
 mod integrity_index;
 pub mod integrity_ops;
@@ -46,3 +46,5 @@ pub mod offline_store;
 pub mod offline_vector;
 pub mod shard_ops;
 pub mod startup_recovery;
+mod transcript_sql;
+mod turn_text;

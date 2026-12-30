@@ -32,7 +32,7 @@ export interface ImportAdmissionScope {
 export class DbOwnedImportAdmissionLedger implements ImportLedger {
 	constructor(
 		private readonly accessor: DbAccessor,
-		private readonly scope: ImportAdmissionScope,
+		readonly scope: ImportAdmissionScope,
 	) {}
 	private async request<T>(request: DbOwnerRequest, operation: string): Promise<T> {
 		return runDbOwnerDomainOperation(this.accessor, {

@@ -9,13 +9,13 @@ export async function chooseSetupEntry(): Promise<{ host?: boolean; publicUrl?: 
 			{ value: "join", label: "Join an organization", hint: "Sign in without changing your personal workspace" },
 		],
 	});
-	if (isCancel(choice)) throw new SignetError("Setup cancelled; no workspace was changed", "cancelled");
+	if (isCancel(choice)) throw new SignetError("Setup canceled; no workspace was changed", "canceled");
 	if (choice === "personal") return {};
 	const url = await text({
 		message: choice === "host" ? "Public URL for this organization instance" : "Organization instance URL",
 		placeholder: "https://signet.example.com",
 		validate: (value) => (value?.trim() ? undefined : "Enter an instance URL"),
 	});
-	if (isCancel(url)) throw new SignetError("Setup cancelled; no workspace was changed", "cancelled");
+	if (isCancel(url)) throw new SignetError("Setup canceled; no workspace was changed", "canceled");
 	return choice === "host" ? { host: true, publicUrl: url } : { join: url };
 }

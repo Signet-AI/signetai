@@ -57,6 +57,7 @@ const ACCEPTED = {
 	reopen: REOPEN,
 	dashboard: DASHBOARD,
 	installed: INSTALLED,
+	manifest: INSTALLED,
 	adopt: ADOPT,
 	fresh: [
 		...ADOPT,
@@ -109,6 +110,10 @@ const REFUSALS = {
 	installed: [
 		"on an existing installation",
 		"Nothing was changed. Run signet setup to change the agent name or providers in the dashboard, or set daemon.url in agent.yaml to use a remote daemon.",
+	],
+	manifest: [
+		"on an existing workspace",
+		"Nothing was changed. Run setup without them, then change these settings in the dashboard or agent.yaml.",
 	],
 	adopt: [
 		"on a directory that already has agent files",

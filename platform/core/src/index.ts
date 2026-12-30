@@ -469,7 +469,9 @@ export {
 	DEFAULT_NOTION_MAX_PAGES,
 	MAX_NOTION_MAX_PAGES,
 	getAgentsDir,
+	getSourceRemovalsPath,
 	getSourcesConfigPath,
+	loadSourceRemovals,
 	loadSourcesConfig,
 	markSourceIndexed,
 	parseDiscordSettings,
@@ -483,6 +485,8 @@ export {
 	saveSourcesConfig,
 } from "./sources-config";
 export type {
+	SourceRemoval,
+	SourceRemovalMarker,
 	AddDiscordSourceInput,
 	AddGitHubSourceInput,
 	AddImportedSourceInput,
@@ -588,7 +592,7 @@ export type {
 	SkillsConfig,
 	SkillsResult,
 } from "./skills";
-export { parseTranscriptSkills } from "./skill-transcript";
+export { parseTranscriptSkills, TranscriptSkillParser } from "./skill-transcript";
 export type { ParsedSkillInvocation } from "./skill-transcript";
 export {
 	chunkContent,
@@ -617,6 +621,7 @@ export {
 	parseYamlDocument,
 	stringifyYamlDocument,
 	yamlProblemAt,
+	updateYamlText,
 	type YamlConfigEditor,
 } from "./yaml";
 export {
@@ -718,7 +723,7 @@ export {
 } from "./signet-installation";
 export { DAEMON_DERIVED_MEMORY_SOURCE_TYPES, isDaemonDerivedMemorySourceType } from "./memory-provenance";
 export { SOURCE_NATIVE_TOPOLOGY_ENTITY_TYPES } from "./ontology-topology";
-export { parseTranscriptMessages, buildExportTranscriptRecord } from "./transcript-export";
+export { parseMessageArray, parseTranscriptMessages, buildExportTranscriptRecord } from "./transcript-export";
 
 export { parseAssistantChatEvent } from "./assistant-chat";
 export type { AssistantChatEvent, AssistantChatMessage } from "./assistant-chat";
@@ -736,6 +741,7 @@ export {
 	bindVectorAdmissionWriters,
 	hasPendingFtsAdmissionRepair,
 	repairFtsAdmissionStepInTx,
+	forgetDeletedTurnWordsInTx,
 	syncEmbeddingCompartment,
 	resetVectorAdmissionProjection,
 	rebuildCompartmentFtsShards,

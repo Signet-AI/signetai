@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 pub(super) const TRANSCRIPT_CURSOR: &str = "purge-transcripts/v2:";
 pub(super) const TRANSCRIPT_ROWS: u32 = 512;
 const TRANSCRIPT_BYTES: i64 = 512 * 1024;
+const TURN_ROWS: i64 = 100;
 
 #[derive(Deserialize, Serialize)]
 enum Position {
@@ -187,6 +188,31 @@ fn plan_page(
     })
 }
 
+fn drain_turns(tx: &mut Tx<'_>, heads: &Value, turn: &mut RepairTurn) -> Result<bool> {
+    tx.execute(
+        "UPDATE session_transcripts SET turn_storage=2,turn_revision=turn_revision+1,turn_staging=NULL,turn_count=0,content_bytes=0
+         WHERE rowid IN (SELECT value FROM json_each(?1)) AND (turn_storage=1 OR (turn_storage=2 AND turn_staging IS NOT NULL))",
+        Params::Positional(std::slice::from_ref(heads)),
+    )?;
+    tx.fts_synchronize_writes()?;
+    loop {
+        let removed = tx.execute(
+            "DELETE FROM session_transcript_turns WHERE id IN (
+               SELECT p.id FROM json_each(?1) wanted CROSS JOIN session_transcripts h ON h.rowid=wanted.value
+               CROSS JOIN session_transcript_turns p ON p.agent_id=h.agent_id AND p.session_key=h.session_key LIMIT ?2)",
+            Params::Positional(&[heads.clone(), TURN_ROWS.into()]),
+        )?;
+        if removed.changes == 0 {
+            return Ok(true);
+        }
+        tx.fts_synchronize_writes()?;
+        turn.spend(TURN_ROWS);
+        if !turn.has_work() {
+            return Ok(false);
+        }
+    }
+}
+
 pub(super) fn purge_transcript_batch(
     tx: &mut Tx<'_>,
     permit: &Permit,
@@ -304,6 +330,11 @@ pub(super) fn purge_transcript_batch(
                     response.artifacts = plan.files.split_off(keys.len());
                     return Ok(response);
                 }
+                cursor
+                    .pending
+                    .as_mut()
+                    .ok_or(Error::AuthorityChanged)?
+                    .after_file = Some(last.clone());
             }
             None if !plan.files.is_empty() => {
                 cursor.pending.get_or_insert(Pending {
@@ -318,9 +349,14 @@ pub(super) fn purge_transcript_batch(
             None if !turn.has_work() => return progress_cursor(tx, permit, status, &cursor),
             None => (),
         }
+        let ids: Value = serde_json::json!(plan.ids).to_string().into();
+        if matches!(cursor.position, Position::Transcripts(_)) && !drain_turns(tx, &ids, &mut turn)?
+        {
+            return progress_cursor(tx, permit, status, &cursor);
+        }
         let deleted = tx.execute(
             &format!("DELETE FROM {table} NOT INDEXED WHERE rowid IN (SELECT value FROM json_each(?2)) AND agent_id=?1"),
-            Params::Positional(&[agent.into(),serde_json::json!(plan.ids).to_string().into()]),
+            Params::Positional(&[agent.into(), ids]),
         )?.changes;
         if deleted != plan.ids.len() as u64 {
             return Err(Error::AuthorityChanged);

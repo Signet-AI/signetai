@@ -1,3 +1,4 @@
+import { indexTranscripts, transcriptPlaces } from "../../../test-support/transcript-evidence";
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { purgeFtsAgentPartitionsInTx } from "@signet/core";
@@ -98,6 +99,13 @@ function seedAgent(db: WriteDb, agent: string): void {
 		"INSERT INTO session_transcripts (session_key, agent_id, content, created_at) VALUES (?, ?, 'transcript', ?)",
 	).run(`${agent}-session`, agent, NOW);
 	db.prepare(
+		"INSERT INTO session_transcripts(session_key,agent_id,content,created_at,turn_storage,turn_revision,turn_count,content_bytes) VALUES (?,?,'',?,1,0,1,19)",
+	).run(`${agent}-rows`, agent, NOW);
+	db.prepare(
+		"INSERT INTO session_transcript_turns(agent_id,session_key,position,revision,role,content) VALUES (?,?,x'80',1,'user',char(10)||'User: rowtranscript')",
+	).run(agent, `${agent}-rows`);
+	db.prepare("UPDATE session_transcripts SET turn_revision=1 WHERE session_key=?").run(`${agent}-rows`);
+	db.prepare(
 		"INSERT INTO session_summaries (id, kind, agent_id, content, earliest_at, latest_at, created_at) VALUES (?, 'session', ?, 'summary', ?, ?, ?)",
 	).run(`${agent}-summary`, agent, NOW, NOW, NOW);
 }
@@ -138,6 +146,8 @@ describe("DELETE /api/agents/:name", () => {
 	beforeEach(async () => {
 		await write((db) => {
 			db.prepare("DELETE FROM org_jobs WHERE kind='agent_purge'").run();
+			db.prepare("UPDATE session_transcripts SET turn_storage = 2 WHERE turn_storage = 1").run();
+			db.prepare("DELETE FROM session_transcript_turns WHERE id > 0").run();
 			for (const table of agentScopedTables(db)) {
 				if (table !== "fts_shard_keys") db.prepare(`DELETE FROM "${table}"`).run();
 			}
@@ -359,11 +369,26 @@ describe("DELETE /api/agents/:name", () => {
 			}
 			db.prepare("UPDATE entities SET mentions = 4 WHERE id = 'keeper-beta'").run();
 		});
+		const partitions = (agent: string) =>
+			write((db) =>
+				db
+					.prepare(
+						"SELECT count(*) AS n FROM fts_shard_members m JOIN fts_shard_keys k ON k.id=m.partition_id WHERE m.base='session_transcript_turns_fts' AND k.agent_id=?",
+					)
+					.get(agent),
+			);
+		await write(indexTranscripts);
+		expect(await partitions("doomed")).toEqual({ n: 1 });
 		const response = await app.request("/api/agents/doomed?purge=true", { method: "DELETE" });
 		expect(response.status).toBe(200);
 		const body = (await response.json()) as { success: boolean; purged: boolean; rows: Record<string, number> };
 		expect(body.success).toBe(true);
 		expect(body.purged).toBe(true);
+		expect(await partitions("doomed")).toEqual({ n: 0 });
+		expect(await partitions("keeper")).toEqual({ n: 1 });
+		expect(
+			await write((db) => transcriptPlaces(db, "rowtranscript").filter((place) => /without|dirty/.test(place))),
+		).toEqual([]);
 		expect(body.rows.memories).toBe(2);
 		expect(body.rows.embeddings).toBe(2);
 		expect(body.rows.entities).toBe(2);

@@ -12,6 +12,7 @@ import {
 	agentMessageReadPredicate,
 	assertWritableDelivery,
 	persistAgentMessage,
+	readdressAgentMessages,
 	reconcileAcpDeliveriesSql,
 } from "./message-owner";
 import { type DbAccessor, getDbAccessor, hasDbAccessor, type ReadDb, type WriteDb } from "../../db/owner/accessor";
@@ -47,6 +48,7 @@ export interface UpsertAgentPresenceInput {
 	readonly project?: string;
 	readonly runtimePath?: "plugin" | "legacy";
 	readonly provider?: string;
+	readonly persistent?: boolean;
 	readonly context?: AgentPresenceContextPatch;
 	readonly contextDefaults?: AgentPresenceContextPatch;
 }
@@ -68,6 +70,7 @@ interface MutableAgentPresence {
 	project?: string;
 	runtimePath?: "plugin" | "legacy";
 	provider?: string;
+	persistent: boolean;
 	startedAt: string;
 	lastSeenAt: string;
 	context?: AgentPresenceContext;
@@ -189,7 +192,9 @@ export interface AcknowledgeAgentMessageResult {
 
 export class AgentMessageNotFoundError extends Error {
 	constructor(messageId: string) {
-		super(`Cross-agent message not found or not visible: ${messageId}`);
+		super(
+			`Cross-agent message not found or not visible: ${messageId}. A message sent to one session needs that session's key.`,
+		);
 		this.name = "AgentMessageNotFoundError";
 	}
 }
@@ -213,6 +218,8 @@ export interface AgentMessageEvent {
 export type CrossAgentEvent = AgentPresenceEvent | AgentMessageEvent;
 
 const PRESENCE_STALE_MS = 4 * 60 * 60 * 1000;
+export const PERSISTENT_PRESENCE_STALE_MS = 6 * 60 * 1000;
+const MAX_CONTINUED_SESSIONS = 10_000;
 const AGENT_MESSAGE_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const DEFAULT_MESSAGE_LIMIT = 100;
 const MAX_MESSAGE_LIMIT = 500;
@@ -221,6 +228,8 @@ const ACP_RELAY_LEASE_MS = 150_000;
 const ACP_MAX_RETRY_ATTEMPTS = 3;
 
 const presenceByKey = new Map<string, MutableAgentPresence>();
+const continuedSessions = new Map<string, string>();
+let presenceTrackedSinceMs = Date.now();
 const subscribers = new Set<(event: CrossAgentEvent) => void>();
 
 function normalizeText(value: string | undefined): string | undefined {
@@ -328,7 +337,8 @@ function prunePresence(nowMs = Date.now()): void {
 	const nowIso = new Date(nowMs).toISOString();
 	for (const [key, presence] of presenceByKey.entries()) {
 		const seenAt = parseIsoTimestamp(presence.lastSeenAt);
-		if (seenAt !== null && nowMs - seenAt <= PRESENCE_STALE_MS) continue;
+		const staleMs = presence.persistent ? PERSISTENT_PRESENCE_STALE_MS : PRESENCE_STALE_MS;
+		if (seenAt !== null && nowMs - seenAt <= staleMs) continue;
 
 		presenceByKey.delete(key);
 		emit({
@@ -355,9 +365,61 @@ function agentForSession(sessionKey: string, namespace: string | undefined): str
 }
 
 function sessionKeysForAgent(agentId: string): readonly string[] {
-	return [...presenceByKey.values()]
-		.filter((presence) => presence.agentId === agentId && presence.sessionKey !== undefined)
-		.map((presence) => presence.sessionKey as string);
+	return [...presenceByKey.values()].flatMap((presence) =>
+		presence.agentId === agentId && presence.sessionKey !== undefined ? [presence.sessionKey] : [],
+	);
+}
+
+function departedSessionsKnown(): boolean {
+	return Date.now() - presenceTrackedSinceMs > PERSISTENT_PRESENCE_STALE_MS;
+}
+
+function belongsToAnotherSession(message: {
+	readonly agentId: string;
+	readonly toSessionKey: string;
+	readonly sessionKey: string | undefined;
+}): boolean {
+	if (message.toSessionKey === message.sessionKey) return false;
+	return !departedSessionsKnown() || presenceByKey.has(sessionPresenceKey(message.agentId, message.toSessionKey));
+}
+
+export function currentSessionKey(sessionKey: string, namespace: string | undefined): string {
+	const agents = namespace ? [namespace] : [...new Set([...presenceByKey.values()].map((entry) => entry.agentId))];
+	const successors = new Set(
+		agents.flatMap((agentId) => {
+			const successor = continuedSessions.get(sessionPresenceKey(agentId, sessionKey));
+			return successor === undefined ? [] : [successor];
+		}),
+	);
+	const [only] = successors;
+	return successors.size === 1 && only !== undefined ? only : sessionKey;
+}
+
+export async function continueAgentSession(input: {
+	readonly agentId: string;
+	readonly fromSessionKey: string;
+	readonly toSessionKey: string;
+}): Promise<void> {
+	const from = normalizeText(input.fromSessionKey);
+	const to = normalizeText(input.toSessionKey);
+	if (!from || !to || from === to) return;
+	const key = sessionPresenceKey(input.agentId, from);
+	if (continuedSessions.get(key) === to) return;
+	const now = new Date().toISOString();
+	const prefix = sessionPresenceKey(input.agentId, "");
+	const earlier = [...continuedSessions].filter(([entry, successor]) => successor === from && entry.startsWith(prefix));
+	for (const [entry] of earlier) continuedSessions.set(entry, to);
+	continuedSessions.delete(sessionPresenceKey(input.agentId, to));
+	removeAgentPresence(from, input.agentId);
+	continuedSessions.set(key, to);
+	try {
+		await readdressAgentMessages({ agentId: input.agentId, from, to, now });
+	} catch (error) {
+		continuedSessions.delete(key);
+		throw error;
+	}
+	const oldest = continuedSessions.keys().next().value;
+	if (continuedSessions.size > MAX_CONTINUED_SESSIONS && oldest !== undefined) continuedSessions.delete(oldest);
 }
 
 export const INACTIVE_TARGET_SESSION = "target session is not active; use toAgentId for durable delivery";
@@ -396,27 +458,28 @@ export function isMessageVisibleToAgent(
 ): boolean {
 	const agentId = normalizeText(options.agentId);
 	const sessionKey = normalizeText(options.sessionKey);
-	if (
-		sessionKey &&
-		message.toSessionKey === sessionKey &&
-		(!message.toSessionAgentId || message.toSessionAgentId === agentId)
-	) {
-		return true;
+	const owner = message.toSessionAgentId;
+	if (message.toSessionKey) {
+		if (message.toSessionKey === sessionKey && (!owner || owner === agentId)) return true;
+		prunePresence();
+		if (
+			agentId &&
+			owner === agentId &&
+			(!sessionKey || !belongsToAnotherSession({ agentId, toSessionKey: message.toSessionKey, sessionKey }))
+		) {
+			return true;
+		}
 	}
 	if (agentId && message.toAgentId === agentId) return true;
-	if (agentId && message.toSessionAgentId === agentId) return true;
-	if (
-		agentId &&
-		message.toSessionKey &&
-		!message.toSessionAgentId &&
-		presenceByKey.has(sessionPresenceKey(agentId, message.toSessionKey))
-	) {
-		return true;
-	}
 	if (options.includeBroadcast !== false && message.broadcast) {
 		return options.includeSent === true || !agentId || message.fromAgentId !== agentId;
 	}
-	return options.includeSent === true && !!agentId && message.fromAgentId === agentId;
+	return (
+		options.includeSent === true &&
+		!!agentId &&
+		message.fromAgentId === agentId &&
+		(!sessionKey || !message.fromSessionKey || message.fromSessionKey === sessionKey)
+	);
 }
 
 export function upsertAgentPresence(input: UpsertAgentPresenceInput): AgentPresence {
@@ -430,6 +493,7 @@ export function upsertAgentPresence(input: UpsertAgentPresenceInput): AgentPrese
 	const project = normalizeText(input.project);
 	const provider = normalizeText(input.provider);
 
+	continuedSessions.delete(key);
 	const existing = presenceByKey.get(key);
 	if (existing) {
 		existing.sessionKey = sessionKey;
@@ -438,6 +502,7 @@ export function upsertAgentPresence(input: UpsertAgentPresenceInput): AgentPrese
 		existing.project = project;
 		existing.runtimePath = input.runtimePath;
 		existing.provider = provider;
+		existing.persistent = input.persistent ?? existing.persistent;
 		existing.lastSeenAt = now;
 		applyPresenceContext(existing, input, now);
 
@@ -460,6 +525,7 @@ export function upsertAgentPresence(input: UpsertAgentPresenceInput): AgentPrese
 		project,
 		runtimePath: input.runtimePath,
 		provider,
+		persistent: input.persistent === true,
 		startedAt: now,
 		lastSeenAt: now,
 	};
@@ -483,6 +549,7 @@ export function touchAgentPresence(
 	contextInput: {
 		readonly context?: AgentPresenceContextPatch;
 		readonly contextDefaults?: AgentPresenceContextPatch;
+		readonly persistent?: boolean;
 	} = {},
 ): AgentPresence | null {
 	const normalized = normalizeText(sessionKey);
@@ -492,6 +559,7 @@ export function touchAgentPresence(
 	if (!presence) return null;
 	const now = new Date().toISOString();
 	presence.lastSeenAt = now;
+	presence.persistent = contextInput.persistent ?? presence.persistent;
 	applyPresenceContext(presence, contextInput, now);
 	return clonePresence(presence);
 }
@@ -610,14 +678,18 @@ function buildMessageQuery(options: ListAgentMessageOptions, now: string): Messa
 	if (agentId) {
 		visibility.push("m.to_agent_id = ?");
 		visibilityArgs.push(agentId);
-		visibility.push("m.to_session_agent_id = ?");
-		visibilityArgs.push(agentId);
 		const activeSessions = sessionKeysForAgent(agentId);
-		if (activeSessions.length > 0) {
+		if (!sessionKey) {
 			visibility.push(
+				"m.to_session_agent_id = ?",
 				`(m.to_session_agent_id IS NULL AND m.to_session_key IN (${activeSessions.map(() => "?").join(", ")}))`,
 			);
-			visibilityArgs.push(...activeSessions);
+			visibilityArgs.push(agentId, ...activeSessions);
+		} else if (departedSessionsKnown()) {
+			visibility.push(
+				`(m.to_session_agent_id = ? AND m.to_session_key NOT IN (${activeSessions.map(() => "?").join(", ")}))`,
+			);
+			visibilityArgs.push(agentId, ...activeSessions);
 		}
 	}
 	if (includeBroadcast) {
@@ -629,8 +701,12 @@ function buildMessageQuery(options: ListAgentMessageOptions, now: string): Messa
 		}
 	}
 	if (includeSent && agentId) {
-		visibility.push("m.from_agent_id = ?");
-		visibilityArgs.push(agentId);
+		visibility.push(
+			sessionKey
+				? "(m.from_agent_id = ? AND (m.from_session_key IS NULL OR m.from_session_key = ?))"
+				: "m.from_agent_id = ?",
+		);
+		visibilityArgs.push(agentId, ...(sessionKey ? [sessionKey] : []));
 	}
 	const allAgents = options.allAgents === true;
 	if (allAgents) {
@@ -698,8 +774,9 @@ export function buildAgentMessageRow(input: CreateAgentMessageInput): CrossAgent
 
 	const fromAgentId = normalizeText(input.fromAgentId) ?? "default";
 	const toAgentId = normalizeText(input.toAgentId);
-	const toSessionKey = normalizeText(input.toSessionKey);
+	const requestedSessionKey = normalizeText(input.toSessionKey);
 	const namespace = toAgentId ?? (input.sessionTargets === "any" ? undefined : fromAgentId);
+	const toSessionKey = requestedSessionKey && currentSessionKey(requestedSessionKey, namespace);
 	const toSessionAgentId = toSessionKey ? agentForSession(toSessionKey, namespace) : undefined;
 	const broadcast = input.broadcast === true;
 	const deliveryPath = input.deliveryPath ?? "local";
@@ -1060,6 +1137,13 @@ export function acknowledgeAgentMessage(input: AcknowledgeAgentMessageInput): Ac
 		if (row.acknowledged_at) {
 			return { messageId, agentId, acknowledgedAt: row.acknowledged_at, alreadyAcknowledged: true };
 		}
+		if (
+			row.to_session_key !== null &&
+			row.to_session_agent_id === agentId &&
+			belongsToAnotherSession({ agentId, toSessionKey: row.to_session_key, sessionKey })
+		) {
+			throw new AgentMessageNotFoundError(messageId);
+		}
 
 		db.prepare(
 			`INSERT INTO cross_agent_message_receipts (message_id, agent_id, acknowledged_at)
@@ -1098,12 +1182,15 @@ export function clearAllPresence(): number {
 		count++;
 	}
 	presenceByKey.clear();
+	continuedSessions.clear();
+	presenceTrackedSinceMs = Date.now();
 	return count;
 }
 
 export function resetCrossAgentStateForTest(): void {
-	presenceByKey.clear();
 	subscribers.clear();
+	clearAllPresence();
+	presenceTrackedSinceMs = 0;
 	if (!hasDbAccessor()) return;
 	// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withWriteTx migration site
 	getDbAccessor().withWriteTx((db: WriteDb) => {

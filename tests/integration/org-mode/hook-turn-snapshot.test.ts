@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { join } from "node:path";
+import { storedTranscripts, transcriptPlaces } from "../../../platform/daemon/test-support/transcript-evidence";
 import { OrgDaemon } from "./daemon";
 import { closeDbAccessor } from "../../../platform/daemon/src/db/owner/accessor";
 import { dbOwnerCaptureTransition, getDbOwner } from "../../../platform/daemon/src/db/owner/runtime";
@@ -1188,6 +1189,48 @@ test("A21 turn commits release raw staging and idle settlement closes abandoned 
 	}
 }, 180_000);
 
+test("A21 a prompt sent while a snapshot uploads stays behind that snapshot", async () => {
+	const daemon = await OrgDaemon.create();
+	try {
+		const fixture = await Fixture.createIdentity(daemon),
+			user = fixture.user("alice");
+		const session = "prompt-during-upload";
+		const stored = async () => {
+			const response = await request(
+				daemon.origin,
+				`/api/sessions/${session}/transcript?agent_id=${user.agentId}`,
+				user.session,
+			);
+			return response.status === 200 ? text(record(response.body).content) : "";
+		};
+		const first = success(
+			await snapshot(daemon, user.connector, user.agentId, session, "turn", "", "User: before\nAssistant: old reply"),
+			"first snapshot",
+		);
+		await committed(daemon, user.connector, user.agentId, first.transcriptCaptureJobId, "first snapshot committed");
+		const rewritten = "User: before, compacted\nAssistant: new reply";
+		const id = await uploadLarge(daemon, user.connector, user.agentId, session, "codex", Buffer.from(rewritten));
+		success(
+			await request(daemon.origin, "/api/hooks/user-prompt-submit", user.connector, "POST", {
+				agentId: user.agentId,
+				sessionKey: session,
+				harness: "codex",
+				userMessage: "sent during the upload",
+			}),
+			"live prompt",
+		);
+		await until(async () => (await stored()).endsWith("sent during the upload"), "live prompt stored", 60_000);
+		const accepted = success(
+			await deliverUpload(daemon, user.connector, user.agentId, session, "codex", id),
+			"rewritten snapshot",
+		);
+		await committed(daemon, user.connector, user.agentId, accepted.transcriptCaptureJobId, "rewrite committed");
+		assert.equal(await stored(), `${rewritten}\nUser: sent during the upload`);
+	} finally {
+		await daemon.dispose();
+	}
+}, 180_000);
+
 test("A21 replaces a rewritten transcript after a base mismatch", async () => {
 	const daemon = await OrgDaemon.create();
 	try {
@@ -1316,12 +1359,13 @@ test("A21 upload ids cannot be replayed across session, principal, agent or harn
 		);
 		const db = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
 		try {
+			const denied = "(session_key = 'replay-b' OR (agent_id = ? AND session_key = 'replay-a'))";
 			assert.deepEqual(
-				db
-					.prepare(
-						"SELECT COUNT(*) AS count FROM session_transcripts WHERE (session_key = 'replay-b' OR (agent_id = ? AND session_key = 'replay-a')) AND length(content) > 0",
-					)
-					.get(bob.agentId),
+				storedTranscripts(db, denied, bob.agentId).filter((row) => row.content.length > 0),
+				[],
+			);
+			assert.deepEqual(
+				db.prepare(`SELECT COUNT(*) AS count FROM session_transcript_turns WHERE ${denied}`).get(bob.agentId),
 				{ count: 0 },
 			);
 		} finally {
@@ -1403,6 +1447,9 @@ test("A21 hidden context stays out of live tables and hook paths stay host-local
 				}
 			}
 			assert.deepEqual(found, []);
+			assert.notDeepEqual(transcriptPlaces(db, "visible"), []);
+			assert.deepEqual(transcriptPlaces(db, "HIDDENCANARY777"), []);
+			assert.deepEqual(transcriptPlaces(db, "HIDDENCANARY888"), []);
 		} finally {
 			db.close();
 		}

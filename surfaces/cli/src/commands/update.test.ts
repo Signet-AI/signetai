@@ -41,6 +41,7 @@ function makeProgram(
 	},
 ) {
 	const calls: Array<{ path: string; opts?: RequestInit }> = [];
+	const posted: unknown[] = [];
 	const program = new Command();
 	registerUpdateCommands(program, {
 		AGENTS_DIR: workspace,
@@ -48,7 +49,10 @@ function makeProgram(
 		MIN_AUTO_UPDATE_INTERVAL: 300,
 		configureHarnessHooks: async () => {},
 		fetchFromDaemon: async () => null,
-		fetchDaemonResult: async () => daemonResult,
+		fetchDaemonResult: async (_path, opts) => {
+			posted.push(opts?.body);
+			return daemonResult;
+		},
 		getSkillsSourceDir: () => "/tmp/skills",
 		getTemplatesDir: () => "/tmp/templates",
 		connectedHarnesses: async () => [],
@@ -61,7 +65,7 @@ function makeProgram(
 		},
 		syncBuiltinSkills: () => ({ installed: [], updated: [], skipped: [] }),
 	});
-	return { calls, program };
+	return { calls, posted, program };
 }
 
 async function invoke(program: Command, args: string[]): Promise<string> {
@@ -153,6 +157,98 @@ describe("daemon-off update command fallback regressions", () => {
 	});
 });
 
+describe("update install", () => {
+	const available = { updateAvailable: true, latestVersion: "0.211.4" };
+	const run = async (
+		check: Record<string, unknown>,
+		daemonResult?: Extract<DaemonFetchResult<never>, { ok: false }>,
+	) => {
+		const exits: unknown[] = [];
+		process.exit = ((code?: number) => {
+			exits.push(code);
+			throw new Error("exit");
+		}) as typeof process.exit;
+		const { calls, posted, program } = makeProgram(
+			async (path) => (path === "/api/update/run" ? { success: true, message: "Update installed" } : check),
+			undefined,
+			daemonResult,
+		);
+		const spun: string[] = [];
+		const write = process.stderr.write;
+		process.stderr.write = ((chunk: string | Uint8Array) => {
+			spun.push(String(chunk));
+			return true;
+		}) as typeof process.stderr.write;
+		const lines: string[] = [];
+		console.log = ((...values: unknown[]) => lines.push(values.join(" "))) as typeof console.log;
+		console.error = console.log;
+		try {
+			await program.parseAsync(["node", "signet", "update", "install"]).catch((error: unknown) => {
+				if (!(error instanceof Error && error.message === "exit")) throw error;
+			});
+			return {
+				output: `${lines.join("\n")}\n${spun.join("")}`,
+				exits,
+				installed: calls.some((call) => call.path === "/api/update/run"),
+				posted,
+				body: calls.find((call) => call.path === "/api/update/run")?.opts?.body,
+			};
+		} finally {
+			process.stderr.write = write;
+		}
+	};
+
+	test("a failed check exits nonzero with the reason and installs nothing (#2566)", async () => {
+		const { output, exits, installed } = await run({
+			updateAvailable: false,
+			latestVersion: null,
+			checkError: "npm 503",
+		});
+
+		expect(exits).toEqual([1]);
+		expect(output).toContain("Could not check for updates: npm 503");
+		expect(output).not.toContain("latest version");
+		expect(installed).toBe(false);
+	});
+
+	test("a failed check still reports an update that waits for a restart", async () => {
+		const { output, exits, installed } = await run({
+			updateAvailable: false,
+			latestVersion: null,
+			checkError: "npm 503",
+			restartRequired: true,
+			pendingVersion: "0.211.4",
+		});
+
+		expect(exits).toEqual([]);
+		expect(output).toContain("Update already installed (v0.211.4)");
+		expect(output).toContain("Could not check for a newer version: npm 503");
+		expect(installed).toBe(false);
+	});
+
+	test.each<[string, Extract<DaemonFetchResult<never>, { ok: false }>, string]>([
+		["an error", { ok: false, reason: "http", status: 502, error: "bad gateway" }, "no update result (bad gateway)"],
+		["no answer in time", { ok: false, reason: "timeout" }, "no update result (timeout)"],
+		["a dropped connection", { ok: false, reason: "offline", refused: false }, "no update result (offline)"],
+	])("%s from the daemon starts no second install", async (_name, result, reason) => {
+		const { output, exits, installed, posted } = await run(available, result);
+
+		expect(exits).toEqual([1]);
+		expect(posted).toEqual([JSON.stringify({ targetVersion: "0.211.4" })]);
+		expect(output).toContain(reason);
+		expect(output).toContain("signet update status");
+		expect(output).not.toContain("Update failed");
+		expect(installed).toBe(false);
+	});
+
+	test("a stopped daemon leaves the install to the CLI", async () => {
+		const { exits, body } = await run(available);
+
+		expect(exits).toEqual([]);
+		expect(body).toBe(JSON.stringify({ targetVersion: "0.211.4" }));
+	});
+});
+
 describe("update refreshes only connected harnesses", () => {
 	test("a disconnected Claude Code stays disconnected after update install", async () => {
 		const {
@@ -187,6 +283,7 @@ describe("update refreshes only connected harnesses", () => {
 			isOhMyPiInstalled: () => false,
 			isPiInstalled: () => false,
 			fetchFromDaemon: async () => null,
+			fetchDaemonResult: async () => ({ ok: false, reason: "offline", refused: true }) as const,
 			getSkillsSourceDir: () => join(workspace, "none"),
 			getTemplatesDir: () => join(workspace, "none"),
 			offline: {

@@ -85,6 +85,18 @@ fn source_ids(value: &str) -> Result<String> {
         .map_err(|err| Error::Invalid(err.to_string()))
 }
 
+fn normalize_body(text: &str) -> String {
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let mut lines: Vec<&str> = text
+        .split('\n')
+        .map(|line| line.trim_end_matches([' ', '\t']))
+        .collect();
+    while lines.last() == Some(&"") {
+        lines.pop();
+    }
+    lines.join("\n")
+}
+
 fn read_source(
     tx: &mut Tx<'_>,
     agent: &str,
@@ -116,7 +128,7 @@ fn read_source(
             "session_transcripts",
             "session_key",
             "'transcript' AS source_type, NULL AS evidence_meta, source_id AS external_id, completed_at IS NOT NULL AS complete",
-            "session_key IN (SELECT value FROM json_each(?))",
+            "s.turn_storage IN (0,1) AND session_key IN (SELECT value FROM json_each(?))",
             "COALESCE(completed_at,updated_at,created_at) DESC,created_at DESC",
         ),
         "summary" => (
@@ -141,7 +153,18 @@ fn read_source(
         ..ScopeColumns::default()
     };
     let predicate = read_scope_sql("s", scope, &cols)?;
-    let mut args = vec![agent.into()];
+    let (body, mut args) = match kind {
+        "artifact" => {
+            let session = read_scope_sql("copied", scope, &cols)?;
+            (
+                crate::transcript_sql::artifact_text("s", &session.sql),
+                session.params,
+            )
+        }
+        "transcript" => (crate::transcript_sql::text("s"), Vec::new()),
+        _ => ("s.content".into(), Vec::new()),
+    };
+    args.push(agent.into());
     args.extend(predicate.params);
     if kind == "artifact" {
         args.push(suffix.into());
@@ -152,7 +175,7 @@ fn read_source(
         reference
     })?;
     args.push(ids.into());
-    let rows = tx.query(&format!("SELECT s.{id} AS evidence_id,s.content,{selected} FROM {table} s WHERE s.agent_id=?{} AND {condition} ORDER BY {order} LIMIT 1", predicate.sql), Params::Positional(&args))?;
+    let rows = tx.query(&format!("SELECT s.{id} AS evidence_id,{body} AS content,{selected} FROM {table} s WHERE s.agent_id=?{} AND {condition} ORDER BY {order} LIMIT 1", predicate.sql), Params::Positional(&args))?;
     if rows.first("complete").and_then(Value::as_i64) != Some(1) {
         return Ok(None);
     }
@@ -162,8 +185,14 @@ fn read_source(
     };
     let transcript = field("source_type") == Some("transcript");
     let mut text = if transcript {
+        let copy;
         sanitize(
-            content,
+            if kind == "artifact" {
+                copy = normalize_body(content);
+                &copy
+            } else {
+                content
+            },
             field("external_id").is_some_and(|v| kind != "artifact" || !trim(v).is_empty()),
         )?
     } else {

@@ -6,7 +6,12 @@ import { addImportedSource, markSourceIndexed, removeSourceIfGeneration, resolve
 import { resolveDaemonAgentId } from "../../agents/identity/agent-id";
 import { requireWriteAuthor, type WriteAuthor } from "../../auth/audit-owner";
 import { getDbAccessor, runWriteTxAsync } from "../../db/owner/accessor";
-import { IMPORT_MAX_BATCH_BYTES, IMPORT_MAX_FILE_BYTES, normalizeImportedFile } from "./normalizer";
+import {
+	IMPORT_MAX_BATCH_BYTES,
+	IMPORT_MAX_FILE_BYTES,
+	type NormalizedImport,
+	normalizeImportedFile,
+} from "./normalizer";
 import { markImportedSourceUnsupported } from "../lifecycle/imported-lifecycle";
 import {
 	type ImportExtractionOutcome,
@@ -18,6 +23,7 @@ import { indexExternalMemoryArtifact } from "../lifecycle/memory-lineage";
 import { enqueueDreamingAttentionInTx } from "../../dreaming/passes/attention";
 import { indexSourceArtifactStructureInTx } from "../lifecycle/artifact-graph";
 import { purgeSourceOwnedRowsInTx } from "../lifecycle/purge";
+import { leaseSourceMutation } from "../lifecycle/source-removal";
 
 export type ImportDuplicateMode = "skip" | "replace" | "reimport";
 
@@ -103,6 +109,42 @@ export async function importDocument(input: DocumentImportInput): Promise<Docume
 		newGeneration: duplicateMode !== "skip",
 		workspaceRoot: agentsDir,
 	});
+	const release = leaseSourceMutation(identity.sourceId, agentsDir);
+	if (typeof release !== "function")
+		return {
+			status: { fileName: input.fileName, status: "failed", error: release.error, retryable: true },
+			persistedBytes,
+		};
+	try {
+		return await storeDocument(input, normalized.value, {
+			agentsDir,
+			agentId,
+			duplicateMode,
+			identity,
+			persistedBytes,
+		});
+	} finally {
+		release();
+	}
+}
+
+async function storeDocument(
+	input: DocumentImportInput,
+	document: NormalizedImport,
+	{
+		agentsDir,
+		agentId,
+		duplicateMode,
+		identity,
+		persistedBytes,
+	}: {
+		readonly agentsDir: string;
+		readonly agentId: string;
+		readonly duplicateMode: ImportDuplicateMode;
+		readonly identity: Awaited<ReturnType<typeof resolveImportSourceIdentity>>;
+		readonly persistedBytes: number;
+	},
+): Promise<DocumentImportResult> {
 	const duplicateSource = identity.duplicate;
 	const replacedSource = duplicateMode === "replace" ? duplicateSource : undefined;
 	const sourceId = identity.sourceId;
@@ -121,12 +163,12 @@ export async function importDocument(input: DocumentImportInput): Promise<Docume
 			writeIdentity: input.author
 				? { agentId, authorUserId: input.author.userId, authorCredential: input.author.credential }
 				: undefined,
-			fileName: normalized.value.fileName,
+			fileName: document.fileName,
 			classificationKey: identity.classificationKey,
 			contentRegistry: true,
 			duplicateSourceId: duplicateSource?.id ?? null,
-			contentHash: normalized.value.contentHash,
-			format: normalized.value.format,
+			contentHash: document.contentHash,
+			format: document.format,
 			agentId,
 			duplicateMode: replacedSource === undefined ? duplicateMode : "reimport",
 			sourceId,
@@ -164,47 +206,47 @@ export async function importDocument(input: DocumentImportInput): Promise<Docume
 		};
 
 	try {
-		const sourcePath = `imports/${added.source.id}/${normalized.value.fileName}`;
-		const sourceKind = `source_import_${normalized.value.format}`;
+		const sourcePath = `imports/${added.source.id}/${document.fileName}`;
+		const sourceKind = `source_import_${document.format}`;
 		const now = new Date().toISOString();
 		await indexExternalMemoryArtifact({
 			author: input.author,
 			agentId,
 			sourcePath,
-			sourceKind: normalized.value.format === "json" ? "source_import_json_projection" : sourceKind,
+			sourceKind: document.format === "json" ? "source_import_json_projection" : sourceKind,
 			harness: "dashboard-import",
-			content: normalized.value.content,
+			content: document.content,
 			sourceMtimeMs: Date.now(),
 			capturedAt: now,
 			sourceId: added.source.id,
-			sourceRoot: normalized.value.fileName,
-			sourceExternalId: normalized.value.contentHash,
-			sourceMeta: normalized.value.sourceMeta,
+			sourceRoot: document.fileName,
+			sourceExternalId: document.contentHash,
+			sourceMeta: document.sourceMeta,
 		});
-		if (normalized.value.format === "json")
+		if (document.format === "json")
 			await indexExternalMemoryArtifact({
 				author: input.author,
 				agentId,
 				sourcePath: `${sourcePath}#canonical`,
 				sourceKind: "source_import_json_canonical",
 				harness: "dashboard-import",
-				content: normalized.value.canonicalContent ?? normalized.value.content,
+				content: document.canonicalContent ?? document.content,
 				sourceMtimeMs: Date.now(),
 				capturedAt: now,
 				sourceId: added.source.id,
-				sourceRoot: normalized.value.fileName,
-				sourceExternalId: normalized.value.contentHash,
-				sourceMeta: { ...normalized.value.sourceMeta, representation: "structured-json-canonical" },
+				sourceRoot: document.fileName,
+				sourceExternalId: document.contentHash,
+				sourceMeta: { ...document.sourceMeta, representation: "structured-json-canonical" },
 			});
 		const extraction = await runWriteTxAsync(getDbAccessor(), (db) => {
 			const result = indexSourceArtifactStructureInTx(db, {
 				agentId,
 				sourceId: added.source.id,
 				sourceKind,
-				sourceRoot: normalized.value.fileName,
+				sourceRoot: document.fileName,
 				sourcePath,
-				displayName: normalized.value.fileName,
-				content: normalized.value.content,
+				displayName: document.fileName,
+				content: document.content,
 			});
 			persistImportedSourceOutcomeInTx(db, {
 				agentId,
@@ -214,7 +256,7 @@ export async function importDocument(input: DocumentImportInput): Promise<Docume
 			});
 			return result;
 		});
-		for (const chunk of normalized.value.searchChunks) {
+		for (const chunk of document.searchChunks) {
 			const rowStart = typeof chunk.sourceMeta.rowStart === "number" ? chunk.sourceMeta.rowStart : 0;
 			const rowEnd = typeof chunk.sourceMeta.rowEnd === "number" ? chunk.sourceMeta.rowEnd : rowStart;
 			await indexExternalMemoryArtifact({
@@ -227,9 +269,9 @@ export async function importDocument(input: DocumentImportInput): Promise<Docume
 				sourceMtimeMs: Date.now(),
 				capturedAt: now,
 				sourceId: added.source.id,
-				sourceRoot: normalized.value.fileName,
-				sourceExternalId: normalized.value.contentHash,
-				sourceMeta: { ...normalized.value.sourceMeta, ...chunk.sourceMeta },
+				sourceRoot: document.fileName,
+				sourceExternalId: document.contentHash,
+				sourceMeta: { ...document.sourceMeta, ...chunk.sourceMeta },
 			});
 		}
 		await runWriteTxAsync(getDbAccessor(), (db) => {
@@ -257,7 +299,7 @@ export async function importDocument(input: DocumentImportInput): Promise<Docume
 				fileName: input.fileName,
 				status: "imported",
 				sourceId: added.source.id,
-				format: normalized.value.format,
+				format: document.format,
 				duplicate: added.duplicate,
 				extraction: { documentEntityId: extraction.documentEntityId },
 			},

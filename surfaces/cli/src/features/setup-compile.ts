@@ -15,7 +15,6 @@ import {
 	readErr,
 	readHarnesses,
 	readRecord,
-	readString,
 } from "./setup-shared.js";
 
 const DEFAULT_OPENAI_COMPATIBLE_ENDPOINT = "http://127.0.0.1:1234/v1";
@@ -82,9 +81,8 @@ export function resolveExtraction(
 	};
 }
 
-function resolveEmbedding(existing: Record<string, unknown>, flags: SetupFlags): Record<string, unknown> {
-	const current = readString(existing.provider);
-	const provider = flags.embeddingProvider ?? current ?? "native";
+function resolveEmbedding(flags: SetupFlags): Record<string, unknown> {
+	const provider = flags.embeddingProvider ?? "native";
 	const given = flags.embeddingModel;
 	const fixed = FIXED_EMBEDDING_MODELS[provider];
 	if (given && fixed && !fixed.includes(given)) {
@@ -94,11 +92,9 @@ function resolveEmbedding(existing: Record<string, unknown>, flags: SetupFlags):
 			"Nothing was changed.",
 		);
 	}
-	if (provider === current && (!given || given === existing.model)) return existing;
 	if (provider === "none") return { provider };
 	const model = given ?? DEFAULT_EMBEDDING_MODELS[provider] ?? FALLBACK_EMBEDDING_MODEL;
-	const kept = current === null || provider === current ? existing : {};
-	return { ...kept, provider, model, dimensions: getEmbeddingDimensions(model) };
+	return { provider, model, dimensions: getEmbeddingDimensions(model) };
 }
 
 export function identitySection(preset: IdentityPresetName): Record<string, unknown> {
@@ -106,46 +102,20 @@ export function identitySection(preset: IdentityPresetName): Record<string, unkn
 	return { preset, startup: { load: startup }, special };
 }
 
-const RETIRED_ROUTING_KEYS = [
-	"extractionProvider",
-	"extractionModel",
-	"extractionEndpoint",
-	"extractionBaseUrl",
-	"extractionFallbackProvider",
-	"extractionCommand",
-];
-const RETIRED_EXTRACTION_KEYS = ["provider", "model", "endpoint", "baseUrl", "base_url", "fallbackProvider", "command"];
-
-function omit(record: Record<string, unknown>, keys: readonly string[]): Record<string, unknown> {
-	return Object.fromEntries(Object.entries(record).filter(([key]) => !keys.includes(key)));
-}
-
-function withoutRetiredRouting(memory: Record<string, unknown>): Record<string, unknown> {
-	if (!Object.hasOwn(memory, "pipelineV2")) return memory;
-	const pipelineV2 = omit(readRecord(memory.pipelineV2), RETIRED_ROUTING_KEYS);
-	if (Object.hasOwn(pipelineV2, "extraction"))
-		pipelineV2.extraction = omit(readRecord(pipelineV2.extraction), RETIRED_EXTRACTION_KEYS);
-	return { ...memory, pipelineV2 };
-}
-
 export function compileSettingsPatch(existing: Record<string, unknown>, flags: SetupFlags): Record<string, unknown> {
 	const patch: Record<string, unknown> = {};
 	for (const key of ["name", "description"] as const) {
 		const value = flags[key];
 		if (value === undefined) continue;
-		patch.agent = { ...readRecord(patch.agent ?? existing.agent), [key]: value };
-		if (Object.hasOwn(existing, key)) patch[key] = value;
+		patch.agent = { ...readRecord(patch.agent), [key]: value };
 	}
-	if (flags.networkMode) patch.network = { ...readRecord(existing.network), mode: flags.networkMode };
-	if (flags.remoteUrl) patch.daemon = { ...readRecord(existing.daemon), url: flags.remoteUrl };
+	if (flags.networkMode) patch.network = { mode: flags.networkMode };
+	if (flags.remoteUrl) patch.daemon = { url: flags.remoteUrl };
 	if (flags.harnesses) patch.harnesses = [...new Set([...readHarnesses(existing.harnesses), ...flags.harnesses])];
 	if (flags.identityPreset) patch.identity = identitySection(flags.identityPreset);
-	if (flags.embeddingProvider || flags.embeddingModel)
-		patch.embedding = resolveEmbedding(readRecord(existing.embedding), flags);
-	if (flags.extractionProvider && Object.hasOwn(existing, "memory"))
-		patch.memory = withoutRetiredRouting(readRecord(existing.memory));
+	if (flags.embeddingProvider || flags.embeddingModel) patch.embedding = resolveEmbedding(flags);
 	if (flags.dreamingEnabled) {
-		const memory = readRecord(patch.memory ?? existing.memory);
+		const memory = readRecord(existing.memory);
 		patch.memory = {
 			...memory,
 			dreaming: { ...readRecord(memory.dreaming), enabled: true },
@@ -162,7 +132,7 @@ export function compileSettingsPatch(existing: Record<string, unknown>, flags: S
 
 export function compileFreshPlan(flags: SetupFlags, plugins: CorePlugins): SetupPlan {
 	const harnesses = [...(flags.harnesses ?? [])];
-	const embedding = resolveEmbedding({}, flags);
+	const embedding = resolveEmbedding(flags);
 	const identityMode = flags.identityMode ?? "managed";
 	const identityPreset = flags.identityPreset ?? "minimal";
 	const identityFiles = identityMode === "managed" ? IDENTITY_PRESETS[identityPreset] : { startup: [], special: [] };

@@ -882,8 +882,6 @@ pub enum DomainWriteOperation {
     RequeueQuarantinedCaptures(RequeueQuarantinedCapturesPayload),
     #[serde(rename = "capture.retryDead")]
     RetryDeadCapture(RetryDeadCapturePayload),
-    #[serde(rename = "capture.commitLiveTurn")]
-    CommitLiveCaptureTurn(CommitLiveCaptureTurnPayload),
     #[serde(rename = "capture.finish")]
     FinishCaptureJob(FinishCaptureJobPayload),
     #[serde(rename = "capture.fail")]
@@ -1078,8 +1076,6 @@ pub enum DomainOperation {
     RequeueQuarantinedCaptures,
     #[serde(rename = "capture.retryDead")]
     RetryDeadCapture,
-    #[serde(rename = "capture.commitLiveTurn")]
-    CommitLiveCaptureTurn,
     #[serde(rename = "capture.finish")]
     FinishCaptureJob,
     #[serde(rename = "capture.fail")]
@@ -1182,7 +1178,6 @@ route_domain! {
     SettleCaptureUpload => "capture.settleUpload", Scheduler;
     RequeueQuarantinedCaptures => "capture.requeueQuarantined", Admin;
     RetryDeadCapture => "capture.retryDead", Admin;
-    CommitLiveCaptureTurn => "capture.commitLiveTurn", Capture;
     FinishCaptureJob => "capture.finish", Capture;
     FailCaptureJob => "capture.fail", Capture;
     ReleaseCaptureJob => "capture.release", Capture;
@@ -1438,7 +1433,6 @@ impl DomainWriteOperation {
             Self::SettleCaptureUpload(_) => DomainOperation::SettleCaptureUpload,
             Self::RequeueQuarantinedCaptures(_) => DomainOperation::RequeueQuarantinedCaptures,
             Self::RetryDeadCapture(_) => DomainOperation::RetryDeadCapture,
-            Self::CommitLiveCaptureTurn(_) => DomainOperation::CommitLiveCaptureTurn,
             Self::FinishCaptureJob(_) => DomainOperation::FinishCaptureJob,
             Self::FailCaptureJob(_) => DomainOperation::FailCaptureJob,
             Self::ReleaseCaptureJob(_) => DomainOperation::ReleaseCaptureJob,
@@ -1453,10 +1447,4 @@ impl DomainWriteOperation {
     pub fn execute(&self, tx: &mut Tx<'_>, permit: &Permit) -> Result<serde_json::Value> {
         execute_registered(DomainInput::Write(self), tx, permit)
     }
-}
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CommitLiveCaptureTurnPayload {
-    pub outcome: LiveTurnCommit,
 }

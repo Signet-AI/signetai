@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { confirm } from "../lib/prompts.js";
+import { confirm, isPromptCanceled } from "../lib/prompts.js";
 import chalk from "chalk";
 import { editYamlConfigFile, parseRuntimeYaml } from "@signet/core";
 import {
@@ -39,7 +39,7 @@ export async function promptTelemetryConsent(basePath: string): Promise<void> {
 	try {
 		enabled = await confirm({ message: "Send anonymous usage data?", default: false });
 	} catch (error) {
-		if (error instanceof Error && error.name === "ExitPromptError") return;
+		if (isPromptCanceled(error)) return;
 		throw error;
 	}
 	writeTelemetryConsent(basePath, enabled);

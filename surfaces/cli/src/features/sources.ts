@@ -11,6 +11,8 @@ import {
 	addGitHubSource,
 	addNotionSource,
 	addObsidianSource,
+	attempt,
+	loadSourceRemovals,
 	loadSourcesConfig,
 } from "@signet/core";
 import chalk from "chalk";
@@ -396,15 +398,23 @@ export async function addNotionSourceFromCli(options: AddNotionSourceOptions, de
 	console.log(chalk.dim("Not indexed yet: start the daemon with `signet daemon start`, then run this command again."));
 }
 
+export function configuredSources(agentsDir: string): readonly SignetSourceEntry[] {
+	const removals = attempt(() => loadSourceRemovals(agentsDir)) ?? [];
+	return loadSourcesConfig(agentsDir).sources.filter(
+		(source) =>
+			!removals.some((removal) => removal.source.id === source.id && removal.source.generation === source.generation),
+	);
+}
+
 export async function listSources(deps: SourcesDeps): Promise<void> {
-	const config = loadSourcesConfig(deps.agentsDir);
-	if (config.sources.length === 0) {
+	const sources = configuredSources(deps.agentsDir);
+	if (sources.length === 0) {
 		console.log(chalk.dim("No external sources configured."));
 		console.log(chalk.dim("Add an Obsidian vault with `signet sources add obsidian /path/to/vault`."));
 		return;
 	}
 
-	for (const source of config.sources) {
+	for (const source of sources) {
 		const status = source.enabled ? chalk.green("enabled") : chalk.dim("disabled");
 		console.log(`${source.name} ${chalk.dim(`(${source.kind}, ${source.mode}, ${status})`)}`);
 		console.log(chalk.dim(`  id: ${source.id}`));

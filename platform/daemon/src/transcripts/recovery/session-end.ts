@@ -5,6 +5,7 @@ import { isAbsolute, resolve } from "node:path";
 import { isNetworkTranscriptPath } from "../capture/client-file";
 import { logger } from "../../runtime/logging/logger";
 import { markSessionTranscriptCompletedInTx } from "../store/session-transcripts";
+import { transcriptBytesSql, transcriptFilledSql, transcriptReadableSql } from "../store/transcript-reader";
 
 export interface ClearSessionStartRequest {
 	readonly harness: string;
@@ -44,24 +45,24 @@ function getClearRecoveryTranscriptTarget(
 ):
 	| {
 			readonly sessionKey: string;
-			readonly transcript: string;
+			readonly transcriptBytes: number;
 	  }
 	| undefined {
 	const columns = tableColumns(db, "session_transcripts");
 	const incompletePredicate = columns.has("completed_at") ? " AND completed_at IS NULL" : "";
 	const direct = db
 		.prepare(
-			`SELECT content FROM session_transcripts WHERE session_key = ? AND agent_id = ?${incompletePredicate} LIMIT 1`,
+			`SELECT ${transcriptBytesSql("t")} AS bytes FROM session_transcripts t WHERE session_key = ? AND agent_id = ?${incompletePredicate} AND ${transcriptFilledSql("t")} LIMIT 1`,
 		)
-		.get(sessionKey, agentId) as { content: string } | undefined;
-	if (direct?.content.trim()) return { sessionKey, transcript: direct.content };
+		.get(sessionKey, agentId) as { bytes: number } | undefined;
+	if (direct) return { sessionKey, transcriptBytes: direct.bytes };
 
 	const timestampExpr = columns.has("updated_at") ? "COALESCE(updated_at, created_at)" : "created_at";
 	const row = db
 		.prepare(
-			`SELECT session_key, content
-			 FROM session_transcripts
-			 WHERE agent_id = ?
+			`SELECT session_key, ${transcriptBytesSql("t")} AS bytes, ${transcriptFilledSql("t")} AS filled
+			 FROM session_transcripts t
+			 WHERE agent_id = ? AND ${transcriptReadableSql("t")}
 			   AND (? = '' OR harness = ?)
 			   AND (? = '' OR project = ?)
 			   ${incompletePredicate}
@@ -69,10 +70,10 @@ function getClearRecoveryTranscriptTarget(
 			 LIMIT 1`,
 		)
 		.get(agentId, req.harness, req.harness, req.project ?? "", req.project ?? "") as
-		| { session_key: string; content: string }
+		| { session_key: string; bytes: number; filled: number }
 		| undefined;
-	if (!row || row.content.trim().length === 0) return undefined;
-	return { sessionKey: row.session_key, transcript: row.content };
+	if (!row?.filled) return undefined;
+	return { sessionKey: row.session_key, transcriptBytes: row.bytes };
 }
 
 export async function recoverMissingSessionEndOnClearStart(
@@ -92,19 +93,19 @@ export async function recoverMissingSessionEndOnClearStart(
 				if (!completed) {
 					return { skipped: "already-completed" as const, recoveredSessionKey: target.sessionKey };
 				}
-				return { recoveredSessionKey: target.sessionKey, transcriptChars: target.transcript.length };
+				return { recoveredSessionKey: target.sessionKey, transcriptBytes: target.transcriptBytes };
 			},
 			{ siteToken: "db:session-end.recovery.clear", operation: "session-end.clear-recovery" },
 		);
 
-		if ("transcriptChars" in result) {
+		if ("transcriptBytes" in result) {
 			logger.info("hooks", "Recovered missing session-end completion from clear session-start", {
 				harness: req.harness,
 				project: req.project,
 				sessionKey: result.recoveredSessionKey,
 				clearSessionKey: sessionKey,
 				agentId,
-				transcriptChars: result.transcriptChars,
+				transcriptBytes: result.transcriptBytes,
 			});
 			return result.recoveredSessionKey;
 		}

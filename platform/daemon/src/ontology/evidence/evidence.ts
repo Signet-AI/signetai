@@ -1,6 +1,11 @@
 import { redactCredentials } from "@signet/core";
 import type { ReadScope } from "../../recall/scope/read-scope";
-import { type KnowledgeReadDb, knowledgeTableExists as tableExists } from "../graph/hygiene";
+import {
+	type KnowledgeReadDb,
+	knowledgeTableExists as tableExists,
+	readKnowledgeCopy,
+	readKnowledgeTranscript,
+} from "../graph/hygiene";
 
 export interface OntologyEvidenceRef {
 	readonly sourceKind: string | null;
@@ -26,12 +31,6 @@ export interface OntologyEvidenceItem {
 	readonly label: string;
 	readonly excerpt: string;
 	readonly reference: unknown;
-}
-
-interface SessionTranscriptEvidenceRow {
-	readonly session_key: string;
-	readonly content: string;
-	readonly seen_at: string;
 }
 
 interface MemoryArtifactEvidenceRow {
@@ -68,16 +67,6 @@ function readString(record: Readonly<Record<string, unknown>>, key: string): str
 	if (typeof value !== "string") return null;
 	const trimmed = value.trim();
 	return trimmed.length > 0 ? trimmed : null;
-}
-
-async function columnExists(
-	db: KnowledgeReadDb,
-	table: string,
-	column: string,
-	_readScope?: ReadScope,
-): Promise<boolean> {
-	const cols = (await db.prepare(`PRAGMA table_info(${table})`).all()) as ReadonlyArray<Record<string, unknown>>;
-	return cols.some((col) => col.name === column);
 }
 
 function unique(values: readonly (string | null | undefined)[]): string[] {
@@ -163,24 +152,11 @@ async function readSessionTranscriptEvidence(
 	db: KnowledgeReadDb,
 	agentId: string,
 	ref: OntologyEvidenceRef,
-	readScope?: ReadScope,
-): Promise<SessionTranscriptEvidenceRow | null> {
+): Promise<{ readonly sessionKey: string; readonly content: string } | null> {
 	const ids = sourceIdCandidates(ref.sourceId);
 	if (ids.length === 0 || !(await tableExists(db, "session_transcripts"))) return null;
-	const placeholders = ids.map(() => "?").join(", ");
-	const seenExpr = (await columnExists(db, "session_transcripts", "updated_at", readScope))
-		? "COALESCE(updated_at, created_at)"
-		: "created_at";
-	const row = (await db
-		.prepare(
-			`SELECT session_key, content, ${seenExpr} AS seen_at
-			 FROM session_transcripts
-			 WHERE agent_id = ? AND session_key IN (${placeholders})
-			 ORDER BY ${seenExpr} DESC
-			 LIMIT 1`,
-		)
-		.get(agentId, ...ids)) as SessionTranscriptEvidenceRow | undefined;
-	return row ?? null;
+	const transcript = await readKnowledgeTranscript(db, agentId, ids, "updated");
+	return transcript && { sessionKey: transcript.head.session_key, content: transcript.content };
 }
 
 async function readOntologyProposalEvidence(
@@ -238,7 +214,10 @@ async function readMemoryArtifactEvidence(
 			 LIMIT 1`,
 		)
 		.get(...args)) as MemoryArtifactEvidenceRow | undefined;
-	return row ?? null;
+	if (!row) return null;
+	const sessionKey = row.session_key || row.session_id;
+	if (row.source_kind !== "transcript" || row.content !== "" || !sessionKey) return row;
+	return { ...row, content: await readKnowledgeCopy(db, agentId, sessionKey) };
 }
 
 async function readMemoryEvidence(
@@ -303,17 +282,15 @@ export async function resolveOntologyEvidenceRef(
 		};
 	}
 
-	const transcript = sourceLooksLikeTranscript(ref)
-		? await readSessionTranscriptEvidence(db, agentId, ref, readScope)
-		: null;
+	const transcript = sourceLooksLikeTranscript(ref) ? await readSessionTranscriptEvidence(db, agentId, ref) : null;
 	if (transcript !== null) {
 		return {
 			kind: "session_transcript",
 			found: true,
 			sourceKind: ref.sourceKind ?? "transcript",
-			sourceId: transcript.session_key,
+			sourceId: transcript.sessionKey,
 			sourcePath: readScope ? null : ref.sourcePath,
-			label: `transcript:${transcript.session_key}`,
+			label: `transcript:${transcript.sessionKey}`,
 			excerpt: compactExcerpt(transcript.content, ref.quote),
 			reference: readScope ? null : ref.reference,
 		};

@@ -32,7 +32,7 @@ const attributes = await client.getAspectAttributes("entity-id", "aspect-id", {
 | `getTraversalStatus()` | `GET /api/knowledge/traversal/status` | none |
 | `getConstellation()` | `GET /api/knowledge/constellation` | none |
 
-`listKnowledgeEntities` returns `{ items, limit, offset }`. `getPinnedEntities` returns an array of `{ id, name, pinnedAt }`. `minComparisons` defaults to 3.
+`listKnowledgeEntities` returns `{ items, limit, offset }`. `getPinnedEntities` returns an array of `{ id, name, pinnedAt }`. `getEntityHealth` returns an array of `{ entityId, entityName, comparisonCount, winRate, avgMargin, trend }`. `minComparisons` defaults to 3.
 
 ## Cross-agent coordination
 
@@ -58,7 +58,7 @@ if (inbox.items[0]) await client.acknowledgeAgentMessage(inbox.items[0].id, { ag
 | `sendAgentMessage({ toAgentId?, toSessionKey?, type, content, broadcast?, via?, acp? })` | `POST /api/cross-agent/messages` |
 | `acknowledgeAgentMessage(messageId, { agentId?, sessionKey? })` | `POST /api/cross-agent/messages/:messageId/ack` |
 | `retryAgentMessage(messageId, { agentId? })` | `POST /api/cross-agent/messages/:messageId/retry` |
-| `waitForAgentWake({ harness, sessionKey, agentId?, project?, waitMs? })` | `POST /api/cross-agent/wake` |
+| `waitForAgentWake({ harness, sessionKey, agentId?, project?, waitMs?, busy?, persistent?, continuesSessionKey? })` | `POST /api/cross-agent/wake` |
 
 `listAgentMessages` returns `{ items, count, total, unreadCount, limit, offset, hasMore }`. `scope: "all"` requires local mode or an admin token; otherwise the daemon returns HTTP 403.
 

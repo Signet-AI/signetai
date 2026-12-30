@@ -325,7 +325,7 @@ jobs:
             "latest.yml"
           )
           for asset in "${expected[@]}"; do
-            if ! printf '%s\n' "${ASSETS[@]}" | grep -Fxq "$asset"; then
+            if ! grep -Fxq "$asset" < <(printf '%s\n' "${ASSETS[@]}"); then
               echo "::error::Missing release asset: $asset"
               exit 1
             fi

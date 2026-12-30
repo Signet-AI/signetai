@@ -1,7 +1,7 @@
 import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
-import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, mock, setSystemTime } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,12 +10,15 @@ import {
 	acknowledgeAgentMessage,
 	buildAgentMessageRow,
 	claimAcpMessageDelivery,
+	clearAllPresence,
 	completeAcpMessageDelivery,
+	continueAgentSession,
 	isMessageVisibleToAgent,
 	listAgentMessagePage,
 	listAgentMessages,
 	getAgentPresenceForSessionAgent,
 	listAgentPresence,
+	PERSISTENT_PRESENCE_STALE_MS,
 	reconcileAcpDeliveries,
 	relayMessageViaAcp,
 	removeAgentPresence,
@@ -372,6 +375,30 @@ describe("cross-agent messages", () => {
 		).toBe(false);
 	});
 
+	it("delivers a session message only to that session while it is active", async () => {
+		const readScope = { reach: { kind: "all" }, compartments: "all", projects: null } as const;
+		for (const sessionKey of ["sess-target", "sess-other"])
+			upsertAgentPresence({ sessionKey, agentId: "beta", harness: "openclaw" });
+		const message = await createAgentMessage({
+			fromAgentId: "alpha",
+			toSessionKey: "sess-target",
+			toAgentId: "beta",
+			content: "Only for the target session.",
+		});
+		const unread = (sessionKey: string) =>
+			listAgentMessagePage({ readScope, agentId: "beta", sessionKey, unreadOnly: true }).items.map((item) => item.id);
+
+		expect(unread("sess-other")).toEqual([]);
+		expect(() =>
+			acknowledgeAgentMessage({ readScope, messageId: message.id, agentId: "beta", sessionKey: "sess-other" }),
+		).toThrow("not found or not visible");
+		expect(unread("sess-target")).toEqual([message.id]);
+		expect(listAgentMessages({ readScope, agentId: "beta" }).map((item) => item.id)).toEqual([message.id]);
+
+		removeAgentPresence("sess-target", "beta");
+		expect(unread("sess-other")).toEqual([message.id]);
+	});
+
 	it("persists unread messages across DB-owner restarts", async () => {
 		const { createAgentMessageAsync } = await import("./messages");
 		await getDbAccessor().withWriteTxAsync((db) => {
@@ -445,6 +472,93 @@ describe("cross-agent messages", () => {
 		expect(unread.items).toEqual([]);
 		expect(unread.unreadCount).toBe(0);
 		expect(history.items[0]?.acknowledgedAt).toBe(first.acknowledgedAt);
+	});
+});
+
+describe("messages addressed to one session", () => {
+	const readScope = { reach: { kind: "all" }, compartments: "all", projects: null } as const;
+	const inbox = (sessionKey?: string, includeSent = false): string[] =>
+		listAgentMessages({ readScope, agentId: "alpha", sessionKey, includeSent }).map((message) => message.content);
+	const session = (sessionKey: string, persistent = false) =>
+		upsertAgentPresence({ sessionKey, agentId: "alpha", harness: "hermes-agent", persistent });
+	const sendTo = (toSessionKey: string, content: string) =>
+		createAgentMessage({ fromAgentId: "alpha", fromSessionKey: "sender", toSessionKey, content });
+
+	afterEach(() => {
+		setSystemTime();
+	});
+
+	it("reach only that session, and only it can acknowledge them", async () => {
+		for (const key of ["sender", "target", "sibling"]) session(key);
+		const message = await sendTo("target", "for target");
+
+		expect(inbox("target")).toEqual(["for target"]);
+		expect(inbox("sibling")).toEqual([]);
+		expect(inbox()).toEqual(["for target"]);
+		expect(isMessageVisibleToAgent(message, { agentId: "alpha", sessionKey: "sibling" })).toBe(false);
+		for (const sessionKey of ["sibling", undefined]) {
+			expect(() => acknowledgeAgentMessage({ readScope, messageId: message.id, agentId: "alpha", sessionKey })).toThrow(
+				"needs that session's key",
+			);
+		}
+		expect(
+			acknowledgeAgentMessage({ readScope, messageId: message.id, agentId: "alpha", sessionKey: "target" })
+				.alreadyAcknowledged,
+		).toBe(false);
+	});
+
+	it("fall back to the agent's other sessions once the session is gone", async () => {
+		for (const key of ["sender", "target", "sibling"]) session(key);
+		const message = await sendTo("target", "orphaned");
+		removeAgentPresence("target", "alpha");
+
+		const [seen] = listAgentMessages({ readScope, agentId: "alpha", sessionKey: "sibling" });
+		expect(seen).toMatchObject({ content: "orphaned", toSessionKey: "target" });
+		expect(isMessageVisibleToAgent(message, { agentId: "alpha", sessionKey: "sibling" })).toBe(true);
+		expect(isMessageVisibleToAgent(message, { agentId: "beta", sessionKey: "target" })).toBe(false);
+	});
+
+	it("wait for sessions to report back after a daemon restart before falling back", async () => {
+		session("target");
+		await sendTo("target", "sent before restart");
+		const restartedAt = Date.now();
+		clearAllPresence();
+		session("sibling");
+		expect(inbox("sibling")).toEqual([]);
+		expect(inbox("target")).toEqual(["sent before restart"]);
+
+		setSystemTime(new Date(restartedAt + PERSISTENT_PRESENCE_STALE_MS + 1_000));
+		session("sibling");
+		expect(inbox("sibling")).toEqual(["sent before restart"]);
+	});
+
+	it("are refused once a session that polls continuously has stopped polling", async () => {
+		session("target", true);
+		session("quiet");
+		setSystemTime(new Date(Date.now() + PERSISTENT_PRESENCE_STALE_MS + 1_000));
+		await expect(sendTo("target", "nobody home")).rejects.toThrow("target session is not active");
+		expect((await sendTo("quiet", "still here")).toSessionKey).toBe("quiet");
+	});
+
+	it("follow a session whose harness gave it a new key", async () => {
+		for (const key of ["sender", "first", "sibling"]) session(key);
+		await sendTo("first", "sent to the first key");
+		session("second");
+		await continueAgentSession({ agentId: "alpha", fromSessionKey: "first", toSessionKey: "second" });
+		session("third");
+		await continueAgentSession({ agentId: "alpha", fromSessionKey: "second", toSessionKey: "third" });
+
+		expect((await sendTo("first", "sent to a retired key")).toSessionKey).toBe("third");
+		expect(inbox("third")).toEqual(["sent to a retired key", "sent to the first key"]);
+		expect(inbox("sibling")).toEqual([]);
+		expect(getAgentPresenceForSessionAgent("first", "alpha")).toBeNull();
+	});
+
+	it("are listed as sent only for the session that sent them", async () => {
+		for (const key of ["sender", "target", "sibling"]) session(key);
+		await sendTo("target", "outbound");
+		expect(inbox("sender", true)).toEqual(["outbound"]);
+		expect(inbox("sibling", true)).toEqual([]);
 	});
 });
 

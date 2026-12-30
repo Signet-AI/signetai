@@ -1555,13 +1555,17 @@ fn detach_transcript(
             if hard { Admin } else { Forget },
         )?;
     }
-    let mut counts: std::collections::BTreeMap<String, u64> = serde_json::from_str(
+    let stored: serde_json::Map<String, serde_json::Value> = serde_json::from_str(
         receipt
             .first("counts")
             .and_then(Value::as_str)
             .ok_or(Error::AuthorityChanged)?,
     )
     .map_err(|err| Error::Invalid(err.to_string()))?;
+    let mut counts: std::collections::BTreeMap<String, u64> = stored
+        .iter()
+        .filter_map(|(key, value)| Some((key.clone(), value.as_u64()?)))
+        .collect();
     let owns_private = !matches!(
         input.purge,
         Some(TranscriptPurgeAuthority::UserOffboard { .. })
@@ -1577,7 +1581,7 @@ fn detach_transcript(
         }
         let counts =
             serde_json::to_string(&counts).map_err(|err| Error::Invalid(err.to_string()))?;
-        tx.execute("UPDATE session_transcript_deletions SET counts=?4 WHERE agent_id=?1 AND session_key=?2 AND generation=?3 AND phase='cleanup'",
+        tx.execute("UPDATE session_transcript_deletions SET counts=json_patch(counts,?4) WHERE agent_id=?1 AND session_key=?2 AND generation=?3 AND phase='cleanup'",
             Params::Positional(&[agent.into(),session.into(),generation.into(),counts.into()]))?;
         crate::isolation_shards::synchronize_fts_writes_in_tx(tx)?;
         let changed = archived + summaries;
@@ -1790,7 +1794,7 @@ fn detach_transcript(
     }
     let complete = i64::from(changed) < limit;
     let counts = serde_json::to_string(&counts).map_err(|err| Error::Invalid(err.to_string()))?;
-    tx.execute("UPDATE session_transcript_deletions SET counts=?4,phase=CASE WHEN ?5 THEN 'cleanup' ELSE phase END
+    tx.execute("UPDATE session_transcript_deletions SET counts=json_patch(counts,?4),phase=CASE WHEN ?5 THEN 'cleanup' ELSE phase END
         WHERE agent_id=?1 AND session_key=?2 AND generation=?3 AND phase='memories'",Params::Positional(&[agent.into(),session.into(),generation.into(),counts.into(),i64::from(complete).into()]))?;
     crate::isolation_shards::synchronize_fts_writes_in_tx(tx)?;
     Ok(DomainProgress {

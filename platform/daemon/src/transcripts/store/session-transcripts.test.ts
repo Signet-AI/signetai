@@ -5,15 +5,22 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { type DbAccessor, closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
+import type { DbOwnerSubmitOptions } from "../../db/owner/client";
+import type { DbOwnerRequest } from "../../db/owner/protocol";
+import { dbOwnerCleanTurnRows, getDbOwnerForAccessor } from "../../db/owner/runtime";
 import {
 	ensureCanonicalTranscriptHistory,
 	getStoredSessionTranscriptInfoAsync,
+	upsertSessionTranscript,
 	upsertSessionTranscriptAsync,
 } from "./session-transcripts";
 import { captureTranscriptOwned } from "./lifecycle";
 import { appendCanonicalLiveAssistantTurn } from "../capture/capture";
 import { TRANSCRIPT_CAPTURE_SESSION_LIMIT } from "../capture/queue";
 import { canonicalTranscriptPath } from "./jsonl";
+import { isTranscriptReadDb, transcriptTextSql } from "./transcript-reader";
+import { STAGE_ROWS } from "./turn-parts";
+import { appendTranscriptTurn } from "./turn-rows";
 
 let dir = "";
 
@@ -162,14 +169,18 @@ describe("canonical transcript backfill of legacy records", () => {
 });
 
 describe("session transcript live turns", () => {
+	const workspace = process.env.SIGNET_PATH;
 	afterEach(async () => {
 		await closeDbAccessor();
+		if (workspace === undefined) Reflect.deleteProperty(process.env, "SIGNET_PATH");
+		else process.env.SIGNET_PATH = workspace;
 		if (dir) rmSync(dir, { recursive: true, force: true });
 		dir = "";
 	});
 
 	async function init(): Promise<DbAccessor> {
 		dir = mkdtempSync(join(tmpdir(), "signet-session-transcripts-append-"));
+		process.env.SIGNET_PATH = dir;
 		mkdirSync(join(dir, "memory"), { recursive: true });
 		await initTestDbAccessor(join(dir, "memory", "memories.db"));
 		return getDbAccessor();
@@ -261,6 +272,7 @@ describe("session transcript live turns", () => {
 			live: "User: first\nAssistant: Let me check.\ndone",
 			snapshot: split,
 			one: true,
+			keepsLive: true,
 		},
 		{ name: "a multi-line answer it repeats exactly", live: code, snapshot: `User: hello\n${code}`, one: true },
 		{
@@ -268,12 +280,14 @@ describe("session transcript live turns", () => {
 			live: code,
 			snapshot: "User: write it\nAssistant: Here:\nAssistant: ```python def f(): return 1 ```",
 			one: false,
+			adds: "Assistant: Here:\nAssistant: ```python def f(): return 1 ```",
 		},
 		{
 			name: "an answer indented differently",
 			live: code,
 			snapshot: code.replace("    return", "  return"),
 			one: false,
+			adds: code.replace("    return", "  return").replace("User: write it\n", ""),
 		},
 		{
 			name: "the same words in other prompts",
@@ -287,24 +301,98 @@ describe("session transcript live turns", () => {
 			live: "User: first\nAssistant: Let me check.\nall done",
 			snapshot: split,
 			one: false,
+			adds: "Assistant: Let me check.\nAssistant: done",
 		},
-	])("keeps one copy only when the snapshot holds the live turns: $name", async ({ live, snapshot, one }) => {
-		const accessor = await init();
-		for (const transcript of [live, snapshot])
-			await upsertSessionTranscriptAsync(
-				"live-session",
-				transcript,
-				"claude-code",
-				"/repo",
-				"agent-a",
-				undefined,
-				accessor,
-				{ preserveExistingContent: true },
+	])(
+		"keeps one copy only when the snapshot holds the live turns: $name",
+		async ({ live, snapshot, one, adds = snapshot, keepsLive = false }) => {
+			const accessor = await init();
+			for (const transcript of [live, snapshot])
+				await upsertSessionTranscriptAsync(
+					"live-session",
+					transcript,
+					"claude-code",
+					"/repo",
+					"agent-a",
+					undefined,
+					accessor,
+					{ preserveExistingContent: true },
+				);
+			expect((await getStoredSessionTranscriptInfoAsync("live-session", "agent-a", accessor))?.content).toBe(
+				one ? (keepsLive ? live : snapshot) : `${live}\n${adds}`,
 			);
-		expect((await getStoredSessionTranscriptInfoAsync("live-session", "agent-a", accessor))?.content).toBe(
-			one ? snapshot : `${live}\n${snapshot}`,
-		);
-	});
+		},
+	);
+
+	it("writes a transcript of many turns in bounded jobs that maintenance and live turns cannot break", async () => {
+		const accessor = await init();
+		const owner = await getDbOwnerForAccessor(accessor);
+		const submit = owner.submit;
+		const turns = (count: number, word: string) =>
+			Array.from({ length: count }, (_, i) => `${i % 2 ? "Assistant" : "User"}: ${word} ${i}`).join("\n");
+		const batches: number[] = [];
+		const unstaged: unknown[] = [];
+		let landed = 0;
+		const beforePublish = async (sessionKey: string) => {
+			while (!(await dbOwnerCleanTurnRows(owner, null)).done) {}
+			if (landed++ > 0) return;
+			const [head] = await accessor.withReadDbAsync((db) =>
+				db
+					.prepare(
+						"SELECT compartment_id, turn_revision FROM session_transcripts WHERE session_key = ? AND turn_storage = 1",
+					)
+					.all<{ compartment_id: number | null; turn_revision: number }>(sessionKey),
+			);
+			if (!head) return;
+			await accessor.withWriteTxAsync((db) => {
+				if (!isTranscriptReadDb(db)) throw new Error("Expected an owner transaction");
+				const scope = { agentId: "agent-a", sessionKey, compartmentId: head.compartment_id };
+				const at = "2030-01-01T00:00:00.000Z";
+				appendTranscriptTurn(db, scope, head.turn_revision, { role: "user", content: "live" }, at, true);
+			});
+		};
+		Reflect.set(owner, "submit", (request: DbOwnerRequest, options: DbOwnerSubmitOptions) => {
+			if (request.kind === "transcript_turn_stage" && request.input.op === "batch")
+				batches.push(request.input.batch.insert.length + request.input.batch.retire.length);
+			if (request.kind !== "session_transcript_write") return submit(request, options);
+			const handle = (async () => {
+				if (request.input.staged) await beforePublish(request.input.sessionKey);
+				const result = await submit(request, options).result;
+				if (!request.input.staged) unstaged.push(result);
+				return result;
+			})();
+			return {
+				...submit(
+					{ kind: "query", statement: { sql: "SELECT 1", result: "get", readonly: true } },
+					{ ...options, lane: "read" },
+				),
+				result: handle,
+			};
+		});
+		const write = (key: string, text: string, options = {}) =>
+			upsertSessionTranscriptAsync(key, text, "codex", null, "agent-a", undefined, accessor, options);
+		const text = async (key: string) => (await getStoredSessionTranscriptInfoAsync(key, "agent-a", accessor))?.content;
+		try {
+			expect(() =>
+				upsertSessionTranscript("sync", turns(5_000, "first"), "codex", null, "agent-a", undefined, accessor),
+			).toThrow("Transcript turns require staging");
+			expect(await text("sync")).toBeUndefined();
+			landed = 1;
+			expect(await write("new", turns(5_000, "first"))).toBe(true);
+			expect(await text("new")).toBe(turns(5_000, "first"));
+			landed = 0;
+			expect(await write("new", turns(4_000, "changed"))).toBe(true);
+			expect(await text("new")).toBe(`${turns(4_000, "changed")}\nUser: live`);
+			expect(await write("new", turns(3_000, "shorter"), { preserveLongerContent: true })).toBe(true);
+			expect(await text("new")).toBe(`${turns(4_000, "changed")}\nUser: live`);
+		} finally {
+			Reflect.set(owner, "submit", submit);
+		}
+		expect(unstaged).toEqual(["stage", "stage", "written"]);
+		expect(landed).toBeGreaterThan(1);
+		expect(batches.length).toBeGreaterThan(10);
+		expect(Math.max(...batches)).toBeLessThanOrEqual(STAGE_ROWS);
+	}, 60_000);
 
 	const answer = code.slice(code.indexOf("Here:"));
 	it.each([
@@ -415,7 +503,7 @@ describe("session transcript live turns", () => {
 			expect(await stop("owner-session", "claude-code", null, "retried")).toBe(true);
 			const row = await dbOwnerQuery<{ content: string; project: string; agent_id: string }>(
 				ownerStatement(
-					"SELECT content, project, agent_id FROM session_transcripts WHERE session_key = ? AND agent_id = ?",
+					`SELECT ${transcriptTextSql("t")} AS content, project, agent_id FROM session_transcripts t WHERE session_key = ? AND agent_id = ?`,
 					["owner-session", "agent-a"],
 					"get",
 				),
@@ -481,7 +569,9 @@ describe("session transcript live turns", () => {
 		const rows = await accessor.withReadDbAsync(
 			(db) =>
 				db
-					.prepare("SELECT session_key, content FROM session_transcripts WHERE agent_id = ? ORDER BY session_key")
+					.prepare(
+						`SELECT session_key, ${transcriptTextSql("t")} AS content FROM session_transcripts t WHERE agent_id = ? ORDER BY session_key`,
+					)
 					.all("agent-a") as Array<{ session_key: string; content: string }>,
 		);
 		expect(rows).toEqual([

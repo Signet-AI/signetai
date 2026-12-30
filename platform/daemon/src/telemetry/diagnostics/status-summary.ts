@@ -56,7 +56,7 @@ async function readWorkspaceSnapshot(
 			? "NULL"
 			: `(SELECT COUNT(DISTINCT session_key)
    FROM session_transcripts
-   WHERE COALESCE(NULLIF(agent_id, ''), 'default') = ?)`;
+   WHERE COALESCE(NULLIF(agent_id, ''), 'default') = ? AND turn_storage <> 2)`;
 	const inspection = await coreOperation(
 		owner,
 		{

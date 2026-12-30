@@ -282,7 +282,7 @@ import type {
 } from "@signet/core";
 import type { WriteAuthor } from "../../auth/audit-owner";
 import { authoredAuditStatements } from "../../auth/audit-owner";
-import type { DbAccessor, ReadDb, WriteDb } from "../../db/owner/accessor";
+import { prepareTypedStatement, type DbAccessor, type ReadDb, type WriteDb } from "../../db/owner/accessor";
 import { DbOwnerDeadlineError, DbOwnerDiedError } from "../../db/owner/client";
 import {
 	type DbOwnerMaintenance,
@@ -341,7 +341,8 @@ import { createDreamingAgentTools } from "../tools/agent-tools";
 import { enqueueDreamingAttentionInTx, getDreamingAttentionWorkloadDiagnostics } from "./attention";
 import type { DreamingToolCallTrace } from "../operations/capabilities";
 import { DREAMING_CAPABILITY_IDS, dreamingEvidencePageChars, listDreamingAttention } from "../operations/capabilities";
-import { renderDreamingEvidence, sanitizeTranscriptForDreaming } from "../evidence/evidence";
+import { renderDreamingEvidence } from "../evidence/evidence";
+import { sanitizeTranscriptForDreaming } from "../evidence/transcript-text";
 import {
 	deliveredOffsetForSource,
 	evidenceContentSha256,
@@ -2421,6 +2422,7 @@ function writeDreamingTranscriptManifestInTx(
 			agent_id = excluded.agent_id,
 			source_type = excluded.source_type,
 			source_ref = excluded.source_ref,
+			copy_kept = 0,
 			meta_json = excluded.meta_json,
 			compartment_id = excluded.compartment_id,
 			author_user_id = excluded.author_user_id`,
@@ -2457,13 +2459,14 @@ function writeDreamingTranscriptManifestInTx(
 		const nodeId =
 			existing?.id ??
 			`transcript:${entry.scope}:${entry.source.id}${compartmentId === null ? "" : `:c${compartmentId}`}`;
-		const speaker = db
-			.prepare("SELECT speaker_user_id FROM session_transcripts WHERE agent_id = ? AND session_key = ?")
-			.get(entry.scope, entry.source.id)?.speaker_user_id;
+		const session = prepareTypedStatement<{ speaker_user_id: string | null }>(
+			db,
+			"SELECT speaker_user_id FROM session_transcripts WHERE agent_id = ? AND session_key = ?",
+		).get(entry.scope, entry.source.id);
 		statement.run(
 			nodeId,
 			entry.source.project,
-			content,
+			session ? "" : content,
 			countTokens(content),
 			entry.source.capturedAt,
 			entry.source.capturedAt,
@@ -2479,7 +2482,7 @@ function writeDreamingTranscriptManifestInTx(
 			}),
 			now,
 			compartmentId,
-			typeof speaker === "string" ? speaker : null,
+			session?.speaker_user_id ?? null,
 		);
 		if (compartmentId !== null) continue;
 		upsertThreadHead(db, {

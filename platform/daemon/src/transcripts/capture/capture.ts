@@ -10,9 +10,10 @@ import {
 	type TranscriptCaptureInput,
 } from "../store/lifecycle";
 import type { WriteAuthor } from "../../auth/audit-owner";
-import type { LiveTurnDropReason } from "./owner";
+import type { CaptureGeneration, LiveTurnDropReason } from "./owner";
 import { ensureCanonicalTranscriptHistory } from "../store/session-transcripts";
 import { computeContent } from "../content/client";
+import type { CanonicalSnapshot } from "../content/compute";
 import type { TranscriptSourceFormat } from "../store/jsonl";
 import { currentLogSubject } from "../../runtime/logging/subject";
 
@@ -23,7 +24,9 @@ export async function writeCanonicalTranscriptFromSnapshot(params: {
 	readonly sessionKey: string | null;
 	readonly sessionId?: string | null;
 	readonly project?: string | null;
-	readonly rawTranscript: string;
+	readonly rawTranscript?: string;
+	readonly toolOutput?: boolean;
+	readonly sourceEvidence?: string | null;
 	readonly transcript: string;
 	readonly prepared?: { readonly snapshot: string; readonly sourceFormat: TranscriptSourceFormat };
 	readonly signal?: AbortSignal;
@@ -31,13 +34,17 @@ export async function writeCanonicalTranscriptFromSnapshot(params: {
 	readonly transcriptPath?: string;
 	readonly preserveExistingSession?: boolean;
 	readonly replaceSourceSnapshot?: boolean;
+	readonly captureJob?: CaptureGeneration;
 	readonly projection?: Extract<TranscriptCaptureInput, { kind: "snapshot" }>["input"]["projection"];
-}): Promise<string | null> {
+}): Promise<CanonicalSnapshot | null> {
 	const capturedAt = params.capturedAt;
 	if (!params.transcriptPath) await ensureCanonicalTranscriptHistory(params.basePath, params.agentId);
 	const { snapshot, sourceFormat } =
 		params.prepared ??
-		(await computeContent({ op: "snapshot", raw: params.rawTranscript, transcript: params.transcript }, params.signal));
+		(await computeContent(
+			{ op: "snapshot", raw: params.rawTranscript ?? "", transcript: params.transcript },
+			params.signal,
+		));
 	const captured = await captureTranscriptOwned(
 		{
 			kind: "snapshot",
@@ -53,9 +60,12 @@ export async function writeCanonicalTranscriptFromSnapshot(params: {
 				sourcePath: params.transcriptPath,
 				preserveExistingSession: params.preserveExistingSession,
 				replaceSourceSnapshot: params.replaceSourceSnapshot,
+				captureJob: params.captureJob,
 				projection: params.projection,
 				transcript: snapshot,
 				rawTranscript: params.rawTranscript,
+				toolOutput: params.toolOutput,
+				sourceEvidence: params.sourceEvidence,
 			},
 		},
 		{ signal: params.signal },

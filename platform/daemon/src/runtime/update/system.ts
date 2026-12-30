@@ -62,6 +62,13 @@ export interface UpdateRunSuccess {
 	readonly desktopUpdate?: DesktopUpdateResult;
 }
 
+export interface UpdateRunUnchanged {
+	readonly success: true;
+	readonly message: string;
+	readonly installedVersion: string;
+	readonly restartRequired: boolean;
+}
+
 export interface UpdateRunFailure {
 	readonly success: false;
 	readonly message: string;
@@ -74,7 +81,7 @@ export interface UpdateRunFailure {
 	readonly observedVersion?: string;
 }
 
-export type UpdateRunResult = UpdateRunSuccess | UpdateRunFailure;
+export type UpdateRunResult = UpdateRunSuccess | UpdateRunUnchanged | UpdateRunFailure;
 
 export type UpdateChannel = "stable" | "nightly";
 
@@ -151,7 +158,7 @@ let lastUpdateCheckTime: Date | null = null;
 let updateTimer: ReturnType<typeof setInterval> | null = null;
 let updateCheckInProgress = false;
 let updateInstallInProgress = false;
-let pendingRestartVersion: string | null = null;
+let staged: StagedUpdate | null = null;
 let lastAutoUpdateAt: Date | null = null;
 let lastAutoUpdateError: string | null = null;
 let updateConfig: UpdateConfig = {
@@ -159,7 +166,7 @@ let updateConfig: UpdateConfig = {
 	checkInterval: DEFAULT_UPDATE_INTERVAL_SECONDS,
 	channel: "stable" as const,
 };
-let restartCallback: ((preferredExecutablePath?: string) => void) | null = null;
+let restartCallback: (() => Promise<void>) | null = null;
 
 export interface UpdateSystemRuntime {
 	readonly logger?: UpdateLogger;
@@ -169,7 +176,7 @@ export interface UpdateSystemRuntime {
 export function initUpdateSystem(
 	version: string,
 	dir: string,
-	onRestartNeeded?: (preferredExecutablePath?: string) => void,
+	onRestartNeeded?: () => Promise<void>,
 	runtime: UpdateSystemRuntime = {},
 ): void {
 	currentVersion = version;
@@ -194,12 +201,16 @@ export function getUpdateState(): UpdateState {
 		lastCheckTime: lastUpdateCheckTime,
 		checkInProgress: updateCheckInProgress,
 		installInProgress: updateInstallInProgress,
-		pendingRestartVersion,
+		pendingRestartVersion: staged?.version ?? null,
 		lastAutoUpdateAt,
 		lastAutoUpdateError,
 		config: { ...updateConfig },
 		timerActive: updateTimer !== null,
 	};
+}
+
+export function pendingRestartExecutable(): string | null {
+	return staged?.executable ?? null;
 }
 
 export function getUpdateConfig(): UpdateConfig {
@@ -213,8 +224,8 @@ export function readUpdateConfigOffline(): UpdateConfig {
 export function categorizeUpdateError(raw: string): string {
 	const lower = raw.toLowerCase();
 
-	if (lower.includes("403") || lower.includes("rate limit")) {
-		return "GitHub API rate limited. Set a GITHUB_TOKEN env var or wait ~1 hour.";
+	if (/\((403|429)\)|http (403|429)|403 forbidden|rate limit/.test(lower)) {
+		return "The release server refused the request, probably because of a rate limit. Try again later.";
 	}
 	if (lower.includes("enotfound") || lower.includes("fetch failed")) {
 		return "No internet connection. Check network connectivity.";
@@ -237,8 +248,8 @@ export function getUpdateSummary(): string | null {
 		return "Warning: could not detect Signet version. " + "The daemon may have been built incorrectly.";
 	}
 
-	if (pendingRestartVersion) {
-		return `Signet v${pendingRestartVersion} is installed but needs a daemon restart. Run:\n  signet daemon restart\n  signet sync\n\nThese are the ONLY supported post-update commands.`;
+	if (staged) {
+		return `Signet v${staged.version} is installed but needs a daemon restart. Run:\n  signet daemon restart\n  signet sync\n\nThese are the ONLY supported post-update commands.`;
 	}
 
 	if (lastAutoUpdateError && updateConfig.autoInstall) {
@@ -332,6 +343,12 @@ export function editUpdateConfig(
 	return { config, text: document.toString() };
 }
 
+function releaseVersion(raw: string): string {
+	const version = normalizeExactSemver(raw);
+	if (!version) throw new Error(`Release lookup returned an unusable version '${raw}'`);
+	return version;
+}
+
 async function fetchStableFromGitHub(): Promise<{
 	version: string;
 	releaseUrl?: string;
@@ -354,7 +371,7 @@ async function fetchStableFromGitHub(): Promise<{
 	if (data.draft || data.prerelease) {
 		throw new Error("GitHub latest release is not stable");
 	}
-	const version = data.tag_name.replace(/^v/, "");
+	const version = releaseVersion(data.tag_name);
 
 	return {
 		version,
@@ -379,7 +396,7 @@ async function fetchLatestFromNpm(channel: UpdateChannel = "stable"): Promise<st
 		throw new Error("npm registry response missing version");
 	}
 
-	return npmData.version;
+	return releaseVersion(npmData.version);
 }
 
 export async function checkForUpdates(): Promise<UpdateInfo> {
@@ -418,11 +435,11 @@ export async function checkForUpdates(): Promise<UpdateInfo> {
 		result.isMajorUpgrade = isMajorUpgrade(currentVersion, result.latestVersion);
 	}
 
-	if (pendingRestartVersion) {
+	if (staged) {
 		result.restartRequired = true;
-		result.pendingVersion = pendingRestartVersion;
+		result.pendingVersion = staged.version;
 
-		if (result.latestVersion && compareVersions(result.latestVersion, pendingRestartVersion) === 0) {
+		if (result.latestVersion && compareVersions(result.latestVersion, staged.version) <= 0) {
 			result.updateAvailable = false;
 		}
 	}
@@ -460,6 +477,12 @@ interface FinalizeSuccessfulUpdateDeps {
 		activeExecutablePath: string,
 	) => Promise<DesktopUpdateResult>;
 	onUpgraded?: (from: string, to: string) => void;
+}
+
+interface StagedUpdate {
+	readonly version: string;
+	readonly executable: string;
+	readonly origin: "auto" | "manual";
 }
 
 interface SuccessfulUpdateMetadata {
@@ -684,7 +707,7 @@ export async function finalizeSuccessfulUpdateInstall(
 			}),
 	},
 ): Promise<UpdateRunResult> {
-	pendingRestartVersion = installedVersion;
+	staged = { version: installedVersion, executable: metadata.activeExecutablePath, origin: "manual" };
 	lastUpdateCheck = null;
 	lastUpdateCheckTime = null;
 
@@ -776,10 +799,28 @@ export async function runUpdate(targetVersion?: string, deps: RunUpdateDeps = {}
 	try {
 		if (!normalizedTargetVersion) {
 			const check = await checkForUpdates();
+			const pending = check.updateAvailable ? undefined : check.pendingVersion;
+			if (pending) {
+				const unchecked = check.checkError ? ` Could not check for a newer version: ${check.checkError}` : "";
+				return {
+					success: true,
+					message: `Update ${pending} installed. Restart daemon to apply.${unchecked}`,
+					installedVersion: pending,
+					restartRequired: true,
+				};
+			}
+			if (!check.latestVersion) {
+				return updateFailure("check_failed", `Could not check for updates: ${check.checkError}`);
+			}
+			if (!check.updateAvailable) {
+				return {
+					success: true,
+					message: "Already running the latest version.",
+					installedVersion: check.currentVersion,
+					restartRequired: false,
+				};
+			}
 			normalizedTargetVersion = check.latestVersion;
-		}
-		if (!normalizedTargetVersion) {
-			return updateFailure("no_target_version", "Update failed: no target version available");
 		}
 
 		const report = (deps.detectInstallations ?? (() => detectSignetInstallations()))();
@@ -893,6 +934,30 @@ export async function runUpdate(targetVersion?: string, deps: RunUpdateDeps = {}
 	}
 }
 
+async function activateStagedUpdate({ version, executable }: StagedUpdate): Promise<void> {
+	if (updateInstallInProgress) return;
+	updateInstallInProgress = true;
+	updateLogger.info("update", `Restarting the daemon to run v${version}`);
+	try {
+		if (!restartCallback) throw new Error("This process cannot restart the daemon");
+		const verification = await verifyExecutableVersion(executable, version, {
+			env: process.env,
+			timeoutMs: VERSION_VERIFY_TIMEOUT_MS,
+		});
+		if (!verification.ok) throw new Error(verification.message);
+		await restartCallback();
+		lastAutoUpdateError = null;
+	} catch (error) {
+		lastAutoUpdateError = error instanceof Error ? error.message : String(error);
+		updateLogger.warn("update", "The installed update is not running yet; trying again at the next update check", {
+			version,
+			error: lastAutoUpdateError,
+		});
+	} finally {
+		updateInstallInProgress = false;
+	}
+}
+
 async function runAutoUpdateCycle(): Promise<void> {
 	if (!updateConfig.autoInstall) {
 		return;
@@ -908,6 +973,12 @@ async function runAutoUpdateCycle(): Promise<void> {
 
 	try {
 		const checkResult = await checkForUpdates();
+		const { latestVersion, updateAvailable } = checkResult;
+		const installable = updateAvailable && latestVersion && !isMajorUpgrade(currentVersion, latestVersion);
+		if (staged?.origin === "auto" && !installable) {
+			await activateStagedUpdate(staged);
+			return;
+		}
 
 		if (checkResult.checkError) {
 			lastAutoUpdateError = categorizeUpdateError(checkResult.checkError);
@@ -944,23 +1015,10 @@ async function runAutoUpdateCycle(): Promise<void> {
 
 		if (installResult.success) {
 			lastAutoUpdateAt = new Date();
-			lastAutoUpdateError = null;
-			updateLogger.info("update", `Auto-update installed v${checkResult.latestVersion}. Triggering daemon restart.`);
-
-			stopUpdateTimer();
-
-			if (restartCallback) {
-				updateLogger.info("update", "Invoking restart callback to spawn replacement daemon");
-				restartCallback(installResult.success ? installResult.activeExecutablePath : undefined);
-			} else {
-				updateLogger.warn(
-					"update",
-					"No restart callback registered — exiting and relying on service manager to restart",
-				);
-				setTimeout(() => {
-					process.exit(0);
-				}, 500);
-			}
+			updateLogger.info("update", `Auto-update installed v${checkResult.latestVersion}`);
+			if (!staged) return;
+			staged = { ...staged, origin: "auto" };
+			await activateStagedUpdate(staged);
 			return;
 		}
 
@@ -968,6 +1026,7 @@ async function runAutoUpdateCycle(): Promise<void> {
 		updateLogger.warn("update", "Auto-update install failed", {
 			error: installResult.message,
 		});
+		if (staged?.origin === "auto") await activateStagedUpdate(staged);
 	} catch (e) {
 		lastAutoUpdateError = categorizeUpdateError((e as Error).message);
 		updateLogger.warn("update", "Auto-update cycle failed", {

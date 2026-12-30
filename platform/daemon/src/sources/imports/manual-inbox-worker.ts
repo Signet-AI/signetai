@@ -23,7 +23,9 @@ export interface ManualInboxRejection {
 	readonly size: number;
 	readonly error: string;
 }
+export type SourceHold = (() => void) | "missing" | { readonly error: string };
 export interface ManualInboxAdmission {
+	holdSource(sourceId: string): SourceHold;
 	isEnabled(): Promise<boolean>;
 	enable(): Promise<void>;
 	claim(input: { key: string; fileName: string; originalPath: string; bytes: Uint8Array }): Promise<ManualInboxRow>;
@@ -114,15 +116,29 @@ export function startManualInboxWorker(options: ManualInboxWorkerOptions): Manua
 		const kept = await attemptAsync(() => readManagedOriginal(original));
 		return kept !== undefined && (await lstat(path)).isFile() && (await readFile(path)).equals(kept);
 	};
-	const removeCopy = async (inbox: string, name: string, original: string): Promise<boolean> => {
-		const aside = await mkdtemp(join(inbox, ASIDE));
-		const held = join(aside, name);
-		await move(join(inbox, name), held);
-		const same = await retained(held, original);
-		if (same) await remove(held);
-		else await putBack(held, inbox, name);
-		await rmdir(aside);
-		return same;
+	const removeCopy = async (
+		inbox: string,
+		name: string,
+		original: string,
+		sourceId: string,
+	): Promise<Extract<ImportOutcome, { error: string }> | undefined> => {
+		const release = options.admission.holdSource(sourceId);
+		if (release === "missing") return { outcome: "retry", error: "the source that kept this file is gone" };
+		if (typeof release !== "function") return { outcome: "retry", error: release.error };
+		try {
+			if (!(await retained(join(inbox, name), original)))
+				return { outcome: "rejected", error: "retained original is missing or differs from this file" };
+			const aside = await mkdtemp(join(inbox, ASIDE));
+			const held = join(aside, name);
+			await move(join(inbox, name), held);
+			const same = await retained(held, original);
+			if (same) await remove(held);
+			else await putBack(held, inbox, name);
+			await rmdir(aside);
+			return same ? undefined : { outcome: "retry", error: "file changed while it was being removed" };
+		} finally {
+			release();
+		}
 	};
 	const admit = async (inbox: string, fileName: string, before: Stats, signature: string): Promise<ImportOutcome> => {
 		const path = join(inbox, fileName);
@@ -155,11 +171,9 @@ export function startManualInboxWorker(options: ManualInboxWorkerOptions): Manua
 		if (claimed.status === "quarantined" || claimed.status === "original_unavailable")
 			return { outcome: "rejected", error: claimed.error ?? "import was rejected" };
 		if (claimed.status === "imported" || claimed.status === "duplicate") {
-			if (!claimed.sourceId || !(await retained(path, claimed.originalPath)))
-				return { outcome: "rejected", error: "retained original is missing or differs from this file" };
-			if (!(await removeCopy(inbox, fileName, claimed.originalPath)))
-				return { outcome: "retry", error: "file changed while it was being removed" };
-			return { outcome: "already_imported", sourceId: claimed.sourceId };
+			if (!claimed.sourceId) return { outcome: "rejected", error: "the import record names no source" };
+			const left = await removeCopy(inbox, fileName, claimed.originalPath, claimed.sourceId);
+			return left ?? { outcome: "already_imported", sourceId: claimed.sourceId };
 		}
 		const dispatch = fileName.endsWith(".jsonl") ? options.dispatchTranscript : options.dispatchDocument;
 		let result: ImportOutcome;
@@ -187,9 +201,7 @@ export function startManualInboxWorker(options: ManualInboxWorkerOptions): Manua
 				throw recordError;
 			});
 		}
-		await attemptAsync(async () => {
-			if (await retained(path, claimed.originalPath)) await removeCopy(inbox, fileName, claimed.originalPath);
-		});
+		await attemptAsync(() => removeCopy(inbox, fileName, claimed.originalPath, result.sourceId));
 		return result;
 	};
 	const tick = async () => {

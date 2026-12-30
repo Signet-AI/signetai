@@ -205,7 +205,7 @@ pub fn admission_filter(scope: &ReadScope) -> Result<PartitionFilter> {
 }
 
 pub fn fts_tables(tx: &mut Tx<'_>, base: FtsBase, scope: &ReadScope) -> Result<Vec<String>> {
-    if scope.uses_admission_shards() {
+    if scope.uses_admission_shards() || base == FtsBase::SessionTranscriptTurnsFts {
         let scope = scope.with_reach(fts_admission_reach(base, scope.reach()));
         return admitted_fts_partitions(tx, base, &admission_filter(&scope)?);
     }

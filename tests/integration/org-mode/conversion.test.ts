@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { assertOnceInOrder, storedTranscripts } from "../../../platform/daemon/test-support/transcript-evidence";
 import { Database } from "bun:sqlite";
 import { resolveWorkspaceLayout } from "../../../platform/core/src/workspace-layout";
 import {
@@ -338,12 +339,7 @@ test("a live turn still queued at conversion commits as the claimant's evidence 
 		const content = () => {
 			const db = new Database(resolveWorkspaceLayout(daemon.workspace).database, { readonly: true });
 			try {
-				const row = db
-					.query<{ content: string; speaker_user_id: string | null }, [string]>(
-						"SELECT content,speaker_user_id FROM session_transcripts WHERE agent_id='default' AND session_key=?",
-					)
-					.get(sessionKey);
-				return row ?? { content: "", speaker_user_id: null };
+				return storedTranscripts(db, "agent_id='default' AND session_key=?", sessionKey)[0] ?? { content: "" };
 			} finally {
 				db.close();
 			}
@@ -353,9 +349,9 @@ test("a live turn still queued at conversion commits as the claimant's evidence 
 			"both turns committed after cutover",
 			60_000,
 		);
+		await daemon.restart();
 		const stored = content().content;
-		expect(stored.indexOf("localQueuedTurnQuokka")).toBeGreaterThanOrEqual(0);
-		expect(stored.indexOf("localQueuedTurnQuokka")).toBeLessThan(stored.indexOf("claimantTurnQuokka"));
+		assertOnceInOrder(stored, ["localQueuedTurnQuokka", "claimantTurnQuokka"]);
 		expect(stored).not.toContain("turn not captured");
 		expect(pending()).toEqual([]);
 	} finally {

@@ -1,4 +1,4 @@
-import { DASHBOARD_HANDOFF_PARAM } from "../../../../libs/sdk/src/dashboard-handoff";
+import { dashboardHandoffUrl } from "../lib/dashboard-handoff.js";
 import { waitForOrganizationJob } from "./organization.js";
 import type { NodeTransport } from "../../../../libs/sdk/src/node.js";
 import { SignetError, SignetUnauthorizedError } from "../../../../libs/sdk/src/index.js";
@@ -42,13 +42,7 @@ export async function organizationDashboard(
 	open: (url: string) => Promise<unknown>,
 ): Promise<void> {
 	if (nonInteractive) throw new Error("Dashboard opening is disabled by --non-interactive");
-	const handoff = await transport.post<{ code: string; expiresAt: string }>("/api/auth/handoff", {});
-	if (!/^[A-Za-z0-9_-]{1,256}$/.test(handoff.code) || Date.parse(handoff.expiresAt) <= Date.now())
-		throw new Error("Invalid dashboard handoff");
-	const destination = new URL(url);
-	destination.hash = `${DASHBOARD_HANDOFF_PARAM}=${handoff.code}`;
-	destination.search = "";
-	await open(destination.href);
+	await open(await dashboardHandoffUrl(transport, url));
 }
 
 export async function organizationRestart(transport: NodeTransport, options: { json?: boolean; wait?: boolean }) {

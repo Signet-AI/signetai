@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { editYamlConfigFile } from "./yaml";
+import { editYamlConfigFile, formatYaml, parseRuntimeYaml, updateYamlText } from "./yaml";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -163,5 +163,64 @@ describe("editYamlConfigFile", () => {
 	it("refuses a document whose top level is not a mapping", () => {
 		const path = file("- one\n- two\n");
 		expect(() => editYamlConfigFile(path, () => {})).toThrow(/mapping/);
+	});
+});
+
+describe("updateYamlText", () => {
+	const enabled = (text: string): Record<string, unknown> => ({
+		...parseRuntimeYaml(text),
+		memory: { dreaming: { enabled: true, interval: 91 } },
+	});
+	const OFF = "{enabled: false, interval: 91}";
+
+	it("keeps comments, order, unknown keys, long lines and CRLF", () => {
+		const long = `x-mine: ${"word ".repeat(30).trim()}`;
+		const lines = ["# mine", long, "memory:", "  # tuned", "  dreaming:", "    enabled: false # off"];
+		const text = `${[...lines, "    interval: 91"].join("\r\n")}\r\n`;
+		expect(updateYamlText(text, enabled(text))).toEqual({
+			text: text.replace("false # off", "true # off"),
+			commentsLost: false,
+		});
+	});
+
+	for (const [shape, text] of [
+		["an inherited merge", `%YAML 1.1\n---\ndefaults: &d {dreaming: ${OFF}}\nmemory: {<<: *d}\n`],
+		["a direct merge", `%YAML 1.1\n---\ndefaults: &d ${OFF}\nmemory:\n  dreaming: {<<: *d}\n`],
+		["a merge key in YAML 1.2", `defaults: &d ${OFF}\nmemory:\n  dreaming: {<<: *d}\n`],
+		["an anchor used elsewhere", `memory:\n  dreaming: &d ${OFF}\ncustom: *d\n`],
+		["an alias of another mapping", `custom: &d ${OFF}\nmemory:\n  dreaming: *d\n`],
+		["an aliased value", "custom: &d false\nmemory:\n  dreaming: {enabled: *d, interval: 91}\n"],
+		["several documents", `memory:\n  dreaming: ${OFF}\n---\nkey: value\n`],
+		["an ordered map", "memory: !!omap [ dreaming: false ]\n"],
+	] as const) {
+		it(`saves the desired settings with ${shape}`, () => {
+			const desired = enabled(text);
+			expect(parseRuntimeYaml(updateYamlText(`# note\n${text}`, desired).text)).toEqual(desired);
+		});
+	}
+
+	it("saves a shorter list whose old anchor is used elsewhere", () => {
+		const text = "harnesses: &h [pi, pi, codex]\ncustom: *h\n";
+		const desired = { ...parseRuntimeYaml(text), harnesses: ["pi"] };
+		expect(parseRuntimeYaml(updateYamlText(text, desired).text)).toEqual(desired);
+	});
+
+	it("saves an untouched ordered map as a full rewrite would", () => {
+		const text = `network: !!omap [ mode: tailscale ]\nmemory:\n  dreaming: ${OFF}\n`;
+		const saved = parseRuntimeYaml(updateYamlText(text, enabled(text)).text);
+		expect(saved).toEqual(parseRuntimeYaml(formatYaml(enabled(text))));
+		expect(saved.network).toEqual({ mode: "tailscale" });
+	});
+
+	it("says when comments could not be kept", () => {
+		const text = "# note\nmemory:\n  dreaming: false\n---\nkey: value\n";
+		expect(updateYamlText(text, enabled(text)).commentsLost).toBe(true);
+		const list = "# mine\nharnesses:\n  - pi # mine\n";
+		expect(updateYamlText(list, { harnesses: ["pi", "codex"] })).toMatchObject({
+			text: expect.stringContaining("# mine"),
+			commentsLost: true,
+		});
+		const plain = 'name: "# not a comment"\n---\nkey: value\n';
+		expect(updateYamlText(plain, enabled(plain)).commentsLost).toBe(false);
 	});
 });

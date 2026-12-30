@@ -6,6 +6,7 @@ import type {
 	MemoryEmbeddingResult,
 	MemoryMutationResult,
 	MemorySaved,
+	RememberTranscript,
 } from "@signet/core-binding";
 import { isolationPrincipal } from "../../auth/principal";
 import { classifyCoreIsolationError, rethrowCoreIsolationError } from "../../auth/write-destination";
@@ -79,6 +80,8 @@ import {
 import { jsonBody } from "../server/request-body";
 import { reportReadResult } from "../server/request-read";
 import { parseFeedback, recordAgentFeedback } from "../../recall/search/session-memories";
+import { writeTranscriptInStages } from "../../transcripts/store/lifecycle";
+import type { SessionTranscriptWriteInput } from "../../transcripts/store/session-transcripts";
 import { getActiveTelemetry } from "../../telemetry/usage/telemetry";
 import type { MemoryTemporalEdgeInput } from "../../recall/temporal/edges";
 import { normalizeTemporalTimestamp, validateTemporalTimeOptions } from "../../recall/temporal/recall";
@@ -107,6 +110,7 @@ import {
 	parseModifyPatch,
 	parseOptionalBoolean,
 	parseOptionalBoundedFloat,
+	parseImportance,
 	parseOptionalBoundedInt,
 	parseOptionalInt,
 	parseOptionalString,
@@ -167,9 +171,13 @@ function documentRecord(row: DocumentRow): Record<string, unknown> {
 }
 
 function exportRecord(row: AuthoredExportRow): Record<string, unknown> {
-	const { table: _table, exportCursor: _cursor, exportContentBytes: _bytes, content: _content, ...fields } = row;
-	if (!("pinned" in fields)) return fields;
-	return { ...fields, pinned: fields.pinned === null ? null : Number(fields.pinned) };
+	const { table: _table, exportCursor: _cursor, exportContentBytes: _bytes, content: _content, ...record } = row;
+	if ("exportRevision" in record) {
+		const { exportRevision: _revision, ...fields } = record;
+		return fields;
+	}
+	if (!("pinned" in record)) return record;
+	return { ...record, pinned: record.pinned === null ? null : Number(record.pinned) };
 }
 
 function parseOptionalIsoTimestamp(value: unknown): string | null {
@@ -646,6 +654,26 @@ async function responseOperationSummary(
 	}
 }
 
+function rememberedTranscript(input: SessionTranscriptWriteInput | null): RememberTranscript | null {
+	if (!input?.transcript.trim()) return null;
+	const { transcript: content, harness, staged } = input;
+	if (!staged) return { content, harness };
+	const { stage, generation, plan } = staged;
+	return {
+		content,
+		harness,
+		staged: {
+			token: stage.token,
+			revision: stage.revision,
+			generation,
+			batchCount: plan.batchCount,
+			turnCount: plan.count,
+			bytes: plan.bytes,
+			change: plan.change,
+		},
+	};
+}
+
 export function createMemoryCaptureAdmissionMiddleware(admission: ConcurrencyAdmission): MiddlewareHandler {
 	return async (c, next) => {
 		const release = await admission.acquire(admissionKey(c), c.req.raw.signal);
@@ -950,6 +978,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 									length: Math.min(1024 * 1024, exported.exportContentBytes - offset),
 									expectedBytes: exported.exportContentBytes,
 									expectedUpdatedAt: exported.updatedAt,
+									expectedRevision: exported.table === "session_transcripts" ? exported.exportRevision : null,
 									expectedScopeFingerprint: page.result.scopeFingerprint,
 								},
 								exportSignal,
@@ -1378,6 +1407,10 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 
 		const raw = typeof body.content === "string" ? body.content.trim() : "";
 		if (!raw) return c.json({ error: "content is required" }, 400);
+		const requestedImportance = parseImportance(body.importance);
+		if (body.importance !== undefined && body.importance !== null && requestedImportance === undefined) {
+			return c.json({ error: "importance must be a finite number between 0 and 1" }, 400);
+		}
 		const requestedCreatedAt = parseOptionalIsoTimestamp(body.createdAt);
 		if (body.createdAt !== undefined && !requestedCreatedAt) {
 			return c.json({ error: "createdAt must be a valid ISO timestamp" }, 400);
@@ -1461,60 +1494,81 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		const now = new Date().toISOString();
 		try {
 			const owner = await getDbOwner();
-			const result = await owner.submit<MemorySaved>(
-				{
-					kind: "domain",
-					ownerKind: "memory_write",
-					command: {
-						op: operation,
-						payload: {
-							requestId: randomUUID(),
-							now,
-							deadlineMs,
-							actor,
-							target,
-							input: {
-								maxContentChars: config.pipelineV2.guardrails.maxContentChars,
-								chunkTargetChars: config.pipelineV2.guardrails.chunkTargetChars,
+			const save = (transcript: SessionTranscriptWriteInput | null) =>
+				owner.submit<MemorySaved>(
+					{
+						kind: "domain",
+						ownerKind: "memory_write",
+						command: {
+							op: operation,
+							payload: {
+								requestId: randomUUID(),
+								now,
+								deadlineMs,
+								actor,
+								target,
 								input: {
-									content: raw,
-									memoryType: bodyType,
-									...(bodyTags !== undefined ? { tags: bodyTags } : {}),
-									importance: body.importance,
-									pinned: body.pinned,
-									visibility: body.visibility === "private" ? "private" : "global",
-									createdAt: requestedCreatedAt,
-									reviewAfter: requestedReviewAfter,
-									sourceType,
-									sourceId,
-									scope,
-									who: body.who,
-									...rowProvenance,
-									hints,
-									structured: structured
-										? {
-												entities: structured.entities ?? [],
-												aspects: structured.aspects ?? [],
-											}
-										: undefined,
-									time: {
-										sourceCreatedAt: normalizeTemporalTimestamp(body.sourceCreatedAt),
-										observedAt: normalizeTemporalTimestamp(body.observedAt),
-										occurredAt: normalizeTemporalTimestamp(body.occurredAt),
-										validFrom: normalizeTemporalTimestamp(body.validFrom),
-										validUntil: normalizeTemporalTimestamp(body.validUntil),
+									maxContentChars: config.pipelineV2.guardrails.maxContentChars,
+									chunkTargetChars: config.pipelineV2.guardrails.chunkTargetChars,
+									input: {
+										content: raw,
+										memoryType: bodyType,
+										...(bodyTags !== undefined ? { tags: bodyTags } : {}),
+										importance: requestedImportance,
+										pinned: body.pinned,
+										visibility: body.visibility === "private" ? "private" : "global",
+										createdAt: requestedCreatedAt,
+										reviewAfter: requestedReviewAfter,
+										sourceType,
+										sourceId,
+										scope,
+										who: body.who,
+										...rowProvenance,
+										hints,
+										structured: structured
+											? {
+													entities: structured.entities ?? [],
+													aspects: structured.aspects ?? [],
+												}
+											: undefined,
+										time: {
+											sourceCreatedAt: normalizeTemporalTimestamp(body.sourceCreatedAt),
+											observedAt: normalizeTemporalTimestamp(body.observedAt),
+											occurredAt: normalizeTemporalTimestamp(body.occurredAt),
+											validFrom: normalizeTemporalTimestamp(body.validFrom),
+											validUntil: normalizeTemporalTimestamp(body.validUntil),
+										},
 									},
+									transcript: rememberedTranscript(transcript),
+									supersede: requestedSupersedes
+										? { memory: { id: requestedSupersedes }, reason: body.reason ?? null }
+										: null,
 								},
-								transcript: body.transcript && sourceId ? { content: body.transcript, harness: sourceType } : null,
-								supersede: requestedSupersedes
-									? { memory: { id: requestedSupersedes }, reason: body.reason ?? null }
-									: null,
 							},
 						},
 					},
-				},
-				{ lane: "write", operation, deadlineMs },
-			).result;
+					{ lane: "write", operation, deadlineMs },
+				).result;
+			const result =
+				body.transcript && sourceId
+					? await writeTranscriptInStages(
+							getDbAccessor(),
+							{
+								author: c.get("author"),
+								sessionKey: sourceId,
+								transcript: body.transcript,
+								harness: sourceType,
+								project: writeProject.value,
+								agentId,
+								capturedAt: now,
+							},
+							(transcript) =>
+								save(transcript).catch((error: unknown) => {
+									if (hasErrorCode(error, "TRANSCRIPT_STAGE_REQUIRED")) return "stage" as const;
+									throw error;
+								}),
+						)
+					: await save(null);
 			if (result.deduplicated) c.header("x-signet-operation-skipped", "1");
 			recordFirstUseTelemetry("remember");
 			const first = result.memories[0];
@@ -2538,9 +2592,8 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				error: error instanceof Error ? error.message : String(error),
 				sessionKey,
 			});
-			return recorded
-				? c.json({ ok: true, recorded: Object.keys(parsed).length, fallback: true })
-				: c.json({ error: "Unable to record feedback" }, 503);
+			if (recorded === 0) return c.json({ error: "Feedback could not be stored", code: "unavailable" }, 503);
+			return c.json({ ok: true, recorded, fallback: true });
 		}
 	});
 	app.post("/api/memory/forget", async (c) => {
@@ -2573,7 +2626,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				}
 				parsedIds.push(value.trim());
 			}
-			if (c.get("organization") && parsedIds.length > MAX_MUTATION_BATCH)
+			if (parsedIds.length > MAX_MUTATION_BATCH)
 				return c.json({ error: `ids exceeds maximum batch size (${MAX_MUTATION_BATCH})` }, 400);
 			ids = c.get("organization") ? [...new Set(parsedIds)] : parsedIds;
 		}
@@ -2587,7 +2640,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			since: parseOptionalString(payload.since) ?? "",
 			until: parseOptionalString(payload.until) ?? "",
 			scope: parseOptionalString(payload.scope) ?? null,
-			limit: c.get("organization") && ids.length ? ids.length : limit,
+			limit: ids.length || limit,
 		};
 
 		const hasQueryScope =

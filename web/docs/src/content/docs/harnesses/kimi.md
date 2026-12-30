@@ -20,13 +20,15 @@ signet connect kimi
 
 ### Kimi home
 
-The connector looks for the Kimi home in this order: `KIMI_SHARE_DIR`, `KIMI_CODE_HOME`, `~/.kimi`, `~/.kimi-code`.
+Kimi Code uses `~/.kimi-code`, or [`KIMI_CODE_HOME`](https://www.kimi.com/code/docs/en/kimi-code-cli/configuration/env-vars.html). The older Kimi CLI uses `~/.kimi`, or [`KIMI_SHARE_DIR`](https://moonshotai.github.io/kimi-cli/en/configuration/env-vars.html). Signet uses the variable when one is set (`KIMI_SHARE_DIR` wins over `KIMI_CODE_HOME`), otherwise the folder that exists. If neither folder exists, it uses `~/.kimi-code`.
 
-Kimi Code uses `~/.kimi-code` by default; `~/.kimi` belongs to the older Kimi CLI. To connect Signet to Kimi Code, leave `KIMI_SHARE_DIR` unset and set this in your shell profile before you connect:
+If both folders exist, `signet connect kimi` and `signet disconnect kimi` might ask which client you mean. To choose without the prompt, set the variable for that command. For Kimi Code, also leave `KIMI_SHARE_DIR` unset:
 
 ```bash
-export KIMI_CODE_HOME="$HOME/.kimi-code"
+env -u KIMI_SHARE_DIR KIMI_CODE_HOME="$HOME/.kimi-code" signet connect kimi
 ```
+
+To connect both clients, run the command once for each, with its variable. They share one saved connection, so after you disconnect one, connect the other again.
 
 ### Files
 
@@ -65,8 +67,6 @@ Use Kimi Code 2.9 or later to get both session-start context and recall. Kimi Co
 
 `SIGNET_BYPASS=1` or `SIGNET_NO_HOOKS=1` in Kimi's environment turns off every Signet hook. See [Bypass](/hooks/#bypass). Hook timeout variables are on [Environment variables](/configuration/environment/#hook-timeouts); run `signet connect kimi` again after you change one.
 
-Signet can also use Kimi for its own background model calls. See [ACPX targets](/configuration/inference-routing/#acpx-targets).
-
 ## Check that it works
 
 1. Open `mcp.json` in the Kimi home and find `mcpServers.signet` with `connector mcp kimi` in its arguments.
@@ -85,6 +85,8 @@ Disconnect removes the Signet hooks, `mcpServers.signet`, and the skill links it
 
 **Connect or disconnect fails and names `config.toml`.** Signet cannot update its hooks there without changing your settings. Fix the `hooks` entries in that file and run the command again.
 
-**Kimi shows no Signet hooks or tools.** They might be in the wrong Kimi home. Disconnect, set the [Kimi home](#kimi-home), and connect again.
+**Connect fails with "Cannot tell which Kimi client you mean".** Both folders exist, and setup, the dashboard, and scripts cannot ask. Run `signet connect kimi` in a terminal, or set the variable for the right [Kimi home](#kimi-home).
 
-**Connect fails with "could not parse".** Signet could not read `mcp.json` as a JSON object, and connect changed nothing. Fix the file and connect again.
+**Kimi shows no Signet hooks or tools.** They might be in the wrong Kimi home. Disconnect, then connect again with the variable for the right [Kimi home](#kimi-home).
+
+**Connect fails with "could not parse".** Signet could not read `mcp.json` as a JSON object, so it did not add the MCP server. Fix the file and connect again.

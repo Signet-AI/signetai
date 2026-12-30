@@ -702,8 +702,8 @@ function isDreamingAttentionEvidenceInTx(
 	if (
 		value.source_kind !== "attention" ||
 		value.source_root !== "dreaming_attention" ||
-		!/^attention:(?:\$\d+|[^:]+)$/.test(sourceRef) ||
-		sourceId.length === 0
+		sourceId.length === 0 ||
+		(sourceRef !== `attention:${sourceId}` && !/^attention:\$\d+$/.test(sourceRef))
 	) {
 		return false;
 	}
@@ -3051,7 +3051,7 @@ export function proposalCitationsInDb(
 			continue;
 		}
 		if (
-			(partition !== undefined || readScope === undefined) &&
+			(partition !== undefined || !readScope?.organizationMode) &&
 			isDreamingAttentionEvidenceInTx(
 				db,
 				agentId,

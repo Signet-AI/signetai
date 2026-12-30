@@ -6,6 +6,7 @@ export const FTS_BASES = [
 	"session_transcripts_fts",
 	"memory_artifacts_fts",
 	"entities_fts",
+	"session_transcript_turns_fts",
 ] as const satisfies readonly FtsBase[];
 export function compartment(c: number): number {
 	return pure("compartments.validate_compartment", { c });

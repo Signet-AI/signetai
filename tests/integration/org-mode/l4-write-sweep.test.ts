@@ -273,15 +273,9 @@ test("classified evidence HTTP write sweep preserves compartments and principal 
 			});
 			await until(
 				async () =>
-					sweep.read((db) =>
-						Boolean(
-							db
-								.query(
-									"SELECT session_key FROM session_transcripts WHERE agent_id=? AND session_key=? AND content LIKE '%L4 prompt evidence%'",
-								)
-								.get(sweep.agentId, common.sessionKey),
-						),
-					),
+					sweep
+						.transcriptText("agent_id=? AND session_key=?", sweep.agentId, common.sessionKey)
+						.includes("L4 prompt evidence"),
 				"prompt evidence",
 			);
 			sweep.assertRows(
@@ -442,10 +436,14 @@ test("classified evidence HTTP write sweep preserves compartments and principal 
 			);
 			sweep.assertRows(
 				"session_transcripts",
-				"agent_id=? AND content LIKE '%L4 shutdown transcript%'",
-				[sweep.agentId],
+				"agent_id=? AND session_key=?",
+				[sweep.agentId, sessionKey],
 				sessionLabels,
 				"speaker_user_id",
+			);
+			assert.match(
+				sweep.transcriptText("agent_id=? AND session_key=?", sweep.agentId, sessionKey),
+				/L4 shutdown transcript/,
 			);
 			sweep.assertRows(
 				"memory_artifacts",
@@ -540,15 +538,9 @@ test("classified evidence HTTP write sweep preserves compartments and principal 
 			try {
 				await until(
 					async () =>
-						sweep.read((db) =>
-							Boolean(
-								db
-									.query(
-										"SELECT session_key FROM session_transcripts WHERE agent_id=? AND source_id IS NOT NULL AND content LIKE '%L4 imported transcript%'",
-									)
-									.get(sweep.agentId),
-							),
-						),
+						sweep
+							.transcriptText("agent_id=? AND source_id IS NOT NULL", sweep.agentId)
+							.includes("L4 imported transcript"),
 					"imported transcript",
 					20_000,
 				);
@@ -559,7 +551,7 @@ test("classified evidence HTTP write sweep preserves compartments and principal 
 			}
 			sweep.assertRows(
 				"session_transcripts",
-				"agent_id=? AND content LIKE '%L4 imported transcript%'",
+				"agent_id=? AND source_id IS NOT NULL",
 				[sweep.agentId],
 				agentLabels,
 				"speaker_user_id",
@@ -586,6 +578,18 @@ test("classified evidence HTTP write sweep preserves compartments and principal 
 					),
 				"folder evidence",
 				20_000,
+			);
+			await until(
+				async () =>
+					sweep.read((db) =>
+						Boolean(
+							db
+								.query("SELECT id FROM embeddings WHERE source_type='source_chunk' AND source_id LIKE ?")
+								.get(`${sourceId}:%`),
+						),
+					),
+				"folder evidence vector",
+				60_000,
 			);
 			sweep.assertRows(
 				"memory_artifacts",

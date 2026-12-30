@@ -26,6 +26,7 @@ const AGENT_TABLES: &[&str] = &[
     "transcript_recovery_frontiers",
     "transcript_import_conversations",
     "session_transcripts",
+    "session_transcript_turns",
     "session_summaries",
     "session_claims",
     "session_checkpoints",
@@ -141,7 +142,12 @@ pub(super) fn install(conn: &mut dyn Connection) -> Result<()> {
             };
             let fence = if table == "agents" {
                 "agent_purge_progress"
-            } else if action == "insert" && matches!(table, "embeddings" | "embeddings_staging") {
+            } else if action == "insert"
+                && matches!(
+                    table,
+                    "embeddings" | "embeddings_staging" | "session_transcript_turns"
+                )
+            {
                 ERASURE_VIEW
             } else {
                 VIEW

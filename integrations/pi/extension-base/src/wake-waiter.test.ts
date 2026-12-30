@@ -54,7 +54,15 @@ describe("createWakeWaiter", () => {
 		expect(delivered).toEqual(["hello", "again"]);
 		expect(fake.calls[0]).toEqual({
 			path: "/api/cross-agent/wake",
-			body: { harness: "pi", sessionKey: "s1", agentId: "a1", project: "/p", waitMs: 25000 },
+			body: {
+				harness: "pi",
+				sessionKey: "s1",
+				agentId: "a1",
+				project: "/p",
+				persistent: true,
+				busy: false,
+				waitMs: 25000,
+			},
 			timeout: 35000,
 		});
 		waiter.stop();

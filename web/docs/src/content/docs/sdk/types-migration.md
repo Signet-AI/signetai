@@ -72,7 +72,7 @@ Check the subclasses before `SignetApiError` and `SignetNetworkError`, because `
 
 ## Exported types
 
-The root entry exports the client, transport, request, and response types, such as `SignetClientConfig`, `RequestControl`, `MemoryRecord`, `RecallResponse`, and `SecretExecJob`. `@signetai/sdk/node` exports the target, login, outbox, and transport types, such as `ResolvedTarget`, `NodeTransportOptions`, and `OutboxStatus`. The declaration files in the installed package are the complete reference for that version.
+The root entry exports the client, transport, request, and response types, such as `SignetClientConfig`, `RequestControl`, `MemoryRecord`, `RecallResponse`, and `SecretExecJob`. `@signetai/sdk/node` exports the target, login, outbox, and transport types, such as `ResolvedTarget`, `NodeTransportOptions`, and `OutboxStatus`.
 
 ## Migration
 
@@ -88,9 +88,10 @@ Method arguments and results:
 - Pass `harness` to session and memory hooks.
 - `remember` no longer accepts `mode`.
 - `reembedMissing` takes `batchSize` instead of `limit`. `pruneSingletonEntities` takes `maxMentions` instead of `minMentions`.
-- `getPinnedEntities` returns an array of `PinnedEntity`.
+- `recoverMemory` requires a `reason`.
+- `getPinnedEntities` returns an array of `PinnedEntity`, and `getEntityHealth` an array of `EntityHealth`.
 
-Names that are not SDK methods, and their replacements:
+Methods that are not in the SDK, and their replacements:
 
 | Not available | Use |
 |---|---|

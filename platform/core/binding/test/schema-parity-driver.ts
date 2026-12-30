@@ -22,7 +22,7 @@ function catalogue(db: Connection): ParityConnection {
 	};
 }
 const inspector = open(":memory:", OPTIONS);
-const addedVersions = [197, 198, 199, 200, 201, 202, 203, 204, 205] as const;
+const addedVersions = [197, 198, 199, 200, 201, 202, 203, 204, 205, 206] as const;
 const artifacts = addedVersions.flatMap((version) => {
 	const migration = inspector.call<{ readonly tables: readonly string[]; readonly indexes: readonly string[] }>(
 		"schema.migration_artifacts",
@@ -62,12 +62,53 @@ const addedColumns = new Map<string, readonly string[]>([
 		],
 	],
 	["embedding_index_state", ["projection_cursor_generation INTEGER"]],
+	[
+		"session_transcripts",
+		[
+			...["turn_storage", "turn_revision", "turn_canceled", "turn_count", "content_bytes"].map(
+				(column) => `${column} INTEGER NOT NULL DEFAULT 0`,
+			),
+			"turn_staging TEXT",
+			"turn_indexed_revision INTEGER NOT NULL DEFAULT 0",
+			"turn_indexed_part INTEGER NOT NULL DEFAULT 0",
+		],
+	],
+	["memory_artifacts", ["copy_kept INTEGER NOT NULL DEFAULT 0"]],
+	["session_summaries", ["copy_kept INTEGER NOT NULL DEFAULT 0"]],
 ]);
-const artifactFreshness = {
-	current:
-		"OLD.is_deleted IS NOT NEW.is_deleted OR (OLD.ended_at IS NOT NULL AND (OLD.content IS NOT NEW.content OR NEW.ended_at IS NULL))",
-	reference: "OLD.content IS NOT NEW.content OR OLD.is_deleted IS NOT NEW.is_deleted",
-} as const;
+const turnIndex = "session_transcript_turns_fts";
+const wholeTextTrigger = /^(?:fts_admission_)?session_transcripts_fts(?:__c\d+)?_a[iud]$/;
+const wholeTextOnly =
+	/ WHEN (?:(?:old|new)\.turn_storage=0(?: OR )?)+(?= BEGIN)| AND (?:old|new|r)\.turn_storage=0|,turn_storage(?= ON session_transcripts)/g;
+const copiesTrigger = /^(?:fts_admission_)?memory_artifacts_fts(?:__c\d+)?_a[iud]$/;
+const copiesOnly =
+	/ WHEN (?:\((?:old|new)\.source_kind<>'transcript' OR (?:old|new)\.content<>''\)(?: OR )?)+(?= BEGIN)| AND \((?:old|new|r)\.source_kind<>'transcript' OR (?:old|new|r)\.content<>''\)|,source_kind(?= ON memory_artifacts)/g;
+const freshness = new Map([
+	[
+		"memory_artifacts_head_freshness_au",
+		{
+			current:
+				"OLD.is_deleted IS NOT NEW.is_deleted OR (OLD.ended_at IS NOT NULL AND ((OLD.content IS NOT NEW.content AND NOT (OLD.source_kind='transcript' AND NEW.source_kind='transcript' AND NEW.content='')) OR NEW.ended_at IS NULL))",
+			reference: "OLD.content IS NOT NEW.content OR OLD.is_deleted IS NOT NEW.is_deleted",
+		},
+	],
+	[
+		"session_summaries_head_freshness_au",
+		{
+			current:
+				"((OLD.content IS NOT NEW.content AND NOT (OLD.source_type IS 'transcript' AND NEW.source_type IS 'transcript' AND NEW.content='')) OR ",
+			reference: "(OLD.content IS NOT NEW.content OR ",
+		},
+	],
+	[
+		"session_transcripts_head_freshness_au",
+		{
+			current:
+				"(OLD.completed_at IS NOT NULL AND (NEW.completed_at IS NULL OR (NEW.turn_storage=2 AND OLD.turn_storage<>2) OR CASE WHEN OLD.turn_storage=0 AND NEW.turn_storage=0 THEN OLD.content IS NOT NEW.content ELSE NEW.turn_storage=1 AND OLD.content_hash IS NOT NEW.content_hash END))",
+			reference: "(OLD.completed_at IS NOT NULL AND (OLD.content IS NOT NEW.content OR NEW.completed_at IS NULL))",
+		},
+	],
+]);
 const erasureFence = {
 	type: "view",
 	name: "agent_erasure_fence",
@@ -107,17 +148,26 @@ export function referenceCatalog(actual: Catalog): Catalog {
 			? undefined
 			: Object.fromEntries(
 					Object.entries(actual.data)
-						.filter(([name]) => !owned.has(name))
+						.filter(([name]) => !owned.has(name) && !name.startsWith(turnIndex))
 						.map(([name, table]) => {
-							const added = addedColumns.get(name);
-							if (added) {
-								const removed = new Set(added.map((definition) => definition.split(" ")[0]));
-								const keep = (position: number) => !removed.has(table.columns[position]);
+							if (name === "fts_shard_repairs" || name === "sqlite_sequence")
 								return [
 									name,
 									{
-										columns: table.columns.filter((_, position) => keep(position)),
-										rows: table.rows.map((row) => row.filter((_, position) => keep(position))),
+										...table,
+										rows: table.rows.filter(
+											(row) => !row.some((cell) => String(cell.value).startsWith("session_transcript_turns")),
+										),
+									},
+								];
+							const added = addedColumns.get(name);
+							if (added) {
+								const positions = new Set(added.map((sql) => table.columns.indexOf(sql.split(" ")[0] ?? "")));
+								return [
+									name,
+									{
+										columns: table.columns.filter((_, position) => !positions.has(position)),
+										rows: table.rows.map((row) => row.filter((_, position) => !positions.has(position))),
 									},
 								];
 							}
@@ -136,17 +186,24 @@ export function referenceCatalog(actual: Catalog): Catalog {
 				(object) =>
 					!owned.has(object.name) &&
 					!owned.has(object.tbl_name) &&
-					!(object.type === "trigger" && /^(authority_version|org_job_events|agent_write_fence)_/.test(object.name)) &&
+					!object.name.startsWith(turnIndex) &&
+					!(
+						object.type === "trigger" &&
+						/^(authority_version|org_job_events|agent_write_fence|session_transcript_turns_restrict|session_transcript_turns_discard|memory_artifacts_keep_transcript|fts_admission_session_transcript_turns_fts)_/.test(
+							object.name,
+						)
+					) &&
 					!(object.type === "view" && (object.name === "agent_write_fence" || object.name === erasureFence.name)),
 			)
-			.map((object) => {
-				if (object.name === "memory_artifacts_head_freshness_au")
-					return {
-						...object,
-						sql: object.sql?.replace(artifactFreshness.current, artifactFreshness.reference) ?? null,
-					};
+			.map((entry) => {
+				let object = entry;
 				if (object.type === "trigger" && object.sql !== null)
-					return { ...object, sql: referenceDeletionTrigger(object.name, object.sql) };
+					object = { ...object, sql: referenceDeletionTrigger(object.name, object.sql) };
+				if (wholeTextTrigger.test(object.name))
+					return { ...object, sql: object.sql?.replaceAll(wholeTextOnly, "") ?? null };
+				if (copiesTrigger.test(object.name)) return { ...object, sql: object.sql?.replaceAll(copiesOnly, "") ?? null };
+				const changed = freshness.get(object.name);
+				if (changed) return { ...object, sql: object.sql?.replace(changed.current, changed.reference) ?? null };
 				const added = object.type === "table" ? addedColumns.get(object.name) : undefined;
 				return added
 					? {

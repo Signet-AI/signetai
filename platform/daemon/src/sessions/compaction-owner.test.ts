@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Hono } from "hono";
 import { createDbOwnerClient } from "../db/owner/client";
+import { dbOwnerTranscriptOperation } from "../db/owner/runtime";
 import { closeDbAccessor, getDbAccessor, prepareTypedStatement } from "../db/owner/accessor";
 import { initTestDbAccessor } from "../../test-support/joined-accessor";
 import { deleteSessionTranscript, updateTranscriptLifecycle } from "../transcripts/store/lifecycle";
@@ -179,13 +180,14 @@ describe("compaction summary commits through the database owner process", () => 
 				changedBy: "test",
 				principal: { kind: "local" } as const,
 			};
-			for (let i = 0; i < 20; i++) {
-				const result = await owner.submit<{ status: string }>(
+			let status = "pending";
+			for (let i = 0; status === "pending" && i < 20; i++)
+				({ status } = await dbOwnerTranscriptOperation<{ status: string }>(
+					owner,
 					{ kind: "session_transcript_delete", input },
 					{ operation: "test.delete", lane: "write", deadlineMs: 5000 },
-				).result;
-				if (result.status === "complete") break;
-			}
+				));
+			expect(status).toBe("complete");
 			await owner.submit(
 				{
 					kind: "session_transcript_lifecycle",

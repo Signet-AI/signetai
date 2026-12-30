@@ -377,19 +377,7 @@ export async function resolveFocalEntitiesViaOwner(
 	try {
 		const scope = requireReadScope(signals.readScope);
 		const entity = entityReadScope(scope);
-		const names = (
-			await readAll<{ readonly name: string }>(
-				"SELECT name FROM sqlite_master WHERE type='table' AND name IN ('entities','entity_aspects','entity_attributes','entity_dependencies')",
-				[],
-				"session-start.graph-focal.table-check",
-				5,
-				signals.deadlineAt,
-			)
-		).map((row) => row.name);
-		const tableNames = new Set(names);
-		if (
-			["entities", "entity_aspects", "entity_attributes", "entity_dependencies"].some((name) => !tableNames.has(name))
-		) {
+		if (!(await hasGraphTables(readAll, "session-start.graph-focal.table-check", signals.deadlineAt))) {
 			return { entityIds: [], entityNames: [], pinnedEntityIds: [], source: "query" };
 		}
 
@@ -717,6 +705,37 @@ async function batchCollectForEntities(
 
 	return { memoryIds, memoryScores, memoryPaths, constraints, activeAspectIds, visitedEntities };
 }
+export function followableSql(link: string, source: string, target: string): string {
+	return [link, source, target].map((alias) => `COALESCE(${alias}.status, 'active') = 'active'`).join(" AND ");
+}
+
+export function followableLinksSql(query: {
+	readonly columns: string;
+	readonly where: string;
+	readonly index?: string;
+	readonly perSource?: { readonly rank: string; readonly order: string };
+}): string {
+	const rank = query.perSource
+		? `, row_number() OVER (PARTITION BY d.source_entity_id ORDER BY ${query.perSource.rank}) AS link_rank`
+		: "";
+	const links = `SELECT ${query.columns}${rank} FROM entity_dependencies d ${query.index ? `INDEXED BY ${query.index}` : ""}
+		CROSS JOIN entities s ON s.id = d.source_entity_id AND s.agent_id = d.agent_id
+		CROSS JOIN entities t ON t.id = d.target_entity_id AND t.agent_id = d.agent_id
+		WHERE ${followableSql("d", "s", "t")} AND ${query.where}`;
+	return query.perSource ? `SELECT * FROM (${links}) WHERE link_rank <= ? ORDER BY ${query.perSource.order}` : links;
+}
+
+async function hasGraphTables(readAll: ReadAll, operation: string, deadlineAt: number | undefined): Promise<boolean> {
+	const rows = await readAll<{ readonly name: string }>(
+		"SELECT name FROM sqlite_master WHERE type='table' AND name IN ('entities','entity_aspects','entity_attributes','entity_dependencies')",
+		[],
+		operation,
+		4,
+		deadlineAt,
+	);
+	return rows.length === 4;
+}
+
 async function traverseKnowledgeGraphWithReadAll(
 	focalEntityIds: ReadonlyArray<string>,
 	readAll: ReadAll,
@@ -737,21 +756,7 @@ async function traverseKnowledgeGraphWithReadAll(
 	let phase1: Awaited<ReturnType<typeof batchCollectForEntities>> | undefined;
 	try {
 		const scope = requireReadScope(config.readScope);
-		const tableRows = await readAll<{ readonly name: string }>(
-			`SELECT name FROM sqlite_master
-			 WHERE type = 'table'
-			   AND name IN ('entities', 'entity_aspects', 'entity_attributes', 'entity_dependencies')`,
-			[],
-			"session-start.graph-traversal.table-check",
-			4,
-			deadline,
-		);
-		const tableNames = new Set(tableRows.map((row) => row.name));
-		if (
-			tableRows.length < 4 ||
-			!["entities", "entity_aspects", "entity_attributes", "entity_dependencies"].every((name) => tableNames.has(name))
-		)
-			return empty();
+		if (!(await hasGraphTables(readAll, "session-start.graph-traversal.table-check", deadline))) return empty();
 
 		const focalIds = sanitizeEntityIds(focalEntityIds);
 		if (focalIds.length === 0) return empty();
@@ -770,15 +775,14 @@ async function traverseKnowledgeGraphWithReadAll(
 			const sourceEntity = entityReadScope(scope, "s");
 			const targetEntity = entityReadScope(scope, "t");
 			const dependencyRows = await readAll<{ id: string; source_entity_id: string; target_entity_id: string }>(
-				`SELECT d.id, d.source_entity_id, d.target_entity_id FROM entity_dependencies d
-				 INDEXED BY idx_entity_dependencies_source
-				 JOIN entities s ON s.id = d.source_entity_id
-				 JOIN entities t ON t.id = d.target_entity_id
-				 WHERE d.source_entity_id IN (${focalPh})${dependency.sql}${sourceEntity.sql}${targetEntity.sql}
-				   AND (COALESCE(d.confidence, 0.7) * d.strength) >= ?
-				   AND COALESCE(d.confidence, 0.7) >= ?
-				 ORDER BY (COALESCE(d.confidence, 0.7) * d.strength) DESC, d.id
-				 LIMIT ?`,
+				followableLinksSql({
+					columns: "d.id, d.source_entity_id, d.target_entity_id, (COALESCE(d.confidence, 0.7) * d.strength) AS score",
+					index: "idx_entity_dependencies_source",
+					where: `d.source_entity_id IN (${focalPh})${dependency.sql}${sourceEntity.sql}${targetEntity.sql}
+						AND (COALESCE(d.confidence, 0.7) * d.strength) >= ?
+						AND COALESCE(d.confidence, 0.7) >= ?`,
+					perSource: { rank: "(COALESCE(d.confidence, 0.7) * d.strength) DESC, d.id", order: "score DESC, id" },
+				}),
 				[
 					...focalIds,
 					...dependency.args,
@@ -786,7 +790,7 @@ async function traverseKnowledgeGraphWithReadAll(
 					...targetEntity.args,
 					config.minDependencyStrength,
 					config.minConfidence,
-					config.maxBranching * focalIds.length,
+					config.maxBranching,
 				],
 				"session-start.graph-traversal.dependencies",
 				Math.max(1, config.maxBranching * focalIds.length),

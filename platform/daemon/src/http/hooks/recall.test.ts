@@ -27,6 +27,7 @@ import * as contentClient from "../../transcripts/content/client";
 import type { ContentComputeRequest, ContentComputeResult } from "../../transcripts/content/compute";
 import * as capture from "../../transcripts/capture/worker";
 import { TranscriptCapturePressureError } from "../../transcripts/capture/queue";
+import { transcriptTextSql } from "../../transcripts/store/transcript-reader";
 import { logger } from "../../runtime/logging/logger";
 import * as skillScans from "../../transcripts/capture/skill-transcript-scan";
 import { listAgentPresenceForSession, upsertAgentPresence } from "../../agents/cross-agent/messages";
@@ -63,18 +64,25 @@ function skillTranscript(sessionId: string, toolUseId: string, skillName: string
 	].join("\n");
 }
 
-async function waitForSkillInvocation(toolUseId: string): Promise<{ agent_id: string } | undefined> {
-	for (let i = 0; i < 20; i++) {
-		const row = getSyncDbAccessor().withReadDb(
+function readSkillInvocation(toolUseId: string): { agent_id: string } | undefined {
+	return (
+		getSyncDbAccessor().withReadDb(
 			(db) =>
-				db.prepare("SELECT agent_id FROM skill_invocations WHERE tool_use_id = ?").get(toolUseId) as
-					| { agent_id: string }
-					| undefined,
-		);
+				db.prepare("SELECT agent_id FROM skill_invocations WHERE tool_use_id = ?").get(toolUseId) as {
+					agent_id: string;
+				} | null,
+		) ?? undefined
+	);
+}
+
+async function waitForSkillInvocation(toolUseId: string): Promise<{ agent_id: string } | undefined> {
+	const until = Date.now() + 5_000;
+	while (Date.now() < until) {
+		const row = readSkillInvocation(toolUseId);
 		if (row) return row;
-		await new Promise((resolve) => setTimeout(resolve, 10));
+		await Bun.sleep(10);
 	}
-	return undefined;
+	return readSkillInvocation(toolUseId);
 }
 
 describe("/api/hooks/recall", () => {
@@ -868,7 +876,7 @@ memory:
 				expect(getEndedSession?.(sessionKey) !== undefined).toBe(ends);
 				expect(listAgentPresenceForSession(sessionKey)).toHaveLength(ends ? 0 : 1);
 				await entered.promise;
-				expect(await waitForSkillInvocation(tool)).toBeUndefined();
+				expect(readSkillInvocation(tool)).toBeUndefined();
 				release.resolve();
 				expect((await waitForSkillInvocation(tool))?.agent_id).toBe("default");
 				expect(await evidence()).toEqual([[], [], []]);
@@ -902,13 +910,12 @@ memory:
 			});
 		try {
 			expect((await request()).status).toBe(200);
-			for (
-				let i = 0;
-				i < 100 &&
+			const until = Date.now() + 5_000;
+			while (
+				Date.now() < until &&
 				!warn.mock.calls.some(
 					(call: readonly unknown[]): boolean => call[1] === "Background transcript skill scan failed",
-				);
-				i++
+				)
 			)
 				await Bun.sleep(10);
 			expect(warn.mock.calls).toContainEqual([
@@ -916,7 +923,7 @@ memory:
 				"Background transcript skill scan failed",
 				{ agentId: "default", sessionKey, reason: "background write failure" },
 			]);
-			expect(await waitForSkillInvocation(tool)).toBeUndefined();
+			expect(readSkillInvocation(tool)).toBeUndefined();
 			await accessor.withWriteTxAsync((db) => db.exec("DROP TRIGGER fail_background"));
 			expect((await request()).status).toBe(200);
 			expect((await waitForSkillInvocation(tool))?.agent_id).toBe("default");
@@ -952,7 +959,9 @@ memory:
 		expect(response.status).toBe(200);
 		expect(
 			await getDbAccessor?.().withReadDbAsync((db) =>
-				db.prepare("SELECT content FROM session_transcripts WHERE session_key = ?").all(sessionKey),
+				db
+					.prepare(`SELECT ${transcriptTextSql("t")} AS content FROM session_transcripts t WHERE session_key = ?`)
+					.all(sessionKey),
 			),
 		).toEqual([{ content: "Assistant: This is not a final session boundary." }]);
 		releaseSession?.(sessionKey);
@@ -1377,7 +1386,9 @@ memory:
 
 	function storedTranscript(sessionKey: string): unknown {
 		return getSyncDbAccessor().withReadDb((db) =>
-			db.prepare("SELECT content FROM session_transcripts WHERE session_key = ?").get(sessionKey),
+			db
+				.prepare(`SELECT ${transcriptTextSql("t")} AS content FROM session_transcripts t WHERE session_key = ?`)
+				.get(sessionKey),
 		);
 	}
 
@@ -1557,7 +1568,11 @@ memory:
 					routes,
 				);
 				const row = getSyncDbAccessor().withReadDb((db) =>
-					db.prepare("SELECT agent_id, content FROM session_transcripts WHERE session_key = ?").all(sessionKey),
+					db
+						.prepare(
+							`SELECT agent_id, ${transcriptTextSql("t")} AS content FROM session_transcripts t WHERE session_key = ?`,
+						)
+						.all(sessionKey),
 				);
 				if (agentId === "stop-admin-agent") {
 					expect(prompt.status).toBe(200);

@@ -16,7 +16,13 @@ import {
 	createDbOwnerMaintenance,
 	registerDbOwnerMaintenance,
 } from "../../db/maintenance/maintenance";
-import { dbOwnerQuery, dbOwnerTransaction, dbOwnerTranscriptBulkCommit } from "../../db/owner/runtime";
+import {
+	dbOwnerCleanTurnRows,
+	dbOwnerQuery,
+	dbOwnerReadTranscript,
+	dbOwnerTransaction,
+	dbOwnerTranscriptBulkCommit,
+} from "../../db/owner/runtime";
 import { prepareTranscriptRetry, createJob, createOwnerTranscriptImportStore } from "./store";
 import { startTranscriptImportWorker } from "./worker";
 import {
@@ -34,6 +40,7 @@ import {
 import { migrateTranscriptImports } from "./migration";
 import { buildCompletedTranscriptCommit, canonicalTranscriptLine } from "./commit";
 import { Hono } from "hono";
+import { z } from "zod";
 import { registerTranscriptImportRoutes } from "../../http/routes/transcript-import-routes";
 import { beginSourceDeletion } from "../../sources/lifecycle/deletion-lock";
 
@@ -60,6 +67,7 @@ beforeEach(async () => {
 	process.env.SIGNET_AGENT_ID = "a";
 	const path = join(root, "test.db");
 	owner = createDbOwnerClient({ dbPath: path });
+	await owner.start();
 	await owner.initialize(root);
 	initDbAccessorLite(
 		path,
@@ -108,6 +116,7 @@ test("owner persists chunks across restart, rejects cross-agent access and seals
 	await closeRegisteredDbOwnerMaintenance();
 	await owner.close();
 	owner = createDbOwnerClient({ dbPath: join(root, "test.db") });
+	await owner.start();
 	await owner.initialize(root);
 	registerDbOwnerMaintenance(createDbOwnerMaintenance({ dbPath: join(root, "test.db"), owner }));
 	expect((await transcriptUpload(scope)).upload_offset).toBe(first.length);
@@ -240,6 +249,259 @@ test("owner rolls back evidence when ledger write fails and preserves imported o
 			options,
 		),
 	).toEqual({ n: 1 });
+}, 20_000);
+
+test.each([1, 4, 120])(
+	"owner restart preserves turn publication for %i turns",
+	async (turnCount) => {
+		const dbPath = join(root, "test.db");
+		const marker = join(root, "import-marker");
+		const gate = join(root, "import-gate");
+		const reconnect = async () => {
+			await closeRegisteredDbOwnerMaintenance();
+			await owner.close();
+			owner = createDbOwnerClient({ dbPath });
+			await owner.start();
+			await owner.initialize(root);
+			registerDbOwnerMaintenance(createDbOwnerMaintenance({ dbPath, owner }));
+		};
+		process.env.SIGNET_DB_OWNER_TEST_COMMIT_STARTED = marker;
+		process.env.SIGNET_DB_OWNER_TEST_COMMIT_RESULT_PAUSE_MS = "30000";
+		process.env.SIGNET_DB_OWNER_TEST_COMMIT_RESULT_GATE = gate;
+		try {
+			await reconnect();
+		} finally {
+			delete process.env.SIGNET_DB_OWNER_TEST_COMMIT_STARTED;
+			delete process.env.SIGNET_DB_OWNER_TEST_COMMIT_RESULT_PAUSE_MS;
+			delete process.env.SIGNET_DB_OWNER_TEST_COMMIT_RESULT_GATE;
+		}
+		await dbOwnerTransaction(
+			[
+				{ sql: "UPDATE source_import_jobs SET state='running', lease_token='lease' WHERE id='job'", result: "run" },
+				{
+					sql: "INSERT INTO source_import_records (id,job_id,file_id,source_id,agent_id,ordinal,line_number,byte_offset,byte_length,raw_hash,status) VALUES ('r','job','file','s','a',1,1,0,1,'hash','pending')",
+					result: "run",
+				},
+			],
+			options,
+		);
+		const body = turnCount === 1 ? "tiny" : "x".repeat(512 * 1024 - 32);
+		const commit = buildCompletedTranscriptCommit(
+			{
+				source: "signet",
+				id: "owner-loss",
+				harness: "claude",
+				agent_id: "a",
+				session_key: "same",
+				project: null,
+				timestamp: "2024-01-01T00:00:00Z",
+				message_count: turnCount,
+				messages: Array.from({ length: turnCount }, (_, index) => ({
+					role: index % 2 === 0 ? "user" : "assistant",
+					content: `${index}:${body}`,
+				})),
+			},
+			{ author: LOCAL_AUTHOR, agentId: "a", sourceId: "s", sourceRecordId: "r" },
+		);
+		const input = {
+			author: LOCAL_AUTHOR,
+			agentId: "a",
+			jobId: "job",
+			generation: 0,
+			leaseToken: "lease",
+			sourceId: "s",
+			harness: "claude",
+			commits: [commit],
+		};
+		await writeFile(gate, "");
+		const interrupted = failure(dbOwnerTranscriptBulkCommit(input, { ...options, deadlineMs: 30_000 }));
+		const deadline = Date.now() + 15_000;
+		while (Date.now() < deadline && (await Bun.file(marker).text()) !== "result-wait\n") await Bun.sleep(10);
+		expect(await Bun.file(marker).text()).toBe("result-wait\n");
+		const kill = () => {
+			const pid = owner.health().pid;
+			if (!pid) throw new Error("Missing owner under test");
+			process.kill(pid, "SIGKILL");
+		};
+		kill();
+		expect(await interrupted).not.toBe("unexpected success");
+		await reconnect();
+		const read = (sql: string) => dbOwnerQuery({ sql, result: "get", readonly: true }, { ...options, lane: "read" });
+		const state = () =>
+			read(
+				"SELECT r.status,t.turn_storage,t.turn_count,t.content,t.turn_staging IS NOT NULL AS staged, (SELECT count(*) FROM session_transcript_turns WHERE part=0) AS turns FROM source_import_records r JOIN session_transcripts t ON t.agent_id=r.agent_id AND t.session_key=r.canonical_key WHERE r.id='r'",
+			);
+		expect(await state()).toEqual(
+			turnCount === 1
+				? { status: "imported", turn_storage: 1, turn_count: 1, content: "", staged: 0, turns: 1 }
+				: { status: "pending", turn_storage: 2, turn_count: 0, content: "", staged: 1, turns: 0 },
+		);
+		const metadata = async () => {
+			const request = { action: "metadata", agentId: "a", sessionKey: commit.canonicalKey } as const;
+			const reply = await dbOwnerReadTranscript(owner, request, { operation: "test.head" });
+			return reply.action === "metadata" ? reply.metadata : undefined;
+		};
+		expect((await metadata())?.pin.bytes).toBe(turnCount === 1 ? Buffer.byteLength(`User: 0:${body}`) : undefined);
+		const clean = async () => {
+			while (!(await dbOwnerCleanTurnRows(owner, null)).done) {}
+		};
+		if (turnCount === 4) {
+			await clean();
+			expect(await read("SELECT count(*) AS n FROM session_transcripts")).toEqual({ n: 0 });
+		}
+		const startedAt = performance.now();
+		expect(await dbOwnerTranscriptBulkCommit(input, { ...options, deadlineMs: 30_000 })).toMatchObject([
+			{ outcome: "imported" },
+		]);
+		console.log(`import owner call (${turnCount} turns): ${Math.round(performance.now() - startedAt)} ms`);
+		kill();
+		await reconnect();
+		expect(await dbOwnerTranscriptBulkCommit(input, options)).toMatchObject([{ outcome: "imported" }]);
+		expect(await state()).toEqual({
+			status: "imported",
+			turn_storage: 1,
+			turn_count: turnCount,
+			content: "",
+			staged: 0,
+			turns: turnCount,
+		});
+		expect(await read("SELECT count(*) AS n FROM source_import_record_attempts")).toEqual({ n: 1 });
+	},
+	60_000,
+);
+
+test("maintenance waits for a staged import instead of clearing its stage", async () => {
+	await dbOwnerTransaction(
+		[
+			{ sql: "UPDATE source_import_jobs SET state='running', lease_token='lease' WHERE id='job'", result: "run" },
+			{
+				sql: "INSERT INTO source_import_records (id,job_id,file_id,source_id,agent_id,ordinal,line_number,byte_offset,byte_length,raw_hash,status) VALUES ('r','job','file','s','a',1,1,0,1,'hash','pending')",
+				result: "run",
+			},
+		],
+		options,
+	);
+	const commit = buildCompletedTranscriptCommit(
+		{
+			source: "signet",
+			id: "staged",
+			harness: "claude",
+			agent_id: "a",
+			session_key: "staged",
+			project: null,
+			timestamp: "2024-01-01T00:00:00Z",
+			message_count: 60,
+			messages: Array.from({ length: 60 }, (_, index) => ({ role: "user", content: `${index}${"x".repeat(200_000)}` })),
+		},
+		{ author: LOCAL_AUTHOR, agentId: "a", sourceId: "s", sourceRecordId: "r" },
+	);
+	const input = {
+		author: LOCAL_AUTHOR,
+		agentId: "a",
+		jobId: "job",
+		generation: 0,
+		leaseToken: "lease",
+		sourceId: "s",
+		harness: "claude",
+		commits: [commit],
+	};
+	const imported = owner.submit({ kind: "transcript_bulk_commit", input }, { ...options, deadlineMs: 30_000 });
+	const cleanups = Array.from({ length: 8 }, () =>
+		owner.submit<{ done: boolean }>(
+			{ kind: "transcript_turn_cleanup", after: null },
+			{ operation: "test.cleanup", lane: "maintenance", deadlineMs: 30_000 },
+		),
+	);
+	expect(await imported.result).toMatchObject([{ outcome: "imported" }]);
+	const whole = await imported.metrics;
+	if (!whole) throw new Error("Import metrics missing");
+	for (const cleanup of cleanups) {
+		expect((await cleanup.result).done).toBe(true);
+		const step = await cleanup.metrics;
+		if (!step) throw new Error("Cleanup metrics missing");
+		expect({ whole, step, apart: step.finishedAt <= whole.startedAt || step.startedAt >= whole.finishedAt }).toEqual({
+			whole,
+			step,
+			apart: true,
+		});
+	}
+	expect(
+		await dbOwnerQuery(
+			{ sql: "SELECT turn_storage,turn_count,turn_staging FROM session_transcripts", result: "get", readonly: true },
+			{ ...options, lane: "read" },
+		),
+	).toEqual({ turn_storage: 1, turn_count: 60, turn_staging: null });
+}, 60_000);
+
+test("a re-import leaves the stored conversation alone and reports changed content as a conflict", async () => {
+	await dbOwnerTransaction(
+		[
+			{ sql: "UPDATE source_import_jobs SET state='running', lease_token='lease' WHERE id='job'", result: "run" },
+			...Array.from({ length: 3 }, (_, index) => ({
+				sql: "INSERT INTO source_import_records (id,job_id,file_id,source_id,agent_id,ordinal,line_number,byte_offset,byte_length,raw_hash,status) VALUES (?,'job','file','s','a',?,?,?,1,'hash','pending')",
+				params: [`r${index}`, index + 1, index + 1, index],
+				result: "run" as const,
+			})),
+		],
+		options,
+	);
+	const apply = (record: number, content: string) =>
+		dbOwnerTranscriptBulkCommit(
+			{
+				author: LOCAL_AUTHOR,
+				agentId: "a",
+				jobId: "job",
+				generation: 0,
+				leaseToken: "lease",
+				sourceId: "s",
+				harness: "claude",
+				commits: [
+					buildCompletedTranscriptCommit(
+						{
+							source: "signet",
+							id: "amend",
+							harness: "claude",
+							agent_id: "a",
+							session_key: "amend",
+							project: null,
+							timestamp: "2024-01-01T00:00:00Z",
+							message_count: 2,
+							messages: [
+								{ role: "user", content },
+								{ role: "assistant", content: "anchor" },
+							],
+						},
+						{ author: LOCAL_AUTHOR, agentId: "a", sourceId: "s", sourceRecordId: `r${record}` },
+					),
+				],
+			},
+			options,
+		);
+	const head = () =>
+		dbOwnerQuery<{ turn_revision: number; content_hash: string }>(
+			{
+				sql: "SELECT turn_revision,content_hash FROM session_transcripts WHERE agent_id='a'",
+				result: "get",
+				readonly: true,
+			},
+			{ ...options, lane: "read" },
+		);
+	expect(await apply(0, "original")).toMatchObject([{ outcome: "imported" }]);
+	const before = await head();
+	expect(await apply(1, "original")).toMatchObject([{ outcome: "duplicate" }]);
+	expect(await head()).toEqual(before);
+	expect(await apply(2, "amended")).toMatchObject([{ outcome: "conversation_identity_conflict" }]);
+	expect(await head()).toEqual(before);
+	expect(
+		await dbOwnerQuery(
+			{
+				sql: "SELECT p.content FROM session_transcript_turns p JOIN session_transcripts h USING(agent_id,session_key) WHERE p.revision<=h.turn_revision AND (p.retired IS NULL OR p.retired>h.turn_revision) ORDER BY p.position,p.part",
+				result: "all",
+				readonly: true,
+			},
+			{ ...options, lane: "read" },
+		),
+	).toEqual([{ content: "\nUser: original" }, { content: "\nAssistant: anchor" }]);
 }, 20_000);
 
 test("HTTP chunk upload, finalize and raw export work on the host platform", async () => {
@@ -588,7 +850,10 @@ test("export preserves array messages, filters scope and streams records larger 
 
 async function importUploaded(upload: Buffer): Promise<unknown> {
 	await beginTranscriptUpload(scope, upload.length);
-	await appendTranscriptChunk(scope, 0, upload, checksum(upload));
+	for (let offset = 0; offset < upload.length; offset += TRANSCRIPT_CHUNK_BYTES) {
+		const chunk = upload.subarray(offset, offset + TRANSCRIPT_CHUNK_BYTES);
+		await appendTranscriptChunk(scope, offset, chunk, checksum(chunk));
+	}
 	await sealTranscriptUpload(scope);
 	await dbOwnerTransaction(
 		[
@@ -618,6 +883,39 @@ async function importUploaded(upload: Buffer): Promise<unknown> {
 		await worker.stop();
 	}
 }
+
+test("an imported conversation is exported with the messages it was imported with", async () => {
+	const messages = [
+		{ role: "system", content: "You are terse." },
+		{ role: "user", content: "run this:\n    if x:\n        y()\n\nAssistant: not really, I typed this" },
+		{ role: "tool", content: "  col1   col2\n  a      b\n" },
+		{ role: "unknown", content: "  no role \r\n" },
+		{ role: "assistant", content: "" },
+		{ role: "user", content: `é🎈 ${"long line ".repeat(120_000)}\nTool: typed` },
+		{ role: "assistant", content: "done" },
+	];
+	const conversation = (id: string, said: readonly unknown[]) => ({
+		source: "signet",
+		id,
+		harness: "h",
+		agent_id: "a",
+		session_key: id,
+		project: null,
+		timestamp: "2026-01-01T00:00:00Z",
+		message_count: said.length,
+		messages: said,
+	});
+	const single = [{ role: "unknown", content: "[note] keep  \n  this " }];
+	const upload = [conversation("many", messages), conversation("single", single)];
+	expect(await importUploaded(Buffer.from(upload.map((line) => `${JSON.stringify(line)}\n`).join("")))).toMatchObject({
+		state: "completed",
+		imported: 2,
+	});
+	const exported = z
+		.array(z.object({ messages: z.array(z.object({ role: z.string(), content: z.string() })) }))
+		.parse(await (await http().request("/api/sources/imports/export/transcripts?json=true")).json());
+	expect(exported.map((line) => line.messages).sort((a, b) => b.length - a.length)).toEqual([messages, single]);
+}, 30_000);
 
 test("a transcript with an extra summary kind survives a round trip", async () => {
 	await dbOwnerTransaction(

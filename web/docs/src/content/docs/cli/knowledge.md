@@ -76,11 +76,11 @@ These commands apply a change right away. Each accepts the shared options below.
 | `signet ontology aspect create <entity> <name>` | Create an aspect. |
 | `signet ontology aspect rename <entity> <selector> <new-name>` | Rename an aspect. |
 | `signet ontology aspect archive <entity> <selector>` | Archive an aspect. |
-| `signet ontology aspect merge <entity> <target> <source...>` | Move source aspects' values into the target and archive the sources. To rename the target, run `aspect rename` afterward. |
+| `signet ontology aspect merge <entity> <target> <source...> [--new-name <name>]` | Move source aspects' values into the target and archive the sources. `--new-name` renames the target. |
 | `signet ontology claim set <entity> <aspect> <group> <claim> --value <text> [--kind <k>]` | Set a claim's current value. |
 | `signet ontology claim archive --attribute-id <id>` | Archive a claim value. |
 | `signet ontology claim restore --attribute-id <id>` | Restore a claim version. |
-| `signet ontology link create <source> <type> <target>` | Create a link. Accepts `--source-type`, `--target-type`, `--strength`, `--confidence`. |
+| `signet ontology link create <source> <type> <target> [--confidence <0..1>]` | Create a link. Accepts `--source-type`, `--target-type`, `--strength`. |
 | `signet ontology link update <id>` | Change `--type`, `--strength`, or `--confidence`. |
 | `signet ontology link archive <id>` | Archive a link. |
 | `signet ontology stream apply <path>` | Apply a JSONL file of operations, one JSON object per line. Use `-` for stdin. |
@@ -122,7 +122,7 @@ Proposals are changes waiting for review.
 
 Evidence options: `--evidence-file <path>` (JSON, one object or an array), `--source-kind`, `--source-id`, `--source-path`, and `--source-root`.
 
-`apply` and `reject` accept `--actor <name>` (default `operator`). `import-proposals`, `merge-plan`, and `repair` accept `--created-by <name>`, which defaults to `operator`, `ontology-merge-plan`, and `ontology-repair`.
+For the audit name, `apply` and `reject` accept `--actor <name>`; `import-proposals`, `merge-plan`, and `repair` accept `--created-by <name>`.
 
 ### Extract and consolidate
 
@@ -131,7 +131,7 @@ Evidence options: `--evidence-file <path>` (JSON, one object or an array), `--so
 | `signet ontology extract --from <source>` | Find candidate changes in `transcript:<id>`, `artifact:<path>`, or `source:<path>`. |
 | `signet ontology consolidate` | Combine pending proposals into fewer, higher-confidence ones. `--proposals` picks the status to read (default `pending`). |
 
-Both only preview (`--dry-run`) unless you pass `--write-proposals`, which saves the results as pending proposals. The two cannot be combined. Extraction creates proposals only. `--use-provider` uses the configured extraction model, limited by `--provider-timeout-ms` and `--provider-max-tokens`. `extract --limit` caps the candidates returned; `consolidate --limit` caps the proposals read. `--created-by` defaults to `ontology-extract` or `ontology-consolidate`.
+Both only preview unless you pass `--write-proposals`, which saves the results as pending proposals. `--use-provider` uses the configured extraction model, limited by `--provider-timeout-ms` and `--provider-max-tokens`. `extract --limit` caps the candidates returned; `consolidate --limit` caps the proposals read.
 
 ### Assertions
 
@@ -157,7 +157,6 @@ Assertions record who said or believed what, with a source.
 | `--predicate <predicate>` | `supersede` | New predicate. |
 | `--claim-attribute-id <id>` | `create` | Applied claim value this assertion supports. |
 | `--evidence-file`, `--source-kind`, `--source-id`, `--source-path`, `--source-root` | `create`, `supersede` | Evidence, as for [proposals](#proposals). |
-| `--observer <name>` | `assertions`, `show`, `create` | Must equal `--agent` for now. |
 | `--created-by <name>` | `create`, `supersede`, `import` | Audit name when the request has no credential. Default `operator`. |
 | `--actor <name>` | `archive` | Audit name when the request has no credential. Default `operator`. |
 
@@ -206,10 +205,10 @@ signet context compile --profile review --max-chars 1500 --dry-run
 |---|---|---|
 | `--profile <name>` | `coding` | Profile name. |
 | `--output <path>` | `context-profiles/<profile>/AGENTS.md` | Output path inside the workspace. |
-| `--max-chars <n>` | `2200` | Longest output. At most 20000. |
+| `--max-chars <n>` | `2200` | Longest output, at most `20000`. |
 | `--sources <paths>` | `AGENTS.md,USER.md,IDENTITY.md,SOUL.md` | Comma-separated source files. |
 | `--agent <agent>`, `--policy <policy>`, `--target <targetRef>` | | Inference routing. See [`signet route`](/cli/operations/#signet-route). |
-| `--timeout <ms>` | `120000` | Inference timeout. At most 600000. |
+| `--timeout <ms>` | `120000` | Inference timeout, at most `600000`. |
 | `--dry-run` | off | Print the prompt without writing it. |
 | `--json` | off | Print metadata as JSON. |
 

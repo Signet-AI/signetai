@@ -20,11 +20,11 @@ function artifacts(db: ReturnType<typeof createMigrationDb>): unknown {
 	};
 }
 
-test("v205 preserves existing attempt caps and rows on upgrade and repeat", () => {
+test("v206 preserves existing attempt caps and rows on upgrade and repeat", () => {
 	const upgraded = createMigrationDb();
 	const fresh = createMigrationDb();
 	try {
-		upgraded.migrate({ targetVersion: 204, now });
+		upgraded.migrate({ targetVersion: 205, now });
 		upgraded
 			.prepare(
 				"INSERT INTO memory_jobs (id, job_type, status, max_attempts, created_at, updated_at) VALUES ('doc-job', 'document_ingest', 'pending', 2, ?, ?)",
@@ -35,8 +35,8 @@ test("v205 preserves existing attempt caps and rows on upgrade and repeat", () =
 				"INSERT INTO transcript_capture_jobs (id, agent_id, harness, session_id, transcript, captured_at, status, error, created_at, updated_at) VALUES ('capture', 'other', 'codex', 'session', 'evidence', ?, 'dead', 'legacy error', ?, ?)",
 			)
 			.run(now, now, now);
-		expect(upgraded.migrate({ now }).applied).toEqual([205]);
-		expect(fresh.migrate({ now }).applied.at(-1)).toBe(205);
+		expect(upgraded.migrate({ now }).applied).toEqual([206]);
+		expect(fresh.migrate({ now }).applied.at(-1)).toBe(206);
 		const once = artifacts(upgraded);
 		expect(once).toEqual(artifacts(fresh));
 		upgraded
@@ -51,7 +51,7 @@ test("v205 preserves existing attempt caps and rows on upgrade and repeat", () =
 			"INSERT INTO memories (id, agent_id, content, created_at, updated_at) VALUES (?, ?, 'late write', ?, ?)",
 		);
 		expect(() => insert.run("late", "other", now, now)).toThrow(/agent_write_fenced/);
-		migrationAt(205)(upgraded);
+		migrationAt(206)(upgraded);
 		insert.run("peer", "peer", now, now);
 		expect(() => insert.run("late-again", "other", now, now)).toThrow(/agent_write_fenced/);
 		expect(
@@ -94,7 +94,7 @@ for (const [table, insertSql] of [
 	["agents", "INSERT INTO agents (id,name,created_at,updated_at) VALUES (?1,?1,?2,?2)"],
 	["api_keys", "INSERT INTO api_keys (id,prefix,name,key_hash,agent_id,created_at) VALUES (?1,?1,?1,'fixture',?1,?2)"],
 ] as const) {
-	test(`v205 restores the write fence in the same run as ${table}`, () => {
+	test(`v206 restores the write fence in the same run as ${table}`, () => {
 		const db = createMigrationDb();
 		try {
 			db.migrate({ now });
@@ -105,7 +105,7 @@ for (const [table, insertSql] of [
 			db.exec(`PRAGMA foreign_keys=OFF; DROP TABLE ${table}`);
 			const repair = db.migrate({ now });
 			expect(repair.repairedVersions).toContain(202);
-			expect(repair.repairedVersions).toContain(205);
+			expect(repair.repairedVersions).toContain(206);
 			expect(artifacts(db)).toEqual(original);
 			const insert = db.prepare(insertSql);
 			expect(() => insert.run("removed", now)).toThrow(/agent_write_fenced/);

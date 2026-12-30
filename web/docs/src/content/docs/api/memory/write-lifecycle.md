@@ -57,9 +57,6 @@ organization mode, only `GET /api/memories`, `GET /api/memory/timeline`, and
 Save one memory, or several chunks when the content is long. Requires
 `remember` permission.
 
-When too many requests run at once, the route returns `503` with
-`reason: "admission"` and a `Retry-After` header. Retry after the interval.
-
 **Request body**
 
 | Field | Type | Description |
@@ -67,7 +64,7 @@ When too many requests run at once, the route returns `503` with
 | `content` | string | **Required.** Trimmed; blank returns `400`. See [content prefixes](#content-prefixes). |
 | `type` | string \| null | Memory type, trimmed, 1–64 characters. Free text and case-sensitive. Missing or `null` infers a type from the content (see [Memory types](/memory/#memory-types)). |
 | `tags` | string \| string[] \| null | Comma-separated string or array of strings. Overrides a `[tags]:` prefix. |
-| `importance` | number | Default `0.8`, or `1.0` with a `critical:` prefix. |
+| `importance` | number | 0–1; a number outside the range returns `400`. Default `0.8`, or `1.0` with a `critical:` prefix. |
 | `pinned` | boolean | Default `false`, or `true` with a `critical:` prefix. |
 | `who` | string | Author label. Default `daemon`. |
 | `project` | string | Stored as given; never inferred. See [projects](#projects). |
@@ -157,7 +154,7 @@ A match stores nothing new and returns `200` with the existing memory:
 ```
 
 - `embedded` reports whether the existing memory has a current vector in its scope. It is not set merely because the request was deduplicated. A deduplication receipt without readable content may contain only `id` and `deduped`.
-- Hints, `structured`, `transcript`, and `supersedes` are not applied, and their response fields are omitted.
+- Hints, `structured`, `transcript`, and `supersedes` are not applied.
 - On a `sourceId` or content match, temporal fields in the request (`occurredAt`, `observedAt`, `sourceCreatedAt`, `validFrom`/`validUntil`) are added to the existing memory.
 - On an `idempotencyKey` match, nothing is changed. If the stored `type`, `tags`, `pinned`, `importance`, or `content` differ from the request, the response can include `replayMismatch: true`; choose a new key if you meant a new memory.
 
@@ -177,9 +174,8 @@ Read the chain with [`GET /api/memory/:id/lineage`](#get-apimemoryidlineage).
 
 #### Hints
 
-Top-level `hints` and `structured.hints` are combined. Hints shorter than 5 or
-longer than 300 characters are skipped, and a hint failure does not fail the
-request; `hints_written` reports how many were stored. See
+Top-level `hints` and `structured.hints` are combined. Some hints can be
+skipped; `hints_written` reports how many were stored. See
 [Prospective hints](/architecture/pipeline-storage/#prospective-hints).
 
 #### Long content
@@ -197,12 +193,9 @@ of about `chunkTargetChars` (default 600). The response is:
 - If you supply a transcript with `sourceId`, an eligible transcript is attached once to the original source session, not to each chunk or to the chunk group.
 - Retrying the same content with the same `idempotencyKey` returns the same chunk IDs with `deduped: true`.
 
-Chunk errors return `409`: `idempotencyKey already used for non-chunk content`,
-`idempotencyKey already used for different chunked content`,
-`chunked content contains duplicate chunks`, or
-`chunk content already exists for this agent and scope`. A plain write whose
-key was used for chunked content returns `409`
-`idempotencyKey already used for chunked content`.
+A chunked write returns `409` when its `idempotencyKey` was used for other
+content, or when a chunk repeats or already exists as a memory. A plain write
+that reuses a chunked write's key also returns `409`.
 
 **Errors**
 
@@ -211,7 +204,7 @@ key was used for chunked content returns `409`
 | `400` | Invalid JSON; `content is required`; an invalid timestamp field (the message names it); `validUntil must be after validFrom`; invalid `type`, `tags`, or `structured`; a `supersedes` error above; `content produced no valid chunks`. |
 | `403` | Missing `remember` permission; agent or project outside the credential's scope; a session key the credential cannot use. |
 | `409` | Chunk or idempotency conflicts above; `this session's transcript belongs to another project`; `supersede_narrows_audience`. |
-| `503` | `reason: "admission"` (see above); kill switch; `code: "STALE_EPOCH"`; owner unavailable. |
+| `503` | `reason: "admission"` when too many requests run at once (retry after `Retry-After`); kill switch; `code: "STALE_EPOCH"`; owner unavailable. |
 | `500` | `Failed to save memory` or `Failed to save chunks`. |
 
 ### POST /api/memory/save
@@ -262,12 +255,9 @@ are memories superseded by one the caller can read.
 | `offset` | integer | 0 | Pagination offset |
 | `type` | string | — | Exact memory type |
 | `agentId` | string | resolved agent | Agent whose read scope applies, or `all` |
-| `author` | string | — | Author user ID (organization mode) |
-| `team` | string | — | Owning team ID of the memory's agent (organization mode) |
-| `classification` | string | — | Classification ID (organization mode) |
-
-`author`, `team`, and `classification` must be 1–200 characters, otherwise
-`400` with `reason: "invalid_filter"`.
+| `author` | string | — | Author user ID, 1–200 characters (organization mode) |
+| `team` | string | — | Owning team ID of the memory's agent, 1–200 characters (organization mode) |
+| `classification` | string | — | Classification ID, 1–200 characters (organization mode) |
 
 **Response**
 
@@ -346,8 +336,6 @@ cannot resolve, or a deleted one, returns `404` `{ error: "not found" }`.
 ```
 
 `sourcePath`, `runtimePath`, and `idempotencyKey` repeat the snake_case fields.
-`sessionId` is added when `source_type` starts with `session`, holding
-`source_id`.
 
 ### GET /api/memory/:id/history
 
@@ -434,9 +422,7 @@ Activity summary for the dashboard. Requires `recall` permission. Accepts
 | Field | Description |
 |---|---|
 | `generatedAt`, `generatedFor` | Response time, and the start of the current local day. |
-| `rangePreset` | Always `today-last_week-one_month`. |
 | `totalMemories`, `totalHistoryEvents` | Live memories and history events in the last 30 local days. |
-| `invalidMemoryTimestamps`, `invalidHistoryTimestamps` | Rows skipped because their timestamp could not be parsed. |
 | `buckets` | Three buckets, `today`, `last_week`, `one_month`, each with `start`, `end`, `memoriesAdded`, `trackedEvents`, `evolved`, `strengthened`, `recovered`, `avgImportance`, `pinned`, and `typeBreakdown`, `sourceBreakdown` (by `who`), `topTags` as `[{ key, count }]`. |
 | `dailyBuckets` | 252 days of `{ date, memoriesAdded }`, oldest first. |
 
@@ -591,7 +577,6 @@ permission.
 | `already_deleted` | 409 | Already deleted |
 | `version_conflict` | 409 | `if_version` mismatch |
 | `pinned_requires_force` | 409 | Pinned memory without `force: true` |
-| `autonomous_force_denied` | 403 | A `pipeline` actor tried to force-delete a pinned memory |
 
 `400` for invalid JSON, a missing `reason`, a non-boolean `force`, or a
 non-integer `if_version`.
@@ -607,7 +592,7 @@ Soft-delete a batch of memories in two steps: preview, then execute. Requires
 | Field | Type | Description |
 |---|---|---|
 | `mode` | string | `preview` (default) or `execute`. |
-| `ids` | string[] | Explicit memory IDs. When present, the filters below are ignored. |
+| `ids` | string[] | Explicit memory IDs, at most 200. When nonempty, `limit` and the filters below are ignored. |
 | `query` | string | Keyword query. |
 | `type`, `tags`, `who`, `source_type`, `since`, `until`, `scope` | string | Filters. |
 | `limit` | integer | Max candidates, default 20, capped at 200. |
@@ -652,7 +637,7 @@ Each result has a [`DELETE`](#delete-apimemoryid) status, such as
 
 | Status | When |
 |---|---|
-| `400` | Invalid JSON, invalid `mode`, `limit`, `ids`, or `force`; no selector; missing `reason` in execute mode; `if_version` present (not supported; use `DELETE /api/memory/:id`); `confirm_token` missing or stale (the body includes the current `confirmToken` and `count`). |
+| `400` | Invalid JSON, invalid `mode`, `limit`, `ids`, or `force`; no selector; missing `reason` in execute mode; `if_version` present (use `DELETE /api/memory/:id`); `confirm_token` missing or stale (the body includes the current `confirmToken` and `count`). |
 | `503` | Kill switch, checked in execute mode only. |
 
 ### POST /api/memory/modify

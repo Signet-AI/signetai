@@ -1,5 +1,6 @@
 import { ChangePasswordGroup } from "./operations";
 import { RemoteAccessGroup } from "./remote-access";
+import { readSingleSignOn, SingleSignOnGroup, type SingleSignOnProfile } from "./single-sign-on";
 import { type FormEvent, useState } from "react";
 import { toast } from "sonner";
 import { Laptop, Monitor, Plus } from "@/components/mingcute-icons";
@@ -24,6 +25,7 @@ import { getJSONResult } from "@/lib/api";
 import { getDesktopBridge } from "@/lib/desktop";
 import { refreshSession, useCan, useSession, useWhoami } from "@/lib/session";
 import { usePanelQuery } from "@/lib/use-panel-query";
+import { useView } from "@/lib/view-context";
 import { isEveryoneAgent } from "@/lib/organization";
 import { useOrganizationAgents } from "@/components/shell/attribution";
 import { CommandBlock, SecretReveal, sendJSON, QueryPanel } from "./shared";
@@ -48,9 +50,9 @@ interface PersonalAgent {
 	readonly canActAs: boolean;
 	readonly archivedAt: string | null;
 }
-interface ProfileResponse {
+interface ProfileResponse extends Partial<SingleSignOnProfile> {
+	readonly identityProvider: SingleSignOnProfile["identityProvider"];
 	readonly user: { readonly id: string; readonly displayName: string; readonly email: string | null };
-	readonly identityProvider: { readonly kind: string; readonly issuer: string } | null;
 	readonly editableFields: readonly string[];
 }
 
@@ -73,11 +75,13 @@ async function revoke(path: string, refresh: () => void) {
 
 export function ProfileSection({ title, description }: { readonly title: string; readonly description: string }) {
 	const whoami = useWhoami();
+	const { settingsDetail, openSettings } = useView();
 	const { result, refresh } = usePanelQuery<ProfileResponse>("/api/auth/profile");
 	const [name, setName] = useState(whoami?.user.displayName ?? "");
 	const email = result?.data?.user.email ?? whoami?.user.email ?? "";
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	const [identityError, setIdentityError] = useState<string | null>(null);
 	if (!whoami) return null;
 	const submit = async (event: FormEvent) => {
 		event.preventDefault();
@@ -145,7 +149,24 @@ export function ProfileSection({ title, description }: { readonly title: string;
 					))}
 				</SettingsRows>
 			</SettingsGroup>
-			{!whoami.user.ssoManaged && <ChangePasswordGroup />}
+			{result && (
+				<QueryPanel result={result} onRetry={refresh}>
+					{(data) => (
+						<SingleSignOnGroup
+							profile={readSingleSignOn(data)}
+							outcome={settingsDetail}
+							error={identityError}
+							onError={setIdentityError}
+							onStart={() => openSettings("profile")}
+							onChanged={() => {
+								refresh();
+								void refreshSession();
+							}}
+						/>
+					)}
+				</QueryPanel>
+			)}
+			{(result?.data?.passwordSet ?? !whoami.user.ssoManaged) && <ChangePasswordGroup />}
 		</>
 	);
 }

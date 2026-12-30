@@ -29,10 +29,10 @@ const CONFIG = {
 
 function seedGraph(db: Database): void {
 	db.exec(`
-	CREATE TABLE entities (id TEXT PRIMARY KEY, name TEXT, agent_id TEXT, canonical_name TEXT, mentions INTEGER DEFAULT 0);
+	CREATE TABLE entities (id TEXT PRIMARY KEY, name TEXT, agent_id TEXT, canonical_name TEXT, mentions INTEGER DEFAULT 0, status TEXT);
 		CREATE TABLE entity_aspects (id TEXT PRIMARY KEY, entity_id TEXT, agent_id TEXT, weight REAL, canonical_name TEXT);
 		CREATE TABLE entity_attributes (aspect_id TEXT, memory_id TEXT, agent_id TEXT, status TEXT, kind TEXT, content TEXT, importance REAL);
-		CREATE TABLE entity_dependencies (id TEXT PRIMARY KEY, source_entity_id TEXT, target_entity_id TEXT, agent_id TEXT, confidence REAL, strength REAL);
+		CREATE TABLE entity_dependencies (id TEXT PRIMARY KEY, source_entity_id TEXT, target_entity_id TEXT, agent_id TEXT, confidence REAL, strength REAL, status TEXT);
 		CREATE TABLE memories (id TEXT PRIMARY KEY, importance REAL, is_deleted INTEGER, agent_id TEXT DEFAULT 'default', visibility TEXT DEFAULT 'global');
 		CREATE TABLE memory_entity_mentions (memory_id TEXT, entity_id TEXT, confidence REAL);
 		CREATE INDEX idx_entity_aspects_entity ON entity_aspects (entity_id);
@@ -61,7 +61,7 @@ function seedGraph(db: Database): void {
 		('a1', 'm2', 'default', 'active', 'fact', 'alpha fact 2', 0.7),
 		('a2', 'm3', 'default', 'active', 'fact', 'beta fact', 0.6),
 		('a3', 'm-other', 'other', 'active', 'fact', 'other fact', 0.95)`);
-	db.exec(`INSERT INTO entity_dependencies VALUES ('d1', 'e1', 'e2', 'default', 0.9, 0.8)`);
+	db.exec(`INSERT INTO entity_dependencies VALUES ('d1', 'e1', 'e2', 'default', 0.9, 0.8, NULL)`);
 	db.exec(`INSERT INTO memory_entity_mentions VALUES ('m1', 'e1', 0.9)`);
 }
 

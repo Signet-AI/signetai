@@ -18,6 +18,7 @@ import {
 } from "./hook-upload-routes";
 import { withStopAdmission } from "../hooks/stop-admission";
 import { existsSync } from "node:fs";
+import { posix } from "node:path";
 import { emptyHookRecallResponse, hashPromptContext, withHookRecallCompat } from "@signet/core";
 import type { Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
@@ -49,6 +50,8 @@ import {
 	AgentMessageNotFoundError,
 	type AgentMessageType,
 	acknowledgeAgentMessage,
+	continueAgentSession,
+	currentSessionKey,
 	claimAcpMessageDelivery,
 	completeAcpMessageDelivery,
 	createAgentMessageAsync,
@@ -136,7 +139,7 @@ import { effectiveRecallLimit, recordRecallAttempt, recordRecallOutcome } from "
 import { respondInvalid, respondOutcome } from "../server/outcome";
 import { JsonBodyError, jsonBody } from "../server/request-body";
 import { reportReadResult } from "../server/request-read";
-import { isNoiseSession } from "../../sessions/noise";
+import { isNoiseSession, isTempProject } from "../../sessions/noise";
 import { advanceRecallContextEpochAsync } from "../../recall/context/session-recall-dedupe";
 import { recallSessionKey } from "../../sessions/start-state";
 import {
@@ -157,6 +160,7 @@ import { updateTranscriptLifecycle } from "../../transcripts/store/lifecycle";
 import {
 	COMPACTION_SESSION_SCOPE_SQL,
 	readTranscriptCaptureJobScopeAsync,
+	storedSessionScopeKey,
 } from "../../transcripts/store/session-transcripts";
 import { ensureAgentRegistered } from "../../agents/identity/agent-id";
 import { reportSkillInvocation } from "../../transcripts/capture/skill-invocations";
@@ -450,6 +454,7 @@ async function withCrossAgentNotifications<T extends object>(
 		readonly clockContext?: string;
 	},
 	context: HookNotificationContext,
+	collected?: HookNotificationsBlock | null,
 ): Promise<
 	T & {
 		readonly inject: string;
@@ -459,7 +464,8 @@ async function withCrossAgentNotifications<T extends object>(
 		readonly notifications?: HookNotificationsBlock;
 	}
 > {
-	const notifications = await visibleNotifications(context, () => boardNoticesForHook(context));
+	const notifications =
+		collected === undefined ? await visibleNotifications(context, () => boardNoticesForHook(context)) : collected;
 	const inject = notifications ? appendNotificationInject(result.inject, notifications) : (result.inject ?? "");
 	const dynamicContext =
 		result.dynamicContext === undefined
@@ -602,17 +608,23 @@ function registerSessionStart(app: Hono): void {
 
 			recordRecallAttempt("prompt_injection");
 			recallAttempted = true;
-			const result = await handleSessionStart(
-				{ ...body, author: c.get("author") },
-				await resolveHookReadScope(c, scopedAgent.agentId, { useDefaultReadAgent: true }),
-			);
-			const response = await withCrossAgentNotifications(result, {
+			const noticeContext: HookNotificationContext = {
 				readScope: await messageReadScope(c),
 				harness: body.harness,
 				hook: "SessionStart",
 				agentId: scopedAgent.agentId,
 				sessionKey: parseOptionalString(body.sessionKey),
-			});
+			};
+			let notices: HookNotificationsBlock | null | undefined;
+			const result = await handleSessionStart(
+				{ ...body, author: c.get("author") },
+				await resolveHookReadScope(c, scopedAgent.agentId, { useDefaultReadAgent: true }),
+				async () => {
+					notices = await visibleNotifications(noticeContext, () => boardNoticesForHook(noticeContext));
+					return notices;
+				},
+			);
+			const response = await withCrossAgentNotifications(result, noticeContext, notices);
 			recordRecallOutcome({
 				surface: "prompt_injection",
 				resultCount: result.memories.length,
@@ -864,6 +876,16 @@ function registerDirectMessageWake(app: Hono): void {
 			return c.json({ error: "waitMs must be a non-negative number" }, 400);
 		}
 		const waitMs = Math.min(MAX_WAKE_WAIT_MS, typeof rawWait === "number" ? rawWait : MAX_WAKE_WAIT_MS);
+		for (const field of ["busy", "persistent"] as const) {
+			if (payload[field] !== undefined && typeof payload[field] !== "boolean") {
+				return c.json({ error: `${field} must be a boolean` }, 400);
+			}
+		}
+		if (payload.continuesSessionKey !== undefined && typeof payload.continuesSessionKey !== "string") {
+			return c.json({ error: "continuesSessionKey must be a string" }, 400);
+		}
+		const persistent = payload.persistent === true;
+		const continuesSessionKey = parseOptionalString(payload.continuesSessionKey);
 		const scopedAgent = resolveCrossAgentScope(c, parseOptionalString(payload.agentId), sessionKey);
 		if (scopedAgent.error) return c.json({ error: scopedAgent.error }, 403);
 		const sessionError = await validateSessionControl(c, sessionKey, scopedAgent.agentId, {
@@ -871,6 +893,12 @@ function registerDirectMessageWake(app: Hono): void {
 			project: parseOptionalString(payload.project),
 		});
 		if (!sessionError.ok) return c.json({ error: sessionError.error }, 403);
+		if (continuesSessionKey) {
+			const continued = await validateSessionControl(c, continuesSessionKey, scopedAgent.agentId, {
+				context: "continuesSessionKey",
+			});
+			if (!continued.ok) return c.json({ error: continued.error }, 403);
+		}
 		if (isSessionBypassed(sessionKey, scopedAgent.agentId)) {
 			return c.json({ wake: false, reason: "bypassed", retryAfterMs: 300_000 });
 		}
@@ -878,7 +906,7 @@ function registerDirectMessageWake(app: Hono): void {
 		if (await isAgentWriteFenced(scopedAgent.agentId)) return c.json({ error: "agent_write_fenced" }, 409);
 		const wakeContext = await resolveHookContext(c, payload.context, sessionKey, scopedAgent.agentId);
 		if (!wakeContext.ok) return wakeContext.response;
-		const touched = touchAgentPresence(sessionKey, scopedAgent.agentId, { context: wakeContext.patch });
+		const touched = touchAgentPresence(sessionKey, scopedAgent.agentId, { context: wakeContext.patch, persistent });
 		if (!touched) {
 			upsertAgentPresence({
 				sessionKey,
@@ -886,6 +914,7 @@ function registerDirectMessageWake(app: Hono): void {
 				harness,
 				project: sessionError.project,
 				provider: harness,
+				persistent,
 				context: wakeContext.patch,
 				contextDefaults: hookContextDefaults(sessionError.project),
 			});
@@ -893,6 +922,13 @@ function registerDirectMessageWake(app: Hono): void {
 		stampHarness(harness);
 
 		try {
+			if (continuesSessionKey) {
+				await continueAgentSession({
+					agentId: scopedAgent.agentId,
+					fromSessionKey: continuesSessionKey,
+					toSessionKey: sessionKey,
+				});
+			}
 			const held = await watchMessages(await messageReadScope(c), scopedAgent.agentId);
 			if (held.held) return c.json({ wake: false, reason: "timeout", retryAfterMs: 30_000 });
 			const result = await waitForDirectMessageWake({
@@ -900,6 +936,7 @@ function registerDirectMessageWake(app: Hono): void {
 				agentId: scopedAgent.agentId,
 				sessionKey,
 				harness,
+				busy: payload.busy === true,
 				waitMs,
 				signal: c.req.raw.signal,
 			});
@@ -1768,12 +1805,17 @@ function registerCompactionComplete(app: Hono): void {
 			}
 
 			const now = new Date().toISOString();
-			const scopedProject = resolveWriteProject(c, sessionScope.project ?? compactionBinding.project);
+			const cwd = parseOptionalString(body.cwd);
+			const assignedProject = resolveWriteProject(c, sessionScope.project ?? compactionBinding.project);
+			const unassigned = assignedProject.error === undefined && assignedProject.project.value === null;
+			const live = body.sessionKey ? getAgentPresenceForSessionAgent(body.sessionKey, agentId) : null;
+			const fallback = live?.project ?? (cwd && posix.normalize(cwd));
+			const scopedProject =
+				unassigned && fallback && !isTempProject(`${fallback}/`) ? resolveWriteProject(c, fallback) : assignedProject;
 			if (scopedProject.error !== undefined) {
 				return c.json({ error: scopedProject.error }, 403);
 			}
 			const project = scopedProject.project.value;
-			const cwd = parseOptionalString(body.cwd);
 
 			const sessionId = body.sessionKey ?? `compaction:${now}`;
 			const noise = isNoiseSession({
@@ -2275,7 +2317,7 @@ function registerCrossAgentMessages(app: Hono): void {
 
 		if (deliveryPath === "local" && toSessionKey && shouldEnforceAuthScope(c)) {
 			const targetAgent = toAgentId ?? scopedSender.agentId;
-			const target = getAgentPresenceForSessionAgent(toSessionKey, targetAgent);
+			const target = getAgentPresenceForSessionAgent(currentSessionKey(toSessionKey, targetAgent), targetAgent);
 			const visible =
 				target !== null &&
 				(await readableSessionPresence(c, [target])).length === 1 &&

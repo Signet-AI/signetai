@@ -368,6 +368,16 @@ describe("direct message wake", () => {
 		expect(limited.reason).toBe("rate_limited");
 		expect(limited.retryAfterMs).toBeGreaterThan(0);
 		expect(await wakeRows()).toHaveLength(WAKE_RATE_LIMIT_PER_HOUR);
+
+		const whileBusy = await waitForDirectMessageWake({
+			readScope: { reach: { kind: "all" }, compartments: "all", projects: null },
+			agentId: "beta",
+			sessionKey: "b1",
+			harness: "pi",
+			busy: true,
+			waitMs: 0,
+		});
+		expect(whileBusy.wake).toBe(true);
 	});
 
 	it("refunds only released wake batches, including partial and out-of-order releases", async () => {

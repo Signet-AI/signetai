@@ -617,30 +617,6 @@ export function registerMiscRoutes(app: Hono): void {
 			}
 		} catch {}
 
-		if (!targetVersion) {
-			const check = await checkForUpdatesImpl();
-
-			if (check.restartRequired && !check.updateAvailable) {
-				return c.json({
-					success: true,
-					message: `Update ${check.pendingVersion || check.latestVersion || "already"} installed. Restart daemon to apply.`,
-					installedVersion: check.pendingVersion || check.latestVersion,
-					restartRequired: true,
-				});
-			}
-
-			if (!check.updateAvailable && check.latestVersion) {
-				return c.json({
-					success: true,
-					message: "Already running the latest version.",
-					installedVersion: check.latestVersion,
-					restartRequired: false,
-				});
-			}
-
-			targetVersion = check.latestVersion ?? undefined;
-		}
-
 		const result = await runUpdateImpl(targetVersion);
 		return c.json(result);
 	});

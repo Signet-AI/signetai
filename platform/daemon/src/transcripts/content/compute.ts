@@ -1,5 +1,39 @@
 import type { ParsedSkillInvocation } from "@signet/core";
-import type { TranscriptSourceFormat, writeCanonicalTranscriptSnapshot } from "../store/jsonl";
+import type {
+	TranscriptSourceFormat,
+	TranscriptTurn,
+	TurnRebuild,
+	writeCanonicalTranscriptSnapshot,
+} from "../store/jsonl";
+import type { LaterTurn } from "../store/later-turns";
+import type { TranscriptCopyRelation } from "../store/transcript-copy";
+import type {
+	TranscriptCopyPin,
+	TranscriptReadPin,
+	TranscriptReadRequest,
+	TranscriptReadResult,
+} from "../store/transcript-reader";
+import type { Batch, PlanSummary } from "../store/turn-rows";
+
+export type DeletionFenceStep =
+	| { readonly cursor: Extract<TranscriptReadRequest, { action: "page" }>["cursor"] }
+	| { readonly count: number; readonly hashes: readonly string[]; readonly done: boolean }
+	| { readonly rewind: number };
+
+export type CanonicalSnapshot = {
+	readonly text: string;
+	readonly covered: string;
+	readonly later: readonly LaterTurn[];
+	readonly held: readonly string[];
+};
+
+export type TurnPlanMessage =
+	| { readonly kind: "fence"; readonly step: DeletionFenceStep }
+	| { readonly kind: "read"; readonly request: Exclude<TranscriptReadRequest, { action: "metadata" }> }
+	| { readonly kind: "stage"; readonly batch: Batch; readonly index: number };
+export type TurnPlanExchange = (message: TurnPlanMessage) => Promise<TranscriptReadResult | undefined>;
+export type TurnPlanResult = PlanSummary;
+export type TurnConversionResult = { readonly turns: number; readonly refusal: string | null };
 
 export const CONTENT_COMPUTE_INLINE_CHARS = 1 << 20;
 const DETACHED_STRING_CHARS = 64 * 1024;
@@ -13,7 +47,8 @@ export interface NormalizedTranscript {
 }
 
 export interface TranscriptSourceRead extends NormalizedTranscript {
-	readonly raw: string;
+	readonly evidence: string | null;
+	readonly skills: TranscriptSkillScan;
 	readonly links: number;
 	readonly fingerprint: {
 		readonly path: string;
@@ -39,16 +74,41 @@ export type ContentComputeRequest =
 			readonly path: string;
 			readonly agentsDir: readonly string[];
 			readonly harness: string;
-			readonly expectedBytes: number | null;
+			readonly toolOutput?: boolean;
 	  }
-	| { readonly op: "normalize"; readonly harness: string; readonly raw: string; readonly transcript?: string }
+	| {
+			readonly op: "normalize";
+			readonly harness: string;
+			readonly raw: string;
+			readonly transcript?: string;
+			readonly toolOutput?: boolean;
+	  }
 	| { readonly op: "snapshot"; readonly raw: string; readonly transcript: string }
 	| { readonly op: "write-snapshot"; readonly input: CanonicalSnapshotInput }
+	| {
+			readonly op: "plan-turn-snapshot";
+			readonly pin: TranscriptReadPin;
+			readonly turnCount: number;
+			readonly snapshot: string;
+			readonly replacesUntil: string | null;
+	  }
+	| { readonly op: "convert-turns"; readonly pin: TranscriptReadPin }
+	| { readonly op: "deletion-fence"; readonly harness: string; readonly count: number; readonly hash: string }
+	| { readonly op: "compare-copy"; readonly copy: TranscriptCopyPin; readonly pin: TranscriptReadPin }
+	| {
+			readonly op: "plan-live-turns";
+			readonly pin: TranscriptReadPin;
+			readonly turnCount: number;
+			readonly turns: readonly TranscriptTurn[];
+			readonly rebuild?: TurnRebuild;
+			readonly exactCapture?: string;
+	  }
 	| {
 			readonly op: "artifact";
 			readonly transcript: string;
 			readonly project: string | null;
 			readonly harness: string;
+			readonly session: "written" | "none" | { readonly text: string };
 	  }
 	| {
 			readonly op: "skills";
@@ -64,7 +124,12 @@ export interface ContentComputeResults {
 	readonly source: TranscriptSourceRead;
 	readonly normalize: NormalizedTranscript;
 	readonly snapshot: { readonly snapshot: string; readonly sourceFormat: TranscriptSourceFormat };
-	readonly "write-snapshot": { readonly text: string | null };
+	readonly "write-snapshot": CanonicalSnapshot | null;
+	readonly "plan-turn-snapshot": TurnPlanResult;
+	readonly "plan-live-turns": TurnPlanResult;
+	readonly "convert-turns": TurnConversionResult;
+	readonly "deletion-fence": null;
+	readonly "compare-copy": TranscriptCopyRelation;
 	readonly artifact: { readonly content: string; readonly contentSha256: string; readonly memorySentence: string };
 	readonly skills: TranscriptSkillScan;
 	readonly "skills-content": TranscriptSkillScan;
@@ -75,13 +140,15 @@ export type ContentComputeResult<Request extends ContentComputeRequest> = Conten
 
 export async function runContentCompute<Request extends ContentComputeRequest>(
 	request: Request,
+	signal?: AbortSignal,
 ): Promise<ContentComputeResult<Request>>;
 export async function runContentCompute(
 	request: ContentComputeRequest,
+	signal?: AbortSignal,
 ): Promise<ContentComputeResults[ContentComputeRequest["op"]]> {
 	if (request.op === "json") return new TextEncoder().encode(JSON.stringify(request.value));
 	const { runContentOperation } = await import("./ops");
-	return runContentOperation(request);
+	return runContentOperation(request, signal);
 }
 
 function isPlainContainer(value: object): boolean {
@@ -109,10 +176,25 @@ export function plainValueChars(value: unknown, limit: number): number | null {
 	return chars;
 }
 
+export function needsTurnPlanExchange(request: ContentComputeRequest) {
+	return (
+		request.op === "plan-turn-snapshot" ||
+		request.op === "plan-live-turns" ||
+		request.op === "convert-turns" ||
+		request.op === "deletion-fence" ||
+		request.op === "compare-copy"
+	);
+}
+
 export function contentComputeChars(request: ContentComputeRequest): number {
 	switch (request.op) {
 		case "source":
-			return request.expectedBytes ?? Number.POSITIVE_INFINITY;
+		case "plan-turn-snapshot":
+		case "plan-live-turns":
+		case "convert-turns":
+		case "deletion-fence":
+		case "compare-copy":
+			return Number.POSITIVE_INFINITY;
 		case "normalize":
 			return request.raw.length + (request.transcript?.length ?? 0);
 		case "snapshot":
@@ -120,7 +202,7 @@ export function contentComputeChars(request: ContentComputeRequest): number {
 		case "write-snapshot":
 			return request.input.transcript.length;
 		case "artifact":
-			return request.transcript.length;
+			return request.transcript.length + (typeof request.session === "object" ? request.session.text.length : 0);
 		case "skills":
 			return request.expectedBytes ?? Number.POSITIVE_INFINITY;
 		case "skills-content":

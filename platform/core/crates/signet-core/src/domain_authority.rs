@@ -405,7 +405,6 @@ fn consumes_lease(op: DomainOperation) -> bool {
             | DomainOperation::ReleaseHintJob
             | DomainOperation::FailHintJob
             | DomainOperation::SettleBoardProjection
-            | DomainOperation::CommitLiveCaptureTurn
             | DomainOperation::FinishCaptureJob
             | DomainOperation::FailCaptureJob
             | DomainOperation::ReleaseCaptureJob
@@ -417,9 +416,7 @@ fn consumes_lease(op: DomainOperation) -> bool {
 fn may_remove_capture_job(op: DomainOperation) -> bool {
     matches!(
         op,
-        DomainOperation::CommitLiveCaptureTurn
-            | DomainOperation::FinishCaptureJob
-            | DomainOperation::DropCaptureJob
+        DomainOperation::FinishCaptureJob | DomainOperation::DropCaptureJob
     )
 }
 

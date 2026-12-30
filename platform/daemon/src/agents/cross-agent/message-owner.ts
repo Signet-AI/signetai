@@ -77,6 +77,29 @@ export async function persistAgentMessage(row: CrossAgentMessageRow, author: Wri
 	}
 }
 
+export async function readdressAgentMessages(input: {
+	readonly agentId: string;
+	readonly from: string;
+	readonly to: string;
+	readonly now: string;
+}): Promise<void> {
+	await dbOwnerTransaction(
+		[
+			{
+				sql: `UPDATE cross_agent_messages SET to_session_key = ?
+				 WHERE to_session_key = ? AND to_session_agent_id = ? AND delivery_path = 'local' AND expires_at > ?
+				   AND NOT EXISTS (
+					SELECT 1 FROM cross_agent_message_receipts r
+					WHERE r.message_id = cross_agent_messages.id AND r.agent_id = cross_agent_messages.to_session_agent_id
+				   )`,
+				params: [input.to, input.from, input.agentId, input.now],
+				result: "run",
+			},
+		],
+		{ operation: "cross-agent.message.readdress", lane: "write", deadlineMs: 5000 },
+	);
+}
+
 export function agentMessageReadPredicate(scope: ReadScope, alias = "m"): { sql: string; args: (string | number)[] } {
 	const clause = readScopeSql(
 		alias,

@@ -44,6 +44,7 @@ export interface WakeWaitInput {
 	readonly agentId: string;
 	readonly sessionKey: string;
 	readonly harness: string;
+	readonly busy?: boolean;
 	readonly waitMs: number;
 	readonly signal?: AbortSignal;
 }
@@ -54,6 +55,7 @@ interface Waiter {
 	readonly agentId: string;
 	readonly sessionKey: string;
 	readonly harness: string;
+	readonly busy: boolean;
 	readonly finish: (result: WakeWaitResult) => void;
 	readonly fail: (error: unknown) => void;
 	claiming: boolean;
@@ -115,6 +117,10 @@ function rateLimitRetryAfter(key: string, nowMs: number): number | null {
 	if (times.length < WAKE_RATE_LIMIT_PER_HOUR) return historyCapacityRetryAfter(key, nowMs);
 	const oldest = times[0]?.at ?? nowMs;
 	return Math.max(1_000, WAKE_RATE_WINDOW_MS - (nowMs - oldest));
+}
+
+function waiterRetryAfter(waiter: Pick<Waiter, "agentId" | "sessionKey" | "busy">, nowMs: number): number | null {
+	return waiter.busy ? null : rateLimitRetryAfter(waiterKey(waiter), nowMs);
 }
 
 function recordWake(key: string, nowMs: number, messages: readonly AgentMessage[]): void {
@@ -241,7 +247,7 @@ export async function releaseDirectMessageWakes(input: {
 }
 
 function wakeResult(messages: readonly AgentMessage[], sessionKey: string): WakeWaitResult {
-	const items = messages.map(projectNotificationMessage);
+	const items = messages.map((message) => projectNotificationMessage(message));
 	return {
 		wake: true,
 		inject: formatWakeInject(items, sessionKey),
@@ -261,7 +267,7 @@ async function attemptClaim(waiter: Waiter): Promise<void> {
 		do {
 			waiter.rerun = false;
 			const key = waiterKey(waiter);
-			const retryAfterMs = rateLimitRetryAfter(key, performance.now());
+			const retryAfterMs = waiterRetryAfter(waiter, performance.now());
 			if (retryAfterMs !== null) {
 				waiter.finish({ wake: false, reason: "rate_limited", retryAfterMs });
 				return;
@@ -296,7 +302,7 @@ async function attemptClaim(waiter: Waiter): Promise<void> {
 					redispatch(claimed);
 					return;
 				}
-				recordWake(waiterKey(waiter), performance.now(), claimed);
+				if (!waiter.busy) recordWake(waiterKey(waiter), performance.now(), claimed);
 				waiter.finish(wakeResult(claimed, waiter.sessionKey));
 				return;
 			}
@@ -322,7 +328,7 @@ function agentAddressedPreference(waiter: Waiter, nowMs: number): AgentAddressed
 	const moreRecent: string[] = [];
 	for (const other of waiters.values()) {
 		if (other === waiter || other.done || other.agentId !== waiter.agentId) continue;
-		if (rateLimitRetryAfter(waiterKey(other), nowMs) !== null) continue;
+		if (waiterRetryAfter(other, nowMs) !== null) continue;
 		if (lastSeenMs(other) > seen) moreRecent.push(other.sessionKey);
 	}
 	if (moreRecent.length === 0) return { mode: "all" };
@@ -343,9 +349,7 @@ function logClaimFailure(waiter: Waiter, error: unknown): void {
 export function selectWakeTarget(message: AgentMessage, nowMs = performance.now()): string | null {
 	if (!isDirectAgentMessage(message)) return null;
 	const eligible = (waiter: Waiter): boolean =>
-		!waiter.done &&
-		waiter.sessionKey !== message.fromSessionKey &&
-		rateLimitRetryAfter(waiterKey(waiter), nowMs) === null;
+		!waiter.done && waiter.sessionKey !== message.fromSessionKey && waiterRetryAfter(waiter, nowMs) === null;
 	if (message.toSessionKey) {
 		const owner = message.toSessionAgentId ?? message.toAgentId;
 		const matches = [...waiters.values()].filter(
@@ -409,7 +413,8 @@ function ensureSubscribed(): void {
 export async function waitForDirectMessageWake(input: WakeWaitInput): Promise<WakeWaitResult> {
 	const nowMs = performance.now();
 	const key = scopedKey(input.agentId, input.sessionKey);
-	const retryAfterMs = rateLimitRetryAfter(key, nowMs);
+	const busy = input.busy === true;
+	const retryAfterMs = waiterRetryAfter({ agentId: input.agentId, sessionKey: input.sessionKey, busy }, nowMs);
 	const previous = waiters.get(key);
 	if (previous) previous.finish({ wake: false, reason: "superseded" });
 	if (retryAfterMs !== null) return { wake: false, reason: "rate_limited", retryAfterMs };
@@ -437,6 +442,7 @@ export async function waitForDirectMessageWake(input: WakeWaitInput): Promise<Wa
 			agentId: input.agentId,
 			sessionKey: input.sessionKey,
 			harness: input.harness,
+			busy,
 			claiming: false,
 			rerun: false,
 			done: false,

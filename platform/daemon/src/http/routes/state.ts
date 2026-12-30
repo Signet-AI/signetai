@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { admitAuthMode } from "../../auth/organization-mode-guard";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { DaemonRuntime } from "@signet/core";
+import type { DaemonRuntime, NetworkMode } from "@signet/core";
 import {
 	networkModeFromBindHost,
 	normalizeLoopbackHost,
@@ -171,11 +171,21 @@ export function readConfiguredNetworkBinding(agentsDir: string): { readonly host
 }
 
 export const PORT = parsePort(readEnvTrimmed("SIGNET_PORT"), 3850);
-export const CONFIGURED_NETWORK_MODE = readRuntimeConfig(AGENTS_DIR).network;
-const NET = resolveNetworkBinding(CONFIGURED_NETWORK_MODE);
-export const HOST = normalizeLoopbackHost(readEnvTrimmed("SIGNET_HOST") ?? NET.host);
 export const BIND_OVERRIDE = readEnvTrimmed("SIGNET_BIND") ?? null;
-export const BIND_HOST = normalizeLoopbackHost(BIND_OVERRIDE ?? NET.bind);
+
+function daemonNetwork(mode: NetworkMode) {
+	const { host, bind } = resolveNetworkBinding(mode);
+	return {
+		mode,
+		host: normalizeLoopbackHost(readEnvTrimmed("SIGNET_HOST") ?? host),
+		bindHost: normalizeLoopbackHost(BIND_OVERRIDE ?? bind),
+	};
+}
+
+export let startupNetwork = daemonNetwork("localhost");
+export function setStartupNetwork(mode: NetworkMode): void {
+	startupNetwork = daemonNetwork(mode);
+}
 const _ALLOWED_ORIGINS = new Set(DEVELOPMENT_ORIGINS);
 export const ALLOWED_ORIGINS = _ALLOWED_ORIGINS;
 

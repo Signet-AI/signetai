@@ -15,6 +15,8 @@ import {
 } from "../search/filters";
 import { derivedReadScopeSql } from "../graph/traversal";
 import type { ReadScope } from "../scope/read-scope";
+import { copyText } from "../../transcripts/store/transcript-copy";
+import { copyTextSql, emptyCopySql } from "../../transcripts/store/transcript-reader";
 
 const DEFAULT_TEMPORAL_FACETS: readonly TemporalFacet[] = [
 	"session",
@@ -457,6 +459,11 @@ function toRecallRow(row: RawTemporalRow): TemporalRecallRow {
 
 function collectTemporalRows(intent: ParsedTemporalIntent, params: TemporalRecallParams): RawTemporalRow[] {
 	const rows: RawTemporalRow[] = [];
+	const copied = temporalOwnerSql("copied", params, {
+		project: "project",
+		session: "session_key",
+		source: "source_id",
+	});
 
 	// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
 	return getDbAccessor().withReadDb((db: import("../../db/owner/accessor").ReadDb) => {
@@ -469,7 +476,7 @@ function collectTemporalRows(intent: ParsedTemporalIntent, params: TemporalRecal
 			const project = projectSql(params.project, "project");
 			const sessionRows = db
 				.prepare(
-					`SELECT id, content, project, session_key, harness, earliest_at, latest_at, created_at
+					`SELECT id, ${copyTextSql("summary", "session_summaries", copied.sql)} AS content, ${emptyCopySql("summary", "session_summaries")} AS copied, project, session_key, harness, earliest_at, latest_at, created_at
 					 FROM session_summaries
 					 WHERE 1 = 1${owner.sql}
 					   AND COALESCE(source_type, kind) != 'chunk'
@@ -477,9 +484,10 @@ function collectTemporalRows(intent: ParsedTemporalIntent, params: TemporalRecal
 					 ORDER BY latest_at DESC
 					 LIMIT ?`,
 				)
-				.all(...owner.args, intent.end, intent.start, ...project.args, params.limit * 6) as Array<{
+				.all(...copied.args, ...owner.args, intent.end, intent.start, ...project.args, params.limit * 6) as Array<{
 				id: string;
 				content: string;
+				copied: number;
 				project: string | null;
 				session_key: string | null;
 				harness: string | null;
@@ -490,7 +498,7 @@ function collectTemporalRows(intent: ParsedTemporalIntent, params: TemporalRecal
 			for (const row of sessionRows) {
 				rows.push({
 					id: row.id,
-					content: row.content,
+					content: row.copied ? copyText("summary", row.content) : row.content,
 					project: row.project,
 					created_at: row.created_at,
 					session_id: row.session_key,
@@ -572,7 +580,7 @@ function collectTemporalRows(intent: ParsedTemporalIntent, params: TemporalRecal
 			if (temporalFacetAllowed(intent.facets, "captured")) {
 				const artifactRows = db
 					.prepare(
-						`SELECT rowid, source_path, source_kind, source_id, harness, project, content, captured_at, updated_at
+						`SELECT rowid, source_path, source_kind, source_id, harness, project, ${copyTextSql("artifact", "memory_artifacts", copied.sql)} AS content, ${emptyCopySql("artifact", "memory_artifacts")} AS copied, captured_at, updated_at
 						 FROM memory_artifacts
 						 WHERE 1 = 1${owner.sql}
 						   AND COALESCE(is_deleted, 0) = 0${kinds}
@@ -581,10 +589,11 @@ function collectTemporalRows(intent: ParsedTemporalIntent, params: TemporalRecal
 						 ORDER BY captured_at DESC
 						 LIMIT ?`,
 					)
-					.all(...owner.args, intent.start, intent.end, ...project.args, params.limit * 4) as Array<{
+					.all(...copied.args, ...owner.args, intent.start, intent.end, ...project.args, params.limit * 4) as Array<{
 					rowid: number;
 					source_path: string;
 					source_kind: string;
+					copied: number;
 					source_id: string | null;
 					harness: string | null;
 					project: string | null;
@@ -595,7 +604,7 @@ function collectTemporalRows(intent: ParsedTemporalIntent, params: TemporalRecal
 				for (const row of artifactRows) {
 					rows.push({
 						id: String(row.rowid),
-						content: `[Source artifact: ${row.source_path}]\n${row.content}`,
+						content: `[Source artifact: ${row.source_path}]\n${row.copied ? copyText("artifact", row.content) : row.content}`,
 						project: row.project,
 						created_at: row.captured_at,
 						source_id: row.source_id,
@@ -619,7 +628,7 @@ function collectTemporalRows(intent: ParsedTemporalIntent, params: TemporalRecal
 				const sourceAtExpr = "strftime('%Y-%m-%dT%H:%M:%fZ', source_mtime_ms / 1000, 'unixepoch')";
 				const sourceRows = db
 					.prepare(
-						`SELECT rowid, source_path, source_kind, source_id, harness, project, content,
+						`SELECT rowid, source_path, source_kind, source_id, harness, project, ${copyTextSql("artifact", "memory_artifacts", copied.sql)} AS content, ${emptyCopySql("artifact", "memory_artifacts")} AS copied,
 							        ${sourceAtExpr} AS source_at
 						 FROM memory_artifacts
 						 WHERE 1 = 1${owner.sql}
@@ -630,10 +639,11 @@ function collectTemporalRows(intent: ParsedTemporalIntent, params: TemporalRecal
 						 ORDER BY source_at DESC
 						 LIMIT ?`,
 					)
-					.all(...owner.args, intent.start, intent.end, ...project.args, params.limit * 4) as Array<{
+					.all(...copied.args, ...owner.args, intent.start, intent.end, ...project.args, params.limit * 4) as Array<{
 					rowid: number;
 					source_path: string;
 					source_kind: string;
+					copied: number;
 					source_id: string | null;
 					harness: string | null;
 					project: string | null;
@@ -643,7 +653,7 @@ function collectTemporalRows(intent: ParsedTemporalIntent, params: TemporalRecal
 				for (const row of sourceRows) {
 					rows.push({
 						id: String(row.rowid),
-						content: `[Source artifact: ${row.source_path}]\n${row.content}`,
+						content: `[Source artifact: ${row.source_path}]\n${row.copied ? copyText("artifact", row.content) : row.content}`,
 						project: row.project,
 						created_at: row.source_at,
 						source_id: row.source_id,
@@ -745,7 +755,7 @@ function collectTemporalRows(intent: ParsedTemporalIntent, params: TemporalRecal
 		}
 
 		return rows;
-	}, "recall/temporal/recall.ts:462");
+	}, "recall/temporal/recall.ts:469");
 }
 
 export function resolveTemporalRecall(params: TemporalRecallParams): TemporalRecallResult {

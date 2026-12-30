@@ -1,7 +1,6 @@
 import "../../../../tests/support/connector-safety.js";
 import { afterEach, describe, expect, it } from "bun:test";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
@@ -13,29 +12,13 @@ import {
 	resolveInspectorHandoffArgs,
 	resolveInspectorParentHandoff,
 } from "./inspector-proxy.js";
+import { reservePort } from "../../../../tests/support/reserve-port";
 
 let target: ChildProcess | null = null;
 let nativeParent: ChildProcess | null = null;
 let proxy: Bun.Server<unknown> | null = null;
 
 const inspectorProxySource = fileURLToPath(new URL("./inspector-proxy.ts", import.meta.url));
-
-async function freePort(): Promise<number> {
-	return await new Promise((resolve, reject) => {
-		const server = createServer();
-		server.once("error", reject);
-		server.listen(0, "127.0.0.1", () => {
-			const address = server.address();
-			if (typeof address !== "object" || address === null) {
-				server.close();
-				reject(new Error("Port reservation returned no address"));
-				return;
-			}
-			const port = address.port;
-			server.close((error) => (error ? reject(error) : resolve(port)));
-		});
-	});
-}
 
 async function waitForInspector(port: number): Promise<void> {
 	for (let attempt = 0; attempt < 40; attempt += 1) {
@@ -107,8 +90,8 @@ describe("inspector discovery proxy", () => {
 	});
 
 	it("exercises native parent re-exec and proxy discovery", async () => {
-		const targetPort = await freePort();
-		const publicPort = await freePort();
+		const targetPort = await reservePort();
+		const publicPort = await reservePort();
 		const directory = mkdtempSync(join(tmpdir(), "signet-native-inspector-test-"));
 		target = spawn(process.execPath, [`--inspect=127.0.0.1:${targetPort}/json`, "-e", "setInterval(() => {}, 1000)"], {
 			env: { ...process.env, BUN_INSPECT: "" },
@@ -165,8 +148,8 @@ describe("inspector discovery proxy", () => {
 	});
 
 	it("serves discovery routes and forwards WebSocket messages for a Bun target", async () => {
-		const targetPort = await freePort();
-		const publicPort = await freePort();
+		const targetPort = await reservePort();
+		const publicPort = await reservePort();
 		target = spawn(process.execPath, [`--inspect=127.0.0.1:${targetPort}/json`, "-e", "setInterval(() => {}, 1000)"], {
 			env: { ...process.env, BUN_INSPECT: "" },
 			stdio: "ignore",

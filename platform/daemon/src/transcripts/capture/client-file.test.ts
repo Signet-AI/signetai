@@ -22,6 +22,8 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
+	CLIENT_TRANSCRIPT_CHUNK_BYTES,
+	CLIENT_TRANSCRIPT_MAX_LINE_BYTES,
 	ClientTranscriptRefusedError,
 	isPermanentTranscriptRefusal,
 	type ClientTranscriptRefusal,
@@ -30,6 +32,7 @@ import {
 	statClientTranscriptFile,
 	transcriptFileErrorRefusal,
 	walkedPathRefusal,
+	withClientTranscriptChunks,
 } from "./client-file";
 
 const CLAUDE_LINE = '{"type":"user","sessionId":"s1","message":{"role":"user","content":"hi"}}';
@@ -276,12 +279,18 @@ describe("readClientTranscriptFile", () => {
 		const content = `${CLAUDE_LINE}\n`;
 		const path = file("growing.jsonl", content);
 		const probe = await open(path, "r");
-		const proto: HandleReadFile = Object.getPrototypeOf(probe);
+		const proto: HandleRead = Object.getPrototypeOf(probe);
 		await probe.close();
-		const original = proto.readFile;
-		const readFile = spyOn(proto, "readFile").mockImplementation(async function (this: FileHandle) {
-			const bytes = await original.call(this);
-			appendFileSync(path, content);
+		const original = proto.read;
+		const read = spyOn(proto, "read").mockImplementation(async function (
+			this: FileHandle,
+			buffer,
+			offset,
+			length,
+			position,
+		) {
+			const bytes = await original.call(this, buffer, offset, length, position);
+			if (bytes.bytesRead === 0) appendFileSync(path, content);
 			return bytes;
 		});
 		try {
@@ -292,7 +301,7 @@ describe("readClientTranscriptFile", () => {
 			expect(result.afterRead.mtimeMs).toBe(statSync(path).mtimeMs);
 			expect(result.changed).toBe(true);
 		} finally {
-			readFile.mockRestore();
+			read.mockRestore();
 		}
 	});
 
@@ -300,31 +309,132 @@ describe("readClientTranscriptFile", () => {
 		const content = `${CLAUDE_LINE}\n${CLAUDE_LINE}\n`;
 		const path = file("short.jsonl", content);
 		const probe = await open(path, "r");
-		const proto: HandleReadFile = Object.getPrototypeOf(probe);
+		const proto: HandleRead = Object.getPrototypeOf(probe);
 		await probe.close();
-		const original = proto.readFile;
-		const readFile = spyOn(proto, "readFile").mockImplementation(async function (this: FileHandle) {
-			return (await original.call(this)).subarray(0, CLAUDE_LINE.length + 1);
+		const original = proto.read;
+		let checked = false;
+		const read = spyOn(proto, "read").mockImplementation(async function (
+			this: FileHandle,
+			buffer,
+			offset,
+			length,
+			position,
+		) {
+			const limit = CLAUDE_LINE.length + 1 - position;
+			if (checked && limit <= 0) return { bytesRead: 0, buffer };
+			const bytes = await original.call(this, buffer, offset, checked ? Math.min(length, limit) : length, position);
+			checked = true;
+			return bytes;
 		});
 		try {
 			const result = await readClientTranscriptFile(path, { agentsDir: [agentsDir] });
 			expect(result.sizeBytes).toBe(result.afterRead.sizeBytes);
 			expect(result.changed).toBe(true);
 		} finally {
-			readFile.mockRestore();
+			read.mockRestore();
 		}
 	});
 
 	it("refuses invalid first-line bytes returned after the initial scan", async () => {
 		const path = file("rewritten.jsonl", `${CLAUDE_LINE}\n`);
 		const probe = await open(path, "r");
-		const proto: HandleReadFile = Object.getPrototypeOf(probe);
+		const proto: HandleRead = Object.getPrototypeOf(probe);
 		await probe.close();
-		const readFile = spyOn(proto, "readFile").mockResolvedValue(Buffer.from(`${"x".repeat(CLAUDE_LINE.length)}\n`));
+		const original = proto.read;
+		let checked = false;
+		const read = spyOn(proto, "read").mockImplementation(async function (
+			this: FileHandle,
+			buffer,
+			offset,
+			length,
+			position,
+		) {
+			const result = await original.call(this, buffer, offset, length, position);
+			if (checked) buffer.fill(0x78, offset, offset + result.bytesRead);
+			checked = true;
+			return result;
+		});
 		try {
 			expect(await refusal(readClientTranscriptFile(path, { agentsDir: [agentsDir] }))).toBe("not_transcript");
 		} finally {
-			readFile.mockRestore();
+			read.mockRestore();
+		}
+	});
+
+	it.each([
+		{ name: "55 MiB", bytes: 55 * 1024 * 1024, refused: null },
+		{ name: "exactly the largest size", bytes: CLIENT_TRANSCRIPT_MAX_LINE_BYTES, refused: null },
+		{ name: "one byte more", bytes: CLIENT_TRANSCRIPT_MAX_LINE_BYTES + 1, refused: "too_large" },
+		{
+			name: "the largest size after a blank line",
+			bytes: CLIENT_TRANSCRIPT_MAX_LINE_BYTES,
+			refused: null,
+			blank: "\n",
+		},
+		{
+			name: "the largest size after many blank lines",
+			bytes: CLIENT_TRANSCRIPT_MAX_LINE_BYTES,
+			refused: null,
+			blank: "\n".repeat(300_000),
+		},
+		{
+			name: "the largest size with LF after blank lines",
+			bytes: CLIENT_TRANSCRIPT_MAX_LINE_BYTES,
+			refused: null,
+			blank: "\n\n",
+			end: "\n",
+		},
+		{
+			name: "one byte more after a blank line",
+			bytes: CLIENT_TRANSCRIPT_MAX_LINE_BYTES + 1,
+			refused: "too_large",
+			blank: "\n",
+		},
+	])("checks a first line of $name for capture", async ({ bytes, refused, blank = "", end = "\r\n" }) => {
+		const line = `{"text":"${"a".repeat(bytes - '{"text":""}'.length)}"}`;
+		const path = file("first.jsonl", `${blank}${line}${end}${CLAUDE_LINE}\n`);
+		let read = 0;
+		const captured = withClientTranscriptChunks(path, { agentsDir: [agentsDir] }, (_, chunks) =>
+			chunks((chunk) => {
+				read += chunk.length;
+			}),
+		);
+		if (refused) await expect(captured).rejects.toMatchObject({ code: refused });
+		else {
+			await captured;
+			expect(read).toBe(blank.length + bytes + end.length + CLAUDE_LINE.length + 1);
+		}
+	});
+
+	it("stops checking a long first line when the read is cancelled and closes the file", async () => {
+		const path = file("long.jsonl", `${JSON.stringify({ text: "a".repeat(4 * CLIENT_TRANSCRIPT_CHUNK_BYTES) })}\n`);
+		const probe = await open(path, "r");
+		const proto: HandleRead & { close(): Promise<void> } = Object.getPrototypeOf(probe);
+		await probe.close();
+		const original = proto.read;
+		const close = spyOn(proto, "close");
+		const controller = new AbortController();
+		let reads = 0;
+		const read = spyOn(proto, "read").mockImplementation(async function (
+			this: FileHandle,
+			buffer,
+			offset,
+			length,
+			position,
+		) {
+			reads++;
+			controller.abort(new Error("stop requested"));
+			return original.call(this, buffer, offset, length, position);
+		});
+		try {
+			await expect(
+				withClientTranscriptChunks(path, { agentsDir: [agentsDir] }, async () => "read", { signal: controller.signal }),
+			).rejects.toThrow("stop requested");
+			expect(reads).toBe(1);
+			expect(close).toHaveBeenCalledTimes(1);
+		} finally {
+			read.mockRestore();
+			close.mockRestore();
 		}
 	});
 

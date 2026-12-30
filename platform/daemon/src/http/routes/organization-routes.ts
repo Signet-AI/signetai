@@ -23,7 +23,7 @@ import { failure } from "../../auth/identity-middleware";
 import { hybridProxyDetected, isLoopbackRequest } from "../../auth/middleware";
 import { userInfo } from "node:os";
 import { attempt, suggestUsername } from "@signet/core";
-import { oidcCallback, oidcStart } from "../../auth/oidc";
+import { oidcCallback, oidcLinkCallback, oidcLinkStart, oidcStart } from "../../auth/oidc";
 import { operatorRestartCapabilities, restartOrganization } from "../../runtime/operator/restart";
 import { startOperatorJob } from "../../runtime/operator/jobs";
 import * as admin from "../../auth/organization-admin";
@@ -66,6 +66,16 @@ function endpoint(fn: (c: Context) => Promise<Response>): MiddlewareHandler {
 			throw error;
 		}
 	};
+}
+function ssoStateCookie(c: Context, state: string): void {
+	const names = authCookies(c);
+	setCookie(c, names.state, state, {
+		httpOnly: true,
+		sameSite: "Lax",
+		path: "/",
+		secure: names.secure,
+		maxAge: 600,
+	});
 }
 function user(c: Context) {
 	const p = c.get("principal");
@@ -252,29 +262,22 @@ export function registerOrganizationRoutes(
 			const code = c.req.query("continuation");
 			const invite = code ? await operations.consumeInvitationContinuation(code) : undefined;
 			const result = await oidcStart(origin(c), invite);
-			const names = authCookies(c);
-			setCookie(c, names.state, result.state, {
-				httpOnly: true,
-				sameSite: "Lax",
-				path: "/",
-				secure: names.secure,
-				maxAge: 600,
-			});
+			ssoStateCookie(c, result.state);
 			return c.redirect(result.url);
 		}),
 	);
 	app.get(
 		"/api/auth/sso/callback",
 		active(async (c) => {
-			const result = await oidcCallback(
-				{
-					state: c.req.query("state") ?? "",
-					code: c.req.query("code") ?? "",
-					cookieState: getCookie(c, authCookies(c).state),
-				},
-				origin(c),
-			);
+			const answer = {
+				state: c.req.query("state") ?? "",
+				code: c.req.query("code") ?? "",
+				cookieState: getCookie(c, authCookies(c).state),
+			};
+			const link = await oidcLinkCallback(c.get("principal"), answer, origin(c));
+			const result = link === null ? await oidcCallback(answer, origin(c)) : null;
 			deleteCookie(c, authCookies(c).state, { path: "/", secure: authCookies(c).secure });
+			if (!result) return c.redirect(`/#settings/profile/${link}`);
 			sessionCookies(c, result, c.get("organization"));
 			return c.redirect("/");
 		}),
@@ -307,6 +310,22 @@ export function registerOrganizationRoutes(
 		active(async (c) => {
 			c.header("Cache-Control", "no-store");
 			return c.json(await operations.changePassword(c.get("principal"), await body(c)));
+		}),
+	);
+	app.post(
+		"/api/auth/identity/link",
+		active(async (c) => {
+			c.header("Cache-Control", "no-store");
+			const { url, state } = await oidcLinkStart(user(c), await body(c), origin(c));
+			ssoStateCookie(c, state);
+			return c.json({ url });
+		}),
+	);
+	app.post(
+		"/api/auth/identity/unlink",
+		active(async (c) => {
+			c.header("Cache-Control", "no-store");
+			return c.json(await operations.unlinkIdentity(user(c), await body(c)));
 		}),
 	);
 	app.post(

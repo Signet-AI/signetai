@@ -64,9 +64,9 @@ Supported platforms: Linux x64/arm64, macOS x64/arm64, Windows x64, and [Docker]
 
 ## How it works
 
-**Sources** bring context you already have into Signet. Connected sources are indexed in place and never edited. Files and web pages come in through a one-time import (see [supported sources and formats](#supported-sources-and-formats)). Imported agent transcripts keep who said what, when, and where it came from. An interrupted import resumes, importing the same transcript again doesn't duplicate it, and you can export transcripts back out as JSONL.
+**Sources** bring context you already have into Signet. Connected sources are indexed in place and never edited. Files and web pages come in through a one-time import (see [supported sources and formats](#supported-sources-and-formats)). Imported agent transcripts keep who said what, when, and where it came from, and you can export them back out as JSONL.
 
-**Dreaming** keeps what Signet knows up to date. It reads new evidence alongside existing knowledge, links the people, projects, facts, and relationships it finds, flags contradictions, and proposes changes to claims. Applied changes cite their evidence, and the evidence itself is never rewritten. A time-sensitive claim, like a deadline or someone's current role, can carry a review date so it gets checked again. The dashboard shows each Dreaming pass, its proposed changes, and its tool calls.
+**Dreaming** keeps what Signet knows up to date. It reads new evidence alongside existing knowledge, links the people, projects, facts, and relationships it finds, flags contradictions, and proposes changes to claims. Applied changes cite their evidence, and the evidence itself is never rewritten. The dashboard shows each Dreaming pass, its proposed changes, and its tool calls.
 
 Read more: [Sources](https://docs.signetai.sh/sources/) · [Data portability](https://docs.signetai.sh/cli/data-portability/) · [Dreaming](https://docs.signetai.sh/pipeline/) · [Knowledge graph](https://docs.signetai.sh/knowledge-graph/) · [Architecture](https://docs.signetai.sh/architecture/)
 
@@ -76,7 +76,7 @@ Read more: [Sources](https://docs.signetai.sh/sources/) · [Data portability](ht
 |---|---|
 |Obsidian|Indexes the Markdown notes in one or more vaults and rescans them as files change. Read-only.|
 |GitHub|Issues, pull requests, discussions, and selected Markdown docs, with comments.|
-|Notion|Pages and database entries shared with a Notion integration. A sync skips unchanged pages.|
+|Notion|Pages and database entries shared with a Notion integration.|
 |Discord|Guild channels and threads through a bot token, a live bot gateway connection, or your local Discord Desktop cache.|
 |Web pages|One-time import of a public URL, extracted to readable Markdown with page metadata.|
 
@@ -112,7 +112,7 @@ A harness is the app or environment your agent runs in. Signet connects through 
 |[ForgeCode](https://forgecode.dev/)|Hooks + MCP|
 |[Muse Code](https://dev.meta.ai/docs/muse-code)|Hooks + MCP|
 
-Agents can also [message each other](https://docs.signetai.sh/hooks/#cross-agent-notifications) through Signet. Messages are stored durably and arrive at the start of the recipient's next session or prompt.
+Agents can also [message each other](https://docs.signetai.sh/hooks/#cross-agent-notifications) through Signet.
 
 Don't see your harness? [Open an issue](https://github.com/Signet-AI/signetai/issues). See the [harness guides](https://docs.signetai.sh/harnesses/) for setup.
 
@@ -133,13 +133,13 @@ signet desktop install
 - **Provenance:** recall results carry their source, so an agent can open the original evidence.
 - **Claim traces:** you can ask why Signet believes something and get the claim's history, competing claims, and source passages, from the CLI, API, or MCP.
 - **Agent scope:** memory is scoped per agent; see [agent scope](https://docs.signetai.sh/knowledge-graph/#agent-scope).
-- **Secrets:** secrets are stored encrypted, with the master key in your OS keyring. A host with no keyring available uses a compatibility key instead, and provider health reports it as degraded. Once a store uses the keyring, a locked or missing keyring is an error, not a fallback. Include the keyring in your backup plan; see [Secrets](https://docs.signetai.sh/secrets/).
+- **Secrets:** secrets are stored encrypted, with the master key in your OS keyring when one is available. Include the keyring in your backup plan; see [Secrets](https://docs.signetai.sh/secrets/).
 - **Credentials:** text that matches a known credential format, such as an API key, is redacted from recall and context results.
-- **Protection status:** `signet status --json` and the API report the protection evidence for each part of your workspace and whether a restore has been verified; see [Workspace v2](https://docs.signetai.sh/workspace-v2/).
+- **Protection status:** see [Workspace v2](https://docs.signetai.sh/workspace-v2/) to check how your workspace is protected and whether a restore has been verified.
 
 ## Telemetry
 
-Telemetry is off until you turn it on. Setup and the dashboard ask once; the CLI prompt defaults to no. If you opt in, Signet sends anonymous usage data: install and version counts, feature and harness use, token and cost totals per provider, and crash reports. Usage events don't include memory content, prompts, responses, or search queries. Crash reports include the error message and stack lines, with home paths removed. Every event is also written to a log in your workspace so you can read exactly what was sent.
+Telemetry is off until you turn it on. Setup and the dashboard ask once; the CLI prompt defaults to no. If you opt in, Signet sends anonymous usage data: install and version counts, feature and harness use, token and cost totals per provider, and crash reports. Usage events don't include memory content, prompts, responses, or search queries. Crash reports can contain the error message and stack, including local paths and other text from the error. The daemon also logs its telemetry events in your workspace so you can read them.
 
 The npm package sends one anonymous install count when it installs. Set `SIGNET_TELEMETRY_OPTOUT=1` before installing to skip it. Run `signet telemetry off` to decline later. See [Telemetry](https://docs.signetai.sh/analytics/).
 

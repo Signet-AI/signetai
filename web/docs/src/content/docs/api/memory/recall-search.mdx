@@ -34,7 +34,8 @@ How candidates are gathered and ranked is described in [How recall ranks candida
 | Status | Body | When |
 |---|---|---|
 | 503 | `{ error: "Keyword index repair pending", reason: "fts_shard_repair_pending", retryable: true, results: [] }` with `Retry-After: 1` | The keyword index is under repair. Retry after the interval. |
-| 503 | `{ error: "Classification labels are changing", reason: "classification_pending", retryable: true, results: [] }` with `Retry-After: 1` | A classification job is relabeling material you can read. Every memory read route returns this, not only recall. Retry after the interval. See [Classifications](/classifications/#what-happens-next). |
+| 503 | `{ error: "Classification labels are changing", reason: "classification_pending", retryable: true, results: [] }` with `Retry-After: 1` | A classification job is relabeling material you can read. Other memory reads can return this too. Retry after the interval. |
+| 503 | `{ error: "...", reason: "classification_failed", retryable: false, results: [] }` | That job failed. See [Classifications](/classifications/#what-happens-next). |
 | 503 | `{ error: "another owner took over this workspace", code: "STALE_EPOCH" }` | Another daemon took over the workspace. Not retryable. |
 
 ## POST /api/memory/recall
@@ -208,7 +209,7 @@ const { results } = await signet.recall("editor preferences", {
 
 - `saveAggregate` boolean · default true
 
-  Save the aggregate answer as a memory. Needs `remember` permission. A non-admin token scoped to a project must send that `project` (`403` otherwise). In organization mode, a credential limited to several projects must name one.
+  Save the aggregate answer as a memory. Needs `remember` permission.
 
 - `recallSurface` string
 
@@ -340,16 +341,12 @@ Every error body has an `error` string.
 
 | Status | `error` | When |
 |---|---|---|
-| 400 | `Invalid JSON body` | The body is not JSON. |
-| 400 | `query is required` | `query` is missing or blank. |
-| 400 | `Invalid aggregateBudget...` | `aggregateBudget` is not `small`, `medium`, or `large`. |
-| 400 | `time.start is required...` and similar | `time` is malformed. The message names the field. |
+| 400 | `Invalid JSON body`, `query is required`, and similar | The body is not JSON, or a field is missing or invalid. The message names the field. |
 | 401 | `authentication required` | No bearer token outside `local` mode. |
 | 403 | `...lacks 'recall' permission` | The token's role cannot recall. |
 | 403 | `scope restricted to agent '...'` and similar | `agentId` or the session key names an agent or session the credential cannot use. |
 | 403 | `...lacks 'remember' permission` | An aggregate save without `remember`. Send `saveAggregate: false`. |
-| 403 | `project is required for this credential` | An aggregate save by a credential bound to several projects that names none. Send `project` or `saveAggregate: false`. |
-| 403 | `project_not_permitted` | An aggregate save into a project outside the credential's list. |
+| 403 | `project is required for this credential`, `project_not_permitted` | An aggregate save needs a `project` that the credential can use. Send one, or `saveAggregate: false`. |
 | 413 | `payload too large` | The body is over 10 MiB. |
 | 429 | `rate limit exceeded` | The `recallLlm` bucket is empty. Wait for `Retry-After`. |
 | 503 | `Recall unavailable while database integrity is unresolved` | The database is blocked pending repair. See `repairGuidance`. |
@@ -397,7 +394,7 @@ Recall can return `200` with incomplete coverage. Treat the results as useful bu
 - `aggregate.stoppedReason` is `complete`, `no_evidence`, `router_unavailable`, or `synthesis_failed`.
 - With evidence but no synthesis, the evidence returns with `aggregate.partial: true`.
 - Saved answers are memories with `source_type: "aggregate-recall"`. Repeating the same request returns the same saved memory.
-- An answer is saved only when every evidence row is in the save project, or the save project is none. Otherwise the answer is returned with `aggregate.saved: false`.
+- When you save into a `project` and some evidence is outside it, the answer is returned but not saved (`aggregate.saved: false`).
 - `aggregate.usage` reports tokens, cost, and duration per stage when the provider reports them, and `null` otherwise.
 
 #### Summary card
@@ -472,13 +469,13 @@ curl -s 'http://localhost:3850/api/memory/search?q=editor+preferences&limit=5'
 
 This route has no `scope`, so it returns only unscoped memories. It does not accept `time`, `aggregate`, `minScore`, or `keywordQuery`, and it has no `recallLlm` rate limit.
 
-Errors match the POST route, except that 400 is `query is required`, or `this route does not support an all-agents view` for `agentId=all` outside organization mode.
+Errors are the same as for the POST route, where they apply.
 
 ## GET /memory/search
 
 Legacy keyword search used by the dashboard. New clients should use [`POST /api/memory/recall`](#post-apimemoryrecall).
 
-The agent comes from `agentId` or `agent_id`, the `x-signet-agent-id` header, an `agent:<id>:` session key, or the credential's scoped agent. Without any of these it is the daemon's configured agent (`$SIGNET_AGENT_ID`, otherwise `default`). `agentId=all` searches every agent's memories and requires `admin` permission, which local mode grants; the dashboard uses it. Deleted and superseded memories are excluded.
+The agent is chosen as described in [Agent resolution](/api/memory/write-lifecycle/#agent-resolution). `agentId=all` searches every agent's memories and requires `admin` permission, which local mode grants; the dashboard uses it. Deleted and superseded memories are excluded.
 
 <EndpointSpec rows={{ Permission: "`recall`" }} />
 
@@ -530,7 +527,6 @@ The agent comes from `agentId` or `agent_id`, the `x-signet-agent-id` header, an
 
 - With `q`, `score` is the raw FTS5 BM25 value. Lower is better.
 - If `q` is not valid FTS5 syntax, the route falls back to a substring match ordered by newest, with no `score`.
-- With filters only, `score` is `1.0` for pinned rows and decayed importance otherwise.
 - With `distinct=who`, the response is `{ "values": ["alice", "bob"] }`.
 - Without `q` and without any filter, the response is `{ "results": [] }`.
 
@@ -631,7 +627,7 @@ curl -s http://localhost:3850/api/memory/feedback \
 
 - `agentId` string
 
-  Agent whose session it is. Resolved as for recall, including an `agent:<id>:` session key.
+  Agent whose session it is.
 
 - `paths`, `rewards` object
 
@@ -653,6 +649,7 @@ curl -s http://localhost:3850/api/memory/feedback \
 ```
 
 - `recorded` is the number of valid entries in `feedback`. `accepted` counts memories recorded for this session and agent that are still eligible under the request's read scope. `rejected` is the rest. Only accepted ratings are used for graph feedback.
+- `{ "ok": true, "recorded": 1, "fallback": true }` means that graph path feedback failed and only the ratings were saved. `recorded` then counts the saved ratings.
 
 | Status | `error` | When |
 |---|---|---|
@@ -661,3 +658,4 @@ curl -s http://localhost:3850/api/memory/feedback \
 | 400 | `Invalid feedback format — expected map of ID to number (-1 to 1)` | `feedback` is not an object with numeric entries. |
 | 401 | `A write requires an explicit author` | The request has no identifiable author. |
 | 403 | | The agent or session is outside the credential's scope. |
+| 503 | `Feedback could not be stored` | No rating was saved. |

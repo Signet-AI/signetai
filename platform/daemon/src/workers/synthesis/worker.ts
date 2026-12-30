@@ -119,7 +119,7 @@ function getLastSessionEndTime(deps: SynthesisDeps): number {
 				.prepare(`
 					SELECT MAX(completed_at) as last_end
 					FROM session_transcripts
-					WHERE completed_at IS NOT NULL
+					WHERE completed_at IS NOT NULL AND turn_storage <> 2
 				`)
 				.get();
 		}, "workers/synthesis/worker.ts:117");

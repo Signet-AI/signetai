@@ -6,6 +6,18 @@ import type { WriteDb } from "../../db/owner/accessor";
 import { countChanges, syncVecDeleteByEmbeddingIds, tableExists } from "../../db/owner/helpers";
 import { reconcileOntologyContradictionsInTx } from "../../ontology/contradictions/state";
 import { purgeAttributeMemoryProjectionsInTx } from "./semantic-memory-projection";
+import { purgeTranscriptImportSourceInTx, transcriptImportSourceRemains } from "../../transcripts/import/commit";
+
+export function purgeSourceBatchInTx(db: WriteDb, input: PurgeSourceOwnedRowsInput) {
+	const lineage =
+		input.admission && input.agentId
+			? purgeAdmittedSourceLineageInTx(db, input.sourceId, input.agentId, input.admission)
+			: null;
+	if (lineage && !lineage.complete) return { purged: lineage.changed, pending: true };
+	const purged = (lineage?.changed ?? 0) + purgeTranscriptImportSourceInTx(db, input.agentId, input.sourceId);
+	if (transcriptImportSourceRemains(db, input.agentId, input.sourceId)) return { purged, pending: true };
+	return { purged: purged + purgeSourceOwnedRowsInTx(db, input), pending: false };
+}
 
 export function derivedPurgeOutcome(
 	pinned: boolean,
@@ -257,7 +269,7 @@ const SOURCE_OWNED_GRAPH_TABLES = [
 	"entities",
 ] as const;
 
-export function purgeAdmittedSourceLineageInTx(
+function purgeAdmittedSourceLineageInTx(
 	db: WriteDb,
 	sourceId: string,
 	agentId: string,

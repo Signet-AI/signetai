@@ -3,6 +3,7 @@ import { coreCall, userVisibility } from "@signet/core-binding";
 import { rollbackActiveTransaction, TransactionRollbackError, transactionActive } from "@signet/core";
 import { oidcSchema, settingsSchema, settingsColumns } from "../../auth/organization-settings-contract";
 import {
+	linkedAdministratorInDb,
 	publicUrlChangeSql,
 	sessionLimitsSchema,
 	visibleAgentSql,
@@ -734,13 +735,17 @@ function operation(db: WriteDb, request: OperatorRequest): unknown {
 		const stored = current.oidc_json ? oidcSchema.parse(JSON.parse(current.oidc_json)) : null;
 		if (request.expectedOidc !== undefined && !isDeepStrictEqual(request.expectedOidc, stored))
 			deny("settings_changed");
-		const nextOidc = data.oidc === undefined ? current.oidc_json : data.oidc;
-		if (
-			((data.passwordLogin ?? Boolean(current.password_login)) === false ||
-				(data.requireSso ?? Boolean(current.require_sso))) &&
-			!nextOidc
-		)
-			deny("org_policy");
+		const nextOidc = data.oidc === undefined ? stored : data.oidc;
+		const passwordLogin = data.passwordLogin ?? Boolean(current.password_login);
+		const requireSso = data.requireSso ?? Boolean(current.require_sso);
+		const signInChanged =
+			passwordLogin !== Boolean(current.password_login) ||
+			requireSso !== Boolean(current.require_sso) ||
+			nextOidc?.issuer !== stored?.issuer;
+		if (!passwordLogin || requireSso) {
+			if (!nextOidc) deny("org_policy");
+			if (signInChanged && !linkedAdministratorInDb(db, nextOidc.issuer)) deny("sso_administrator_required");
+		}
 		for (const [key, column] of Object.entries(settingsColumns)) {
 			const value: unknown = Reflect.get(data, key);
 			if (value === undefined || key === "publicUrl") continue;

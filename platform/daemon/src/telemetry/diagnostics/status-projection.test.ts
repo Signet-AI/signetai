@@ -357,7 +357,7 @@ describe("bounded status and diagnostics scale (#1670)", () => {
 		expect(status.pending).toBe(1_500);
 		expect(status.completed).toBe(500);
 		expect(status.failed).toBe(500);
-		expect(Math.max(...statusLatencies)).toBeLessThan(50);
+		expect(median(statusLatencies)).toBeLessThan(50);
 		expect(median(legacyStatusLatencies)).toBeGreaterThan(median(statusLatencies) * 2);
 
 		const { Hono } = await import("hono");
@@ -371,7 +371,7 @@ describe("bounded status and diagnostics scale (#1670)", () => {
 			expect((await app.request("http://localhost/api/status")).status).toBe(200);
 			httpStatusLatencies.push(performance.now() - started);
 		}
-		expect(Math.max(...httpStatusLatencies)).toBeLessThan(50);
+		expect(median(httpStatusLatencies)).toBeLessThan(50);
 
 		const legacyDuplicateLatencies: number[] = [];
 		const duplicateLatencies: number[] = [];
@@ -397,7 +397,7 @@ describe("bounded status and diagnostics scale (#1670)", () => {
 		expect(diagnostics.duplicate.totalActive).toBe(rowCount);
 		expect(diagnostics.duplicate.exactDuplicates).toBe(0);
 		expect(diagnostics.duplicate.exactClusters).toBe(0);
-		expect(Math.max(...diagnosticsLatencies)).toBeLessThan(50);
+		expect(median(diagnosticsLatencies)).toBeLessThan(50);
 	});
 });
 

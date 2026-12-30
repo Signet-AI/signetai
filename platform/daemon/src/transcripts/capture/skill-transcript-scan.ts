@@ -129,12 +129,14 @@ export async function recordSkillsFromTranscript(args: SkillScanTarget & Transcr
 	}
 }
 
-export async function recordSkillsFromContent(args: SkillScanTarget & TranscriptContentTarget): Promise<void> {
-	await recordScan(args, args.source, async (signal) =>
-		args.size > CLIENT_TRANSCRIPT_MAX_BYTES
-			? { status: "skipped", reason: "oversized", size: args.size }
-			: computeContent({ op: "skills-content", raw: args.raw }, signal),
-	);
+export async function recordSkillsFromContent(
+	args: SkillScanTarget & ({ readonly source: string; readonly scan: TranscriptSkillScan } | TranscriptContentTarget),
+): Promise<void> {
+	await recordScan(args, args.source, async (signal) => {
+		if ("scan" in args) return args.scan;
+		if (args.size > CLIENT_TRANSCRIPT_MAX_BYTES) return { status: "skipped", reason: "oversized", size: args.size };
+		return computeContent({ op: "skills-content", raw: args.raw }, signal);
+	});
 }
 
 async function recordScan(

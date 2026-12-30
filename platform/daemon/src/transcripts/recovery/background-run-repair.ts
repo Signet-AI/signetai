@@ -32,7 +32,12 @@ export async function purgeBackgroundSessions(
 			message: gate.reason ?? "denied by policy gate",
 		};
 	const directories = await backgroundRunDirectories();
-	const { sessions, total } = await backgroundRunSessions(options.agentId, directories, options.batchSize);
+	const { sessions, total } = await backgroundRunSessions(
+		options.agentId,
+		directories,
+		options.batchSize,
+		!options.dryRun,
+	);
 	if (options.dryRun)
 		return {
 			action: ACTION,

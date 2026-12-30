@@ -34,6 +34,10 @@ export function domainCommand(handle: CoreHandle, command: DomainCommand, admiss
 
 export interface DomainParentResponses {
 	readonly "capture.requeueQuarantined": Wire.JobRepairResult;
+	readonly "capture.openLiveTurn": Wire.LiveTurnStorage;
+	readonly "capture.commitLiveTurn": number;
+	readonly "capture.holdLiveTurns": number;
+	readonly "capture.finish": number;
 	readonly "job.cancel": Wire.JobRepairResult;
 	readonly "job.requeue": Wire.JobRepairResult;
 	readonly "job.prune": Wire.JobRepairResult;

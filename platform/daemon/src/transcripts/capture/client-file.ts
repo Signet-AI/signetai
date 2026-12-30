@@ -20,8 +20,8 @@ export type ClientTranscriptRefusal =
 export class ClientTranscriptRefusedError extends Error {
 	readonly code: ClientTranscriptRefusal;
 
-	constructor(code: ClientTranscriptRefusal) {
-		super(`transcript file refused: ${code}`);
+	constructor(code: ClientTranscriptRefusal, message = `transcript file refused: ${code}`) {
+		super(message);
 		this.name = "ClientTranscriptRefusedError";
 		this.code = code;
 	}
@@ -44,7 +44,6 @@ export interface ClientTranscriptFileInfo extends ClientTranscriptStamp {
 }
 
 export interface ClientTranscriptFile extends ClientTranscriptFileInfo {
-	readonly bytes: Buffer;
 	readonly content: string;
 	readonly afterRead: ClientTranscriptStamp;
 	readonly changed: boolean;
@@ -85,7 +84,7 @@ interface CheckedFile {
 const TRANSCRIPT_EXTENSION = ".jsonl";
 const READ_FLAGS = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0);
 const DARWIN_O_NOFOLLOW_ANY = 0x20000000;
-const FIRST_LINE_CHUNK_BYTES = 256 * 1024;
+
 const NOT_REGULAR_FILE_CODES: ReadonlySet<unknown> = new Set([
 	"ENOTDIR",
 	"EISDIR",
@@ -254,46 +253,89 @@ class ClientTranscriptChangedError extends Error {
 	}
 }
 
-async function scanFirstLine(source: FileHandle | Buffer, sizeBytes: number): Promise<void> {
-	const limit = Math.min(sizeBytes, CLIENT_TRANSCRIPT_MAX_BYTES);
-	const scan = new JsonObjectScan();
-	const buffer = Buffer.allocUnsafe(Math.max(1, Math.min(FIRST_LINE_CHUNK_BYTES, limit)));
+class FirstObjectLine {
+	private readonly scan = new JsonObjectScan();
+	started = false;
+	private finished = false;
+	private invalid = false;
+	private inspected = 0;
+	private lineStart = 0;
+
+	constructor(private readonly inspectBytes: number) {}
+
+	get inspectEnd(): number {
+		return this.started ? this.lineStart + this.inspectBytes : this.inspectBytes;
+	}
+
+	get lineLimit(): number {
+		return this.lineStart + CLIENT_TRANSCRIPT_MAX_LINE_BYTES;
+	}
+
+	write(bytes: Buffer): void {
+		if (this.finished || this.invalid) return;
+		const offset = this.inspected;
+		let content = 0;
+		if (!this.started) {
+			const window = bytes.subarray(0, this.inspectEnd - offset);
+			content = firstContentOffset(window);
+			const previous = window.subarray(0, content).lastIndexOf(NEWLINE);
+			if (previous >= 0) this.lineStart = offset + previous + 1;
+			this.started = content < window.length;
+		}
+		const chunk = bytes.subarray(content, this.inspectEnd - offset);
+		this.inspected += content + chunk.length;
+		if (!this.started) return;
+		const end = chunk.indexOf(NEWLINE);
+		this.finished = end !== -1;
+		this.invalid = !this.scan.push(this.finished ? chunk.subarray(0, end) : chunk);
+	}
+
+	get done(): boolean {
+		return this.finished || this.invalid;
+	}
+
+	check(sizeBytes: number): void {
+		if (this.invalid || (!this.finished && this.inspected < sizeBytes) || (this.started && !this.scan.complete))
+			throw new ClientTranscriptRefusedError("not_transcript");
+	}
+}
+
+async function scanFirstLine(
+	source: FileHandle | Buffer,
+	sizeBytes: number,
+	capture = false,
+	signal?: AbortSignal,
+): Promise<boolean> {
+	const scan = new FirstObjectLine(capture ? CAPTURE_FIRST_LINE_BYTES : CLIENT_TRANSCRIPT_MAX_BYTES);
+	const buffer = Buffer.allocUnsafe(Math.max(1, Math.min(CLIENT_TRANSCRIPT_CHUNK_BYTES, sizeBytes)));
 	let total = 0;
-	let started = false;
-	while (total < limit) {
-		const length = Math.min(buffer.length, limit - total);
+	while (total < Math.min(sizeBytes, scan.inspectEnd) && !scan.done) {
+		signal?.throwIfAborted();
+		const length = Math.min(buffer.length, sizeBytes - total);
 		if (Buffer.isBuffer(source)) await setImmediate();
 		const bytesRead = Buffer.isBuffer(source)
 			? source.copy(buffer, 0, total, total + length)
 			: (await source.read(buffer, 0, length, total)).bytesRead;
-		if (bytesRead === 0) break;
+		if (bytesRead === 0) throw new ClientTranscriptChangedError();
 		total += bytesRead;
-		let chunk = buffer.subarray(0, bytesRead);
-		if (!started) {
-			chunk = chunk.subarray(firstContentOffset(chunk));
-			started = chunk.length > 0;
-			if (!started) continue;
-		}
-		const end = chunk.indexOf(NEWLINE);
-		if (!scan.push(end === -1 ? chunk : chunk.subarray(0, end)))
-			throw new ClientTranscriptRefusedError("not_transcript");
-		if (end === -1) continue;
-		if (!scan.complete) throw new ClientTranscriptRefusedError("not_transcript");
-		return;
+		scan.write(buffer.subarray(0, bytesRead));
 	}
-	if (total < sizeBytes && total < limit) throw new ClientTranscriptChangedError();
-	if (total < sizeBytes) throw new ClientTranscriptRefusedError("not_transcript");
-	if (started && !scan.complete) throw new ClientTranscriptRefusedError("not_transcript");
+	if (capture && scan.started && !scan.done && sizeBytes > scan.lineLimit) return true;
+	scan.check(sizeBytes);
+	return false;
 }
 
 async function checkFirstLine(
 	handle: FileHandle,
 	stamp: ClientTranscriptStamp,
 	maxBytes: number | undefined,
-): Promise<void> {
+	capture = false,
+	signal?: AbortSignal,
+): Promise<boolean> {
+	let oversized = false;
 	let failure: unknown = null;
 	try {
-		await scanFirstLine(handle, stamp.sizeBytes);
+		oversized = await scanFirstLine(handle, stamp.sizeBytes, capture, signal);
 	} catch (error) {
 		failure = error;
 	}
@@ -301,22 +343,22 @@ async function checkFirstLine(
 	checkSize(after.size, maxBytes);
 	if (after.size !== stamp.sizeBytes || after.mtimeMs !== stamp.mtimeMs) throw new ClientTranscriptChangedError();
 	if (failure !== null) throw failure;
+	return oversized;
 }
 
 export async function readClientTranscriptFile(
 	path: string,
 	options: ClientTranscriptReadOptions,
 ): Promise<ClientTranscriptFile> {
-	return withCheckedFile(path, options, async ({ realPath, handle, sizeBytes, mtimeMs, links }) => {
-		await checkFirstLine(handle, { sizeBytes, mtimeMs }, options.maxBytes);
-		const bytes =
-			options.maxBytes === undefined ? await handle.readFile() : await readBounded(handle, sizeBytes, options.maxBytes);
+	const maxBytes = options.maxBytes ?? CLIENT_TRANSCRIPT_MAX_BYTES;
+	return withCheckedFile(path, { ...options, maxBytes }, async ({ realPath, handle, sizeBytes, mtimeMs, links }) => {
+		await checkFirstLine(handle, { sizeBytes, mtimeMs }, maxBytes);
+		const bytes = await readBounded(handle, sizeBytes, maxBytes);
 		const after = await handle.stat();
-		checkSize(after.size, options.maxBytes);
+		checkSize(after.size, maxBytes);
 		await scanFirstLine(bytes, bytes.length);
 		return {
 			realPath,
-			bytes,
 			content: bytes.toString("utf8"),
 			sizeBytes,
 			mtimeMs,
@@ -327,12 +369,70 @@ export async function readClientTranscriptFile(
 	});
 }
 
-export async function statClientTranscriptFile(
+export const CLIENT_TRANSCRIPT_CHUNK_BYTES = 256 * 1024;
+export const CLIENT_TRANSCRIPT_MAX_LINE_BYTES = 64 * 1024 * 1024;
+const CAPTURE_FIRST_LINE_BYTES = CLIENT_TRANSCRIPT_MAX_LINE_BYTES + 2;
+export const CLIENT_TRANSCRIPT_MAX_CONVERSATION_BYTES = 256 * 1024 * 1024;
+
+export function oversizedTranscript(part: "line" | "conversation"): ClientTranscriptRefusedError {
+	const limit = part === "line" ? CLIENT_TRANSCRIPT_MAX_LINE_BYTES : CLIENT_TRANSCRIPT_MAX_CONVERSATION_BYTES;
+	return new ClientTranscriptRefusedError(
+		"too_large",
+		`transcript file refused: too_large (${part} exceeds ${limit / 1024 / 1024} MiB)`,
+	);
+}
+
+export async function withClientTranscriptChunks<T>(
 	path: string,
 	options: ClientTranscriptReadOptions,
+	consume: (
+		file: ClientTranscriptFileInfo,
+		read: (feed: (bytes: Buffer) => void) => Promise<ClientTranscriptStamp>,
+	) => Promise<T>,
+	{
+		chunkBytes = CLIENT_TRANSCRIPT_CHUNK_BYTES,
+		signal,
+	}: { readonly chunkBytes?: number; readonly signal?: AbortSignal } = {},
+): Promise<T> {
+	return withCheckedFile(path, options, async ({ handle, ...file }) => {
+		if (await checkFirstLine(handle, file, options.maxBytes, true, signal)) throw oversizedTranscript("line");
+		const buffer = Buffer.allocUnsafe(chunkBytes);
+		return consume(file, async (feed) => {
+			const scan = new FirstObjectLine(CAPTURE_FIRST_LINE_BYTES);
+			let size = 0;
+			let refused: ClientTranscriptRefusedError | undefined;
+			while (!refused && size <= file.sizeBytes) {
+				signal?.throwIfAborted();
+				const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, file.sizeBytes + 1 - size), size);
+				if (!bytesRead) break;
+				size += bytesRead;
+				checkSize(size, options.maxBytes);
+				const chunk = buffer.subarray(0, bytesRead);
+				scan.write(chunk);
+				try {
+					feed(chunk);
+				} catch (error) {
+					if (!(error instanceof ClientTranscriptRefusedError)) throw error;
+					refused = error;
+				}
+			}
+			const after = await handle.stat();
+			checkSize(after.size, options.maxBytes);
+			scan.check(size);
+			if ((!refused && size !== after.size) || file.sizeBytes !== after.size || file.mtimeMs !== after.mtimeMs)
+				throw new Error(`transcript source changed while reading: ${file.realPath}`);
+			if (refused) throw refused;
+			return { sizeBytes: after.size, mtimeMs: after.mtimeMs };
+		});
+	});
+}
+
+export async function statClientTranscriptFile(
+	path: string,
+	options: ClientTranscriptReadOptions & { readonly admitOversizeLine?: true },
 ): Promise<ClientTranscriptFileInfo> {
 	return withCheckedFile(path, options, async ({ realPath, handle, sizeBytes, mtimeMs, links }) => {
-		await checkFirstLine(handle, { sizeBytes, mtimeMs }, options.maxBytes);
+		await checkFirstLine(handle, { sizeBytes, mtimeMs }, options.maxBytes, options.admitOversizeLine);
 		return { realPath, sizeBytes, mtimeMs, links };
 	});
 }

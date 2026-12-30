@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { openConnection } from "@signet/core-binding";
 import {
@@ -9,6 +9,9 @@ import {
 	serializeCompletedTranscriptMessages,
 } from "./commit";
 import { signetExportV1Adapter } from "./adapter";
+import { PART_BYTES } from "../store/turn-parts";
+import { HIDDEN_DELETE } from "../store/turn-rows";
+import { z } from "zod";
 
 function uploadTables(db: Database): void {
 	db.exec(`
@@ -37,6 +40,22 @@ const record = (agent_id: string, content = "  exact\n\ntext  ") =>
 		],
 	});
 
+function addParts(db: ReturnType<typeof openConnection>, sessionKey: string, count: number, bytes: number): void {
+	db.prepare(
+		"WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<?) INSERT INTO session_transcript_turns(agent_id,session_key,position,part,revision,retired,role,turn_hash,content) SELECT 'agent-a',?,x'01',i,2,NULL,'user',NULL,char(10)||printf('%.*c',?,'x') FROM n",
+	).run(count, sessionKey, bytes);
+}
+
+let clock: ReturnType<typeof spyOn> | undefined;
+function stopClock(tick: number): void {
+	let now = 1;
+	clock = spyOn(performance, "now").mockImplementation(() => (now += tick));
+}
+afterEach(() => {
+	clock?.mockRestore();
+	clock = undefined;
+});
+
 describe("transcript import invariants", () => {
 	test("pending upload journal cleanup does not inflate the source purge count", () => {
 		const db = openConnection(":memory:", { networkFilesystem: false, now: new Date().toISOString() });
@@ -51,8 +70,14 @@ describe("transcript import invariants", () => {
 			db.prepare(
 				"INSERT INTO session_transcript_deleted_sources (agent_id,session_key,generation,kind,id) VALUES ('agent-a',?,0,'hook-upload','detached-upload')",
 			).run(commit.canonicalKey);
+			stopClock(0);
+			addParts(db, commit.canonicalKey, HIDDEN_DELETE.rows, 1);
 			const first = db.transaction(() => purgeTranscriptImportSourceInTx(db, "agent-a", "source-a"))();
-			expect(first).toBe(1);
+			expect(first).toBe(0);
+			expect(db.prepare("SELECT turn_storage FROM session_transcripts").all()).toEqual([{ turn_storage: 2 }]);
+			expect(db.prepare("SELECT COUNT(*) AS n FROM session_transcript_turns").get()).toEqual({ n: 3 });
+			expect(db.transaction(() => purgeTranscriptImportSourceInTx(db, "agent-a", "source-a"))()).toBe(1);
+			expect(db.prepare("SELECT COUNT(*) AS n FROM session_transcript_turns").get()).toEqual({ n: 0 });
 			expect(db.prepare("SELECT session_key FROM session_transcripts").all()).toEqual([]);
 			expect(db.prepare("SELECT state FROM transcript_import_conversations").get()).toEqual({ state: "committed" });
 			expect(db.transaction(() => purgeTranscriptImportSourceInTx(db, "agent-a", "source-a"))()).toBe(1);
@@ -61,6 +86,56 @@ describe("transcript import invariants", () => {
 			db.close();
 		}
 	});
+	test.each([
+		["rows", 2000, 1, 0, HIDDEN_DELETE.rows, 0],
+		["bytes", 220, PART_BYTES - 1, 0, 0, HIDDEN_DELETE.bytes],
+		["time", 300, 1, 0.6 * HIDDEN_DELETE.ms, 2 * HIDDEN_DELETE.stepRows, 0],
+	] as const)(
+		"one source purge job shares one budget of %s across sessions",
+		(_name, parts, bytes, tick, rowsMost, bytesMost) => {
+			stopClock(tick);
+			const most = { rows: 0, bytes: 0 };
+			const db = openConnection(":memory:", { networkFilesystem: false, now: new Date().toISOString() });
+			try {
+				for (let i = 0; i < 5; i++) {
+					const commit = buildCompletedTranscriptCommit(record("agent-a"), {
+						author: { userId: null, credential: "local" },
+						agentId: "agent-a",
+						sourceId: "source-a",
+						sourceRecordId: `record-${i}`,
+					});
+					commitCompletedTranscriptBatchInTx(db, [{ ...commit, canonicalKey: `s${i}`, externalIdentity: `e${i}` }]);
+					addParts(db, `s${i}`, parts, bytes);
+				}
+				const stored = () =>
+					z
+						.object({ rows: z.number(), bytes: z.number() })
+						.parse(
+							db
+								.prepare(
+									"SELECT COUNT(*) AS rows,COALESCE(SUM(octet_length(content)),0) AS bytes FROM session_transcript_turns",
+								)
+								.get(),
+						);
+				for (let before = stored(); before.rows; ) {
+					db.transaction(() => purgeTranscriptImportSourceInTx(db, "agent-a", "source-a"))();
+					const after = stored();
+					expect(after.rows).toBeLessThan(before.rows);
+					most.rows = Math.max(most.rows, before.rows - after.rows);
+					most.bytes = Math.max(most.bytes, before.bytes - after.bytes);
+					before = after;
+				}
+				if (rowsMost) expect(most.rows).toBe(rowsMost);
+				if (bytesMost) {
+					expect(most.bytes).toBeLessThanOrEqual(bytesMost);
+					expect(most.bytes).toBeGreaterThan(bytesMost - PART_BYTES);
+				}
+				expect(db.prepare("SELECT session_key FROM session_transcripts").all()).toEqual([]);
+			} finally {
+				db.close();
+			}
+		},
+	);
 	test("source disconnect purges only uploads of the source-owned deleted sessions", () => {
 		const db = openConnection(":memory:", { networkFilesystem: false, now: new Date().toISOString() });
 		try {
@@ -251,6 +326,7 @@ describe("transcript import invariants", () => {
 				);
 				CREATE TABLE session_transcripts (
 					session_key TEXT NOT NULL, agent_id TEXT NOT NULL, source_id TEXT NOT NULL,
+					turn_storage INTEGER NOT NULL DEFAULT 0, compartment_id INTEGER,
 					PRIMARY KEY (agent_id, session_key)
 				);
 				CREATE TABLE transcript_import_conversations (
@@ -301,59 +377,46 @@ describe("transcript import invariants", () => {
 		}
 	});
 	test("purge transfers duplicate ownership and permits lossless reimport", () => {
-		const db = new Database(":memory:");
-		uploadTables(db);
+		const db = openConnection(":memory:", { networkFilesystem: false, now: new Date().toISOString() });
 		try {
-			db.exec(`
-				CREATE TABLE source_import_jobs (
-					id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, state TEXT NOT NULL,
-					generation INTEGER NOT NULL, control_request TEXT,
-					lease_token TEXT, lease_expires_at TEXT, updated_at TEXT
-				);
-				CREATE TABLE source_import_chunks (file_id TEXT NOT NULL,agent_id TEXT NOT NULL);
-                CREATE TABLE source_import_files (
-					id TEXT PRIMARY KEY, job_id TEXT NOT NULL, source_id TEXT NOT NULL,
-					agent_id TEXT NOT NULL
-				);
-				CREATE TABLE source_import_records (
-					id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, external_identity TEXT NOT NULL,
-					source_id TEXT NOT NULL, status TEXT NOT NULL, updated_at TEXT NOT NULL
-				);
-				CREATE TABLE session_transcripts (
-					session_key TEXT NOT NULL, content TEXT NOT NULL, harness TEXT,
-					project TEXT, agent_id TEXT NOT NULL, created_at TEXT NOT NULL,
-					updated_at TEXT, completed_at TEXT, content_hash TEXT,
-					source_id TEXT, source_record_id TEXT, source_meta_json TEXT,
-					PRIMARY KEY (agent_id, session_key)
-				);
-				CREATE TABLE transcript_import_conversations (
-					agent_id TEXT NOT NULL, external_identity TEXT NOT NULL,
-					canonical_key TEXT NOT NULL, conversation_fingerprint TEXT NOT NULL,
-					canonical_id TEXT NOT NULL, owner_source_id TEXT NOT NULL,
-					owner_record_id TEXT NOT NULL, state TEXT NOT NULL,
-					content_hash TEXT NOT NULL, harness TEXT NOT NULL, timestamp TEXT NOT NULL,
-					updated_at TEXT,
-					PRIMARY KEY (agent_id, external_identity)
-				);
-			`);
+			db.exec(`INSERT INTO source_import_jobs(id,kind,agent_id,schema_id,adapter_version,state) VALUES ('job','import','agent-a','signet-export-v1',1,'completed');
+				INSERT INTO source_import_files(id,job_id,source_id,agent_id,ordinal,name,managed_path,state)
+				VALUES ('file-a','job','source-a','agent-a',0,'a','a','completed'), ('file-b','job','source-b','agent-a',1,'b','b','completed');`);
 			const first = buildCompletedTranscriptCommit(record("agent-a"), {
+				author: { userId: null, credential: "local" },
 				agentId: "agent-a",
 				sourceId: "source-a",
 				sourceRecordId: "record-a",
 			});
 			const second = buildCompletedTranscriptCommit(record("agent-a"), {
+				author: { userId: null, credential: "local" },
 				agentId: "agent-a",
 				sourceId: "source-b",
 				sourceRecordId: "record-b",
 			});
-			expect(commitCompletedTranscriptBatchInTx(db as never, [first])[0]?.outcome).toBe("imported");
-			db.prepare(
-				"INSERT INTO source_import_records (id,agent_id,external_identity,source_id,status,updated_at) VALUES (?,?,?,?,?,?)",
-			).run("record-a", "agent-a", first.externalIdentity, "source-a", "imported", "2026-01-01T00:00:00Z");
-			expect(commitCompletedTranscriptBatchInTx(db as never, [second])[0]?.outcome).toBe("duplicate");
-			db.prepare(
-				"INSERT INTO source_import_records (id,agent_id,external_identity,source_id,status,updated_at) VALUES (?,?,?,?,?,?)",
-			).run("record-b", "agent-a", second.externalIdentity, "source-b", "duplicate", "2026-01-01T00:00:01Z");
+			expect(commitCompletedTranscriptBatchInTx(db, [first])[0]?.outcome).toBe("imported");
+			const saveRecord = db.prepare(
+				"INSERT INTO source_import_records (id,job_id,file_id,agent_id,external_identity,source_id,ordinal,line_number,byte_offset,byte_length,raw_hash,canonical_key,status,updated_at) VALUES (?,'job',?,'agent-a',?,?,0,1,0,1,'hash',?,?,?)",
+			);
+			saveRecord.run(
+				"record-a",
+				"file-a",
+				first.externalIdentity,
+				"source-a",
+				first.canonicalKey,
+				"imported",
+				"2026-01-01T00:00:00Z",
+			);
+			expect(commitCompletedTranscriptBatchInTx(db, [second])[0]?.outcome).toBe("duplicate");
+			saveRecord.run(
+				"record-b",
+				"file-b",
+				second.externalIdentity,
+				"source-b",
+				first.canonicalKey,
+				"duplicate",
+				"2026-01-01T00:00:01Z",
+			);
 
 			purgeTranscriptImportSourceInTx(db as never, "agent-a", "source-a");
 			expect(
@@ -373,7 +436,7 @@ describe("transcript import invariants", () => {
 				count: 0,
 			});
 
-			purgeTranscriptImportSourceInTx(db as never, "agent-a", "source-b");
+			for (let i = 0; i < 3; i++) db.transaction(() => purgeTranscriptImportSourceInTx(db, "agent-a", "source-b"))();
 			expect(db.prepare("SELECT state FROM transcript_import_conversations").get()).toEqual({ state: "removed" });
 			expect(db.prepare("SELECT COUNT(*) AS count FROM session_transcripts").get()).toEqual({ count: 0 });
 

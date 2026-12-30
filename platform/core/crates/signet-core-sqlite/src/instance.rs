@@ -1183,6 +1183,7 @@ impl Instance {
                 message: "attempt to write a readonly database".into(),
             });
         }
+        signet_core::migrations::runner::check_compatibility(&mut self.conn)?;
         if self.repair && self.epoch == 0 && target.is_none() {
             let check = Box::new(self.conn.inner().owner_check());
             crate::maintenance_io::run(check, || {
@@ -1544,6 +1545,7 @@ fn prepare(
         options.require_workspace_lock,
         options.bind_to_parent.is_some(),
     )?;
+    conn.check_migration_compatibility()?;
     if let Some(expected) = options.bind_to_parent {
         conn.bind_maintenance_to_parent(expected, options.retirement_path.clone())?;
     }
@@ -1560,6 +1562,9 @@ fn prepare(
             options.repair,
         )
     })?;
+    if !options.repair {
+        conn.register_search_functions()?;
+    }
     if options.join_epoch.is_some() && !options.network_filesystem {
         conn.execute_batch("PRAGMA synchronous=NORMAL")?;
     }

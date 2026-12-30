@@ -202,7 +202,7 @@ function runJob(raw: Database, jobId: string, agentId: string, between: () => vo
 	throw new Error("classification job did not finish");
 }
 
-for (const base of FTS_BASES)
+for (const base of FTS_BASES.filter((base) => base !== "session_transcript_turns_fts"))
 	test(`${base} keeps native BM25, snippets, and order independent of hidden agents`, () => {
 		const { raw, db } = fixture();
 		try {

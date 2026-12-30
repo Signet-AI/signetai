@@ -23,20 +23,18 @@ signet setup --path ~/signet-workspace
 
 `--path` applies to this run only. To make later commands use the same workspace, see [Workspace selection](/configuration/workspace-identity/#workspace-selection).
 
-For a new workspace, setup writes `agent.yaml`, creates the [v2 layout](/workspace-v2/) and database, and starts the daemon. It then prints a URL such as `http://127.0.0.1:3850/#setup/personal` and opens it in Signet Desktop or your browser. If nothing opens, paste the URL yourself.
-
-If you have not answered the usage-data question, the CLI asks it before opening onboarding. The default answer is no. Setting `SIGNET_TELEMETRY_OPTOUT=1` skips the question.
+Setup creates the workspace, starts the daemon, and may ask whether to share anonymous usage data. The default answer is no. It then prints a URL such as `http://127.0.0.1:3850/#setup/personal` and opens it in Signet Desktop or your browser. If nothing opens, paste the URL yourself.
 
 ## Complete onboarding
 
-The steps are **Welcome → How it works → Identity → Harnesses → Connection → Sources → Search → First memory → Usage data → Summary**. **Usage data** is skipped if you already answered or opted out through the environment.
+The steps are **Welcome → How it works → Identity → Harnesses → Connection → Sources → Search → First memory → Usage data → Summary**. **Usage data** appears only if Signet still needs your answer.
 
 <img class="theme-light" src="/screenshots/setup-welcome-light.webp" alt="The Welcome step of dashboard onboarding, with the ten setup steps listed across the top" width="1440" height="900" />
 <img class="theme-dark" src="/screenshots/setup-welcome-dark.webp" alt="The Welcome step of dashboard onboarding, with the ten setup steps listed across the top" width="1440" height="900" />
 
 ### Identity
 
-Enter an agent name, up to 80 characters. **Your name** is optional.
+Enter an agent name. **Your name** is optional.
 
 Under **Identity preset**, leave **Keep identity in my existing tools** selected if you don't want Signet to manage identity files. Otherwise, choose a preset, review its files in the editor, and select **Save identity**:
 
@@ -51,27 +49,15 @@ See [Workspace and identity](/configuration/workspace-identity/) for the configu
 
 ### Harnesses
 
-Select the tools you use, then choose **Connect agents**. Signet installs the integrations on the machine running the daemon. To skip this step, continue with none selected. Deselecting a connected tool does not uninstall its integration.
+Select the tools you use, then choose **Connect agents**. Signet installs the integrations on the machine running the daemon. To skip this step, continue with none selected.
 
-Start new harness sessions after connecting. You can also connect from the CLI:
-
-```bash
-signet connect claude-code
-```
-
-For a named Hermes profile, use `signet connect hermes --profile <name>`. See [Connect a harness](/harnesses/) for harness-specific requirements.
-
-If OpenClaw fails because its plugin package could not be installed, run this on the daemon's machine to see the package manager's error:
-
-```bash
-signet setup --non-interactive --harness openclaw
-```
+Start new harness sessions after connecting. To connect more tools later, or a named Hermes profile, see [Connect a harness](/harnesses/).
 
 ### Connection
 
-Choose one of the listed connections, or pick from **Use another provider**. Sign in where that is offered, or save the provider's API key. Then choose a memory model.
+Choose one of the listed connections, or pick from **Use another provider**. Sign in or save the provider's API key, then choose a memory model.
 
-For **Local model**, enter the address of an OpenAI-compatible server and a model name. The address starts as `http://127.0.0.1:1234/v1`. This screen accepts only `127.0.0.1`, `localhost`, or `[::1]`; configure a remote gateway later in Settings.
+For **Local model**, enter the address of an OpenAI-compatible server on the daemon's machine (`127.0.0.1`, `localhost`, or `[::1]`) and a model name. You can configure a server on another machine later in Settings.
 
 Select **Test and enable memory**. Signet sends a short test prompt and turns on the memory pipeline. Provider charges may apply.
 
@@ -81,43 +67,33 @@ To continue without a model, choose **Set up later**. Saving memories and keywor
 
 ### Sources
 
-This step is optional. Connect an Obsidian vault, or import agent transcripts, files, and documents. Paths refer to the daemon's machine. See [Connect sources and import documents](/getting-started/connect-sources/) for each workflow.
+This step is optional. Connect an Obsidian vault, or import agent transcripts, files, and documents. See [Connect sources and import documents](/getting-started/connect-sources/).
 
 ### Search
 
 Choose where search by meaning runs. A new workspace starts on **Keyword search only**.
 
-| Choice | Default model | Default address |
-|---|---|---|
-| **Keyword search only** | None | None |
-| **Built-in** | `nomic-embed-text-v1.5` | Runs in Signet |
-| **Ollama** | `nomic-embed-text` | `http://localhost:11434` |
-| **llama.cpp** | `nomic-embed-text-v1.5` | `http://localhost:8080` |
-| **OpenAI** | `text-embedding-3-small` | `https://api.openai.com/v1` |
+- **Built-in** runs an embedding model on the daemon's machine.
+- **Ollama** and **llama.cpp** use a server you already run.
+- **OpenAI** needs an API key and receives the text it embeds.
 
-OpenAI needs an API key and receives the text it embeds. If you change the model for Ollama, llama.cpp, or OpenAI, set **Vector size** to the size that model produces.
+If you change the model for Ollama, llama.cpp, or OpenAI, set **Vector size** to the size that model produces.
 
-Select **Save search settings**, or **Keep current settings** to move on without saving. **Save and check availability** also reports whether the provider is ready. Changing the embedding model rebuilds the search index; your memories stay unchanged. You can change these settings later under **Settings → Inference**.
+Select **Save search settings**. **Save and check availability** also reports whether the provider is ready. You can change these settings later under **Settings → Inference**.
 
 ### First memory
 
-Write a memory of up to 240 characters. **Remember this** saves it as a private memory for the active agent. **Recall it** searches for it. If the memory has not appeared in search yet, wait a moment and select **Recall it** again.
+Write something worth remembering and select **Remember this**, then **Recall it**. If the memory does not appear, wait a moment and select **Recall it** again.
 
-### Usage data and summary
-
-If **Usage data** appears, choose **Share usage data** or **Don't share**. At **Summary**, review the result and select **Open Signet**.
+At **Summary**, review the result and select **Open Signet**.
 
 ## Reopen setup
 
-On a configured workspace, `signet setup` starts the daemon if needed and reopens onboarding with your current settings. Choices you already saved stay saved if you leave early.
-
-To change an existing workspace, use the dashboard. In a terminal, `signet setup` rejects configuration flags for an existing workspace unless you add `--non-interactive`; see [Existing workspaces](#existing-workspaces) for what that applies.
+On a configured workspace, `signet setup` starts the daemon if needed and reopens onboarding with your current settings. To change an existing workspace from a script, see [Existing workspaces](#existing-workspaces).
 
 ## Headless setup
 
-Use this on a new workspace when no terminal or browser is available.
-
-If the directory already has a `.gitignore`, setup keeps it as it is.
+Use this on a server or in a script:
 
 ```bash
 signet setup --non-interactive \
@@ -129,114 +105,67 @@ signet setup --non-interactive \
   --extraction-provider none
 ```
 
-This creates the workspace, connects Claude Code, starts the daemon, and prepares the built-in embedding model. If the model is not ready, setup still finishes and prints a warning.
+This creates the workspace, connects Claude Code, starts the daemon, and prepares the built-in embedding model.
 
-Setup checks every flag before it writes anything. If a value is empty or not valid, or a flag has no effect on this kind of workspace, setup names it, exits `1`, and changes nothing.
-
-To see the resolved configuration without changing anything, add `--dry-run`. It runs the same checks as a real setup and exits `1` where that would refuse. It looks for provider programs on your `PATH` but does not run them, so a program that is installed but broken shows up only in the real setup. It works for a new directory; for an existing one, setup refuses it unless you pass `--host`. For every flag and accepted value, run `signet setup --help` or see [`signet setup`](/cli/getting-started/#signet-setup).
+To see the resulting configuration without changing anything, add `--dry-run`. Every flag and accepted value is in [`signet setup`](/cli/getting-started/#signet-setup).
 
 ### Defaults
 
-Headless defaults differ from dashboard onboarding. Set these explicitly in scripts:
+Headless defaults differ from dashboard onboarding, so set these explicitly in scripts:
 
-| Setting | Default | Notes |
+| Setting | Default | To change it |
 |---|---|---|
-| Workspace | The [selected workspace](/configuration/workspace-identity/#workspace-selection) | If that has no Signet data and setup finds an OpenClaw workspace, it uses the OpenClaw workspace. `--path` prevents this. |
-| Identity | `managed`, preset `minimal` | `--identity-mode off` leaves identity files alone. |
-| Harnesses | None | Repeat `--harness`, or separate values with commas. |
-| Embeddings | `native` | |
-| Inference | Detected | See [Inference provider](#inference-provider). |
-| Dreaming | On | Waits for a working inference route. To turn it off, use a [setup plan](#setup-plans) with `"dreamingEnabled": false`. |
-| Network mode | `localhost` | |
-| Git | On | Creates a repository and commits the setup. With `--skip-git`, setup creates no repository and makes no commits, even in a directory that already has one. |
-
-If OpenClaw uses the workspace and the workspace has no Git `origin`, setup stops until you choose a protection option. `--create-local-backup` saves a snapshot outside the workspace. `--allow-unprotected-workspace` continues without one.
+| Workspace | The [selected workspace](/configuration/workspace-identity/#workspace-selection), or a detected OpenClaw workspace if the selected one has no workspace files yet | `--path` |
+| Identity | Managed, with the `minimal` preset | `--identity-mode off` leaves identity files alone. |
+| Harnesses | None | Repeat `--harness`, or separate names with commas. |
+| Embeddings | `native` | `--embedding-provider` |
+| Inference | A provider found on this machine, such as Claude Code or a running llama.cpp server; otherwise `none` | `--extraction-provider` |
+| Dreaming | On, once inference works | `"dreamingEnabled": false` in a [setup plan](#setup-plans) |
+| Git | Creates a repository and commits the setup | `--skip-git` |
 
 ### Inference provider
 
-`--extraction-provider` sets the inference route for background work, including Dreaming. With `none`, setup writes no route.
+`--extraction-provider` sets the model connection for background work, including Dreaming. Use `none` to set it up later.
 
-If you omit it, setup uses the first match on this machine:
-
-1. `acpx`, if `bunx` or `npx` is installed along with Claude Code, Codex, OpenCode, or Kimi
-2. `llama-cpp`, if its server is running
-3. `claude-code`, `codex`, `ollama`, then `opencode`, if the command is installed
-4. `none`
-
-With `--deployment-type vps`, setup never picks a local model server by itself. An explicit `--extraction-provider` always wins.
-
-- `acpx`, `claude-code`, `codex`, and `opencode` run through ACPX and need `bunx` or `npx` on `PATH`. Without one, setup finishes but writes no route.
-- `--extraction-model` and `--aggregate-recall-provider` need an explicit `--extraction-provider`.
+- `acpx`, `claude-code`, `codex`, and `opencode` use a coding agent you are signed in to. They need `bunx` or `npx` on `PATH`.
 - `openrouter` expects its key as `OPENROUTER_API_KEY`.
-- `openai-compatible` uses `--extraction-endpoint`, or `http://127.0.0.1:1234/v1` if you omit it.
+- `openai-compatible` uses the server at `--extraction-endpoint`.
+
+To choose the model, add `--extraction-model`.
 
 ### Setup plans
 
-A plan supplies the full configuration as JSON, for a new workspace only. Start from the plan your flags produce:
+A plan supplies the full configuration as JSON, for a new workspace only. Start from the plan your flags produce, edit it, then apply it:
 
 ```bash
 signet setup --non-interactive --dry-run \
+  --path ~/signet-workspace \
   --identity-mode off \
   --embedding-provider native \
   --extraction-provider none > plan.json
-```
 
-The plan looks like this, shortened:
-
-```json
-{
-  "agentName": "My Agent",
-  "networkMode": "localhost",
-  "harnesses": [],
-  "embeddingProvider": "native",
-  "embeddingModel": "nomic-embed-text-v1.5",
-  "embeddingDimensions": 768,
-  "extractionProvider": "none",
-  "gitEnabled": true,
-  "identityMode": "off",
-  "dreamingEnabled": true
-}
-```
-
-Edit the file, check it, then apply it:
-
-```bash
-signet setup --file plan.json --dry-run
 signet setup --path ~/signet-workspace --file plan.json
 ```
 
-`--json '<plan>'` takes the plan inline. `signet setup --schema` prints the JSON Schema. An incomplete plan exits `1` and lists each invalid field.
-
-Put every setting in the plan. Next to `--file` or `--json`, setup accepts only `--path`, `--skip-git`, `--dry-run`, `--open-dashboard`, and the workspace protection options.
-
-Applying a plan to an existing workspace exits `1` and changes nothing.
+Put every setting in the plan. `signet setup --schema` prints the JSON Schema.
 
 ### Existing workspaces
 
-On a workspace that already has `agent.yaml` and a database, `signet setup --non-interactive` applies only these flags:
+On an existing workspace, `signet setup --non-interactive` can connect harnesses and change a few settings:
 
-- `--harness`, to connect more harnesses
-- `--identity-mode`
-- `--enable-dreaming`
-- `--disable-signet-secrets`, `--with-graphiq`, and `--disable-graphiq`
-- `--create-local-backup` and `--allow-unprotected-workspace`
-- `--open-dashboard`
+```bash
+signet setup --non-interactive --harness codex
+```
 
-`--path` and `--skip-git` are also accepted. Settings you do not pass stay as they are. Any other flag, including `--dry-run`, exits with an error that names it, and nothing changes. Change other settings in the dashboard or in [`agent.yaml`](/configuration/).
+Besides `--harness`, it applies `--identity-mode`, `--enable-dreaming`, `--disable-signet-secrets`, `--with-graphiq`, and `--disable-graphiq`. Your other settings stay as they are. Change the agent name, providers, and other settings in the dashboard or in [`agent.yaml`](/configuration/).
 
-On a directory that has identity files, `agent.yaml`, or a database, but not both of the last two, setup works in place. It creates or updates `agent.yaml` and adds missing workspace files. It also accepts the name, description, identity preset, network, remote, deployment type, embedding, and extraction options.
+Setup refuses any other setting flag, names it, and changes nothing. The same applies to a directory that has an `agent.yaml` but no database yet. A directory with identity files and no `agent.yaml` also accepts the name, description, identity preset, deployment, network, remote URL, embedding, and extraction flags.
 
-Settings you do not pass stay as they are in `agent.yaml`. If you pass the embedding provider it already has, setup keeps the model and the other embedding settings.
-
-Without `--harness`, it connects the harnesses it finds on this machine and the ones `agent.yaml` lists. With `--harness`, it connects only those.
-
-1. Stop any daemon that uses the directory with `signet daemon stop --path <dir>`. While one runs, setup refuses and changes nothing. Back up the files you need to keep unchanged.
-2. Run setup.
-3. Run `signet connect <harness>` for any other harness you want to use.
+When setup edits an existing `agent.yaml` in place, it keeps comments, key order, unknown keys, and line endings; indentation and spacing may be normalized. Comments inside a list that setup changes, such as `harnesses`, are not kept. Files that use anchors, merge keys, or several documents may be rewritten in full. A full rewrite drops comments and uses LF line endings. Setup says when comments could not be kept.
 
 ### Organization setup
 
-`--join <url>` signs this computer in to an organization and creates no workspace. `--host` creates an organization instance on this machine. See [Set up an organization](/organization/setup/) for both flows and their options.
+`--join <url>` signs this computer in to an organization, and `--host` creates one on this machine. See [Set up an organization](/organization/setup/).
 
 ## Remote daemon
 
@@ -251,9 +180,9 @@ signet setup --non-interactive \
   --remote-url https://signet.example.com
 ```
 
-The URL must be an HTTP or HTTPS origin with no path, query, fragment, or credentials. Setup saves it as `daemon.url` in `agent.yaml` and does not start a local daemon. It does not check the connection.
+Use the server's base URL, without a path. Setup saves it as `daemon.url` in `agent.yaml` and does not start a local daemon or check the connection. Then run `signet connect <harness>` on this machine for each harness you use.
 
-This does not deploy or secure the server. See [Self-hosting](/self-hosting/) and [Remote connectors](/remote-connectors/). Harness connections and source paths chosen in the dashboard apply to the daemon's machine; run `signet connect` on the client to connect its harnesses.
+To set up the server, see [Self-hosting](/self-hosting/) and [Remote connectors](/remote-connectors/).
 
 ## Use Signet from another device
 
@@ -262,8 +191,8 @@ Your laptop can use the Signet that runs on your main machine. The laptop signs 
 On the main machine:
 
 1. Install Tailscale and sign in. Turn on MagicDNS and HTTPS certificates for your tailnet.
-2. Run `signet remote enable`. A personal workspace has no user for another device to sign in as, so the command first offers to convert it to a single-user organization. If you decline, nothing changes. Without a terminal, add `--yes --password-stdin`.
-3. Signet adds a `tailscale serve` HTTPS handler for `https://<machine>.<tailnet>.ts.net`, checks that the address reaches it, and prints the command to run on the other device.
+2. Run `signet remote enable`. On a personal workspace, it first offers to convert it to a single-user organization, so that your other device has an account to sign in to. If you decline, nothing changes.
+3. Signet makes itself available at `https://<machine>.<tailnet>.ts.net` through `tailscale serve`, and prints the command to run on the other device.
 
 You can also do this in the dashboard on the main machine: convert under **Settings → Organization**, then use **Settings → Devices & sessions → Remote access**. Remote access can only be changed from the main machine.
 
@@ -276,21 +205,16 @@ signet connect claude-code
 
 Approve the sign-in in the browser with your Signet password. `signet connect` gives each harness its own connector key.
 
-Good to know:
-
-- `signet remote enable` refuses to run while Tailscale Funnel is on for Signet.
 - Without Tailscale, put your own HTTPS reverse proxy in front of `http://127.0.0.1:3850` and run `signet remote enable --public-url https://signet.example.com`. The proxy must set `X-Forwarded-Proto` and `X-Forwarded-Host`.
-- Lost a device? Revoke it in **Settings → Devices & sessions**, or with `signet auth devices revoke <id>`.
-- `signet remote disable` removes Signet's serve handler and clears the public URL. Devices that already signed in keep their sessions until you revoke them.
+- If you lose a device, revoke it in **Settings → Devices & sessions**, or with `signet auth devices revoke <id>`.
+- `signet remote disable` clears Signet's remote-access settings. To sign a device out, revoke it.
 
 ## Troubleshooting
 
 | Message | What to do |
 |---|---|
-| `signet setup is interactive and requires a TTY.` | Use an interactive terminal or [headless setup](#headless-setup). |
 | `Another workspace is running at this address.` | Stop that daemon, or select its workspace, before you continue. |
-| `Could not start Signet.` or `Signet is not ready` | Setup keeps the workspace and exits `1`. Run `signet doctor`, then `signet daemon start`. |
-| `Workspace saved, but these agent integrations failed` | Run `signet connect <harness>` for each one, then `signet setup`. |
+| `Could not start Signet.` or `Signet is not ready` | Your workspace is kept. Run `signet doctor`, then `signet daemon start`. |
 | `Could not load the daemon or provider catalog.` | Check `signet status`, then select **Retry**. |
 
 Continue with [Your first session](/getting-started/first-session/) or [Diagnostics](/diagnostics/).

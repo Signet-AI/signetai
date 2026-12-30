@@ -311,7 +311,7 @@ test("interactive setup entry dispatches personal, host and join without changin
 		select.mockResolvedValue(Symbol("cancel"));
 		const cancelled = create();
 		await expect(cancelled.program.parseAsync(["setup"], { from: "user" })).rejects.toMatchObject({
-			code: "cancelled",
+			code: "canceled",
 		});
 		expect(cancelled.calls).toEqual([]);
 	} finally {

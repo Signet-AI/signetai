@@ -79,7 +79,9 @@ signet update disable
 
 The interval is in seconds, from 300 to 604800. The default is 21600 (6 hours).
 
-On Linux, an automatic update can leave Signet stopped ([#2567](https://github.com/Signet-AI/signetai/issues/2567)). Run `signet daemon start` if that happens, or leave automatic installation off.
+After an automatic install, the daemon restarts to run the new version. If the new version cannot start with the current `agent.yaml`, the running daemon stays up and `signet update status` shows the reason. The daemon tries again at the next update check, without installing a second time. A version you install yourself with `signet update install` waits until you restart.
+
+On Linux, versions before 1.0.2 can stay stopped after an automatic install, including the one that brings a newer version. Run `signet daemon start` once if that happens.
 
 Automatic installs do not update built-in skills or harness hooks. Run `signet sync` afterward. They also skip major versions, which you [install yourself](#check-and-install).
 
@@ -112,13 +114,11 @@ After 1.0.1, Signet reads only `agent.yaml`. If your workspace has an `AGENT.yam
 
 ## Retired inference settings
 
-On first start, the daemon also moves older model settings in `agent.yaml` to `inference`. Run `signet route doctor` to find targets that no longer work. If you used the `command` executor or another provider that Signet no longer supports, configure a new target under `inference.targets`. See [Retired executors](/configuration/inference-routing/#retired-executors).
+On first start, the daemon also moves older model settings in `agent.yaml` to `inference`. It removes settings it cannot convert and keeps the original file as a `.bak` copy. In `signet route list`, check that `extraction` has a target. `signet route doctor` finds targets that no longer work; see [Retired executors](/configuration/inference-routing/#retired-executors).
 
 ## Network binding outside team mode
 
-After 1.0.1, Signet listens beyond loopback only when `auth.mode` is `team`. Earlier releases also did so in `local` and `hybrid` modes when you set `network.mode: tailscale` or a non-loopback `SIGNET_BIND`.
-
-If you relied on that, other devices can no longer connect after the update, and `GET /health` reports `binding.status: "refused"`. To restore access, do one of these:
+After 1.0.1, Signet listens beyond this machine only when `auth.mode` is `team`. If other devices reached it in another mode through `network.mode: tailscale` or `SIGNET_BIND`, they can no longer connect. To restore access, do one of these:
 
 - For your own devices, run `signet remote enable`. See [Use Signet from another device](/getting-started/setup/#use-signet-from-another-device).
 - For a shared deployment, set `auth.mode: team`. See [Authentication](/auth/).
@@ -142,13 +142,13 @@ Restore the backup you made in [Before updating](#before-updating), then install
 4. [Install the older version](/getting-started/install/#install-a-specific-version) with the method you used before.
 5. Run `signet daemon start`, then [verify it](#verify-the-running-daemon).
 
-Do not start an older version on the upgraded workspace. Do not rename the database or edit the layout version to make it start.
+Do not start an older version on the upgraded workspace.
 
 ## Troubleshooting
 
 ### `signet update install` fails with npm 12
 
-npm 12 skips the Signet binary by default ([#2564](https://github.com/Signet-AI/signetai/issues/2564)). Install the new version with the [npm 12 command](/getting-started/install/#install-a-specific-version), then run `signet daemon restart`.
+npm 12 skips the Signet binary by default ([#2564](https://github.com/Signet-AI/signetai/issues/2564)). Install the new version with the [npm 12 command](/getting-started/install/#npm-or-bun), then run `signet daemon restart`.
 
 ### The update fails for another reason
 

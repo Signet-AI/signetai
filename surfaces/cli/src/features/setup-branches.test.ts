@@ -2,6 +2,8 @@ import "../../../../tests/support/connector-safety.js";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { execFileSync } from "node:child_process";
 import {
+	statSync,
+	chmodSync,
 	existsSync,
 	lstatSync,
 	mkdirSync,
@@ -15,6 +17,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import * as prompts from "@inquirer/prompts";
 import { connectedHarnesses } from "@signet/connector-base";
 import { Command } from "commander";
 import { formatYaml, parseSimpleYaml, resolveWorkspaceLayout } from "@signet/core";
@@ -221,7 +224,7 @@ describe("harnesses found while adopting a workspace", () => {
 	it("also connects the ones the manifest already lists", async () => {
 		writeFileSync(join(workspace, "agent.yaml"), "harnesses:\n  - pi\n");
 		install("kimi");
-		await headless(NO_PROVIDERS);
+		await headless();
 		expect(connected).toEqual(["kimi", "pi"]);
 	});
 });
@@ -696,41 +699,34 @@ describe("--identity-mode off on an installed workspace", () => {
 
 describe("settings that were not given", () => {
 	const EMBEDDING = { provider: "ollama", model: "bge-m3", dimensions: 1024, base_url: "http://box.test:11434" };
-	const MEMORY = {
-		dreaming: { enabled: true },
-		pipelineV2: { enabled: false, extractionProvider: "ollama", writeGate: { threshold: 0.4 } },
-	};
-	const adopted: readonly [string, SetupWizardOptions, Record<string, unknown>][] = [
-		["the same embedding provider", { embeddingProvider: "ollama" }, { embedding: EMBEDDING, memory: MEMORY }],
-		["the same embedding model", { embeddingModel: "bge-m3" }, { embedding: EMBEDDING, memory: MEMORY }],
-		[
-			"a new embedding model",
-			{ embeddingModel: "replacement" },
-			{ embedding: { ...EMBEDDING, model: "replacement", dimensions: 768 }, memory: MEMORY },
-		],
-		[
-			"another embedding provider",
-			{ embeddingProvider: "openai" },
-			{ embedding: { provider: "openai", model: "text-embedding-3-small", dimensions: 1536 }, memory: MEMORY },
-		],
-		["no embeddings", { embeddingProvider: "none" }, { embedding: { provider: "none" }, memory: MEMORY }],
-		[
-			"an extraction provider",
-			{ extractionProvider: "none" },
-			{ embedding: EMBEDDING, memory: { ...MEMORY, pipelineV2: { enabled: false, writeGate: { threshold: 0.4 } } } },
-		],
-		[
-			"Dreaming",
-			{ enableDreaming: true },
-			{ embedding: EMBEDDING, memory: { ...MEMORY, pipelineV2: { ...MEMORY.pipelineV2, enabled: true } } },
-		],
+	const refused: readonly [string, SetupWizardOptions][] = [
+		["--extraction-provider, --extraction-model", { extractionProvider: "ollama", extractionModel: "other" }],
+		["--extraction-provider", { extractionProvider: "none" }],
+		["--embedding-provider", { embeddingProvider: "openai" }],
+		["--embedding-model", { embeddingModel: "replacement" }],
+		["--name, --description", { name: "Other", description: "Other" }],
 	];
-	for (const [name, options, expected] of adopted) {
-		it(`stay when an adopted manifest gets ${name}`, async () => {
-			writeFileSync(join(workspace, "agent.yaml"), formatYaml({ embedding: EMBEDDING, memory: MEMORY }));
-			await headless(options);
-			const { embedding, memory } = manifest();
-			expect({ embedding, memory }).toEqual(expected);
+	for (const [flag, options] of refused) {
+		it(`refuses ${flag} for a manifest without a database`, async () => {
+			const original = formatYaml({
+				embedding: EMBEDDING,
+				inference: {
+					defaultPolicy: "mine",
+					accounts: { key: { kind: "api", providerFamily: "openrouter", credentialRef: "KEY" } },
+					targets: {
+						mine: { executor: "ollama", models: { default: { model: "m" } } },
+						other: { executor: "openrouter", account: "key", models: { default: { model: "n" } } },
+					},
+					policies: { mine: { mode: "automatic", defaultTargets: ["mine/default"] } },
+					workloads: { memoryExtraction: { target: "other/default" } },
+					agents: { helper: { defaultPolicy: "mine" } },
+				},
+			});
+			writeFileSync(join(workspace, "agent.yaml"), original);
+			expect(await refusal(() => headless(options))).toContain(`not supported on an existing workspace: ${flag}.`);
+			expect(readFileSync(join(workspace, "agent.yaml"), "utf8")).toBe(original);
+			expect(readdirSync(workspace)).toEqual(["agent.yaml"]);
+			expect(started).toEqual([]);
 		});
 	}
 
@@ -756,15 +752,143 @@ describe("settings that were not given", () => {
 			inference,
 		};
 		writeFileSync(join(workspace, "agent.yaml"), formatYaml(original));
-		await headless({ description: "New" });
-		expect(manifest()).toMatchObject({ ...original, agent: { description: "New" } });
+		await headless();
+		expect(manifest()).toMatchObject(original);
 		expect(started).toEqual([]);
+	});
+
+	const written = [
+		"# why this workspace exists",
+		"name: Original # keep the name",
+		"x-mine:",
+		"  # nothing in Signet reads this",
+		"  note: a long value that a printer would fold onto a second line if it were allowed to wrap at eighty columns",
+		"harnesses:",
+		"  - pi",
+		"capabilities:",
+		"  identity:",
+		"    mode: managed",
+		"memory:",
+		"  # tuned by hand",
+		"  session_budget: 10",
+		"",
+	].join("\r\n");
+	const own = () => readdirSync(workspace).filter((entry) => entry.startsWith("agent.yaml"));
+	const edits: readonly [string, Branch, SetupWizardOptions][] = [
+		["installed", "installed", { enableDreaming: true, harness: ["codex"] }],
+		["adopted", "fresh", { harness: ["codex"] }],
+	];
+	for (const [name, branch, options] of edits) {
+		const prepare = () => {
+			branches[branch]();
+			writeFileSync(join(workspace, "agent.yaml"), written);
+		};
+
+		it(`keeps comments, order, unknown keys and line endings in an ${name} manifest`, async () => {
+			prepare();
+			chmodSync(join(workspace, "agent.yaml"), 0o660);
+			await headless(options);
+			const text = readFileSync(join(workspace, "agent.yaml"), "utf8");
+			const added = new Set(written.split("\r\n"));
+			expect(text.split("\r\n").filter((line) => added.has(line))).toEqual(written.split("\r\n"));
+			expect(text.replaceAll("\r\n", "")).not.toContain("\n");
+			expect(manifest().harnesses).toEqual(name === "adopted" ? ["pi", "codex"] : ["pi"]);
+			if (name === "installed") expect(manifest().memory).toMatchObject({ dreaming: { enabled: true } });
+			expect(statSync(join(workspace, "agent.yaml")).mode & 0o777).toBe(0o660);
+			expect(own()).toEqual(["agent.yaml"]);
+		});
+
+		it.skipIf(process.getuid?.() === 0)(`leaves a read-only ${name} manifest alone`, async () => {
+			prepare();
+			chmodSync(join(workspace, "agent.yaml"), 0o400);
+			await headless(options).then(
+				() => {
+					throw new Error("setup did not refuse the write");
+				},
+				() => {},
+			);
+			expect(readFileSync(join(workspace, "agent.yaml"), "utf8")).toBe(written);
+			expect(own()).toEqual(["agent.yaml"]);
+			expect(started).toEqual([]);
+		});
+	}
+
+	it("keeps an inherited merge value and says comments were lost", async () => {
+		branches.fresh();
+		writeFileSync(
+			join(workspace, "agent.yaml"),
+			"%YAML 1.1\n---\n# note\ndefaults: &d {dreaming: {enabled: false, interval: 91}}\nmemory: {<<: *d}\n",
+		);
+		const printed = spyOn(console, "log");
+		try {
+			await headless({ enableDreaming: true });
+			expect(
+				printed.mock.calls
+					.flat()
+					.join("\n")
+					.match(/Some comments in agent.yaml could not be kept/g),
+			).toHaveLength(1);
+		} finally {
+			printed.mockRestore();
+		}
+		expect(manifest().memory).toMatchObject({ dreaming: { enabled: true, interval: 91 } });
 	});
 
 	it("are not guessed from a manifest that cannot be read", async () => {
 		writeFileSync(join(workspace, "agent.yaml"), "name: [broken\n");
 		expect(await refusal(() => headless({ harness: ["pi"] }))).toContain("agent.yaml");
 	});
+});
+
+it("reports Ctrl-C after a refused origin as canceled, not as a failed setup", async () => {
+	branches.adopt();
+	mkdirSync(join(root, ".openclaw"), { recursive: true });
+	writeFileSync(join(root, homes.openclaw), JSON.stringify({ agents: { defaults: { workspace } } }));
+	const canceled = new Error("User force closed the prompt with SIGINT");
+	canceled.name = "ExitPromptError";
+	const action = spyOn(prompts, "select")
+		.mockResolvedValueOnce("remote")
+		.mockImplementation(() => Object.assign(Promise.reject(canceled), { cancel: () => {} }));
+	const url = spyOn(prompts, "input").mockResolvedValue("--refused");
+	try {
+		const outcome = await interactive(() => setupWizard({ path: workspace }, deps())).then(
+			() => "finished",
+			(error: unknown) => error,
+		);
+		expect(outcome).toMatchObject({ code: "canceled" });
+		expect(action).toHaveBeenCalledTimes(2);
+		expect(shownErrors()).not.toContain("force closed");
+	} finally {
+		action.mockRestore();
+		url.mockRestore();
+	}
+});
+
+it("applies the protection answer and treats Ctrl-C at the dashboard question as not opening it", async () => {
+	branches.adopt();
+	mkdirSync(join(root, ".openclaw"), { recursive: true });
+	writeFileSync(join(root, homes.openclaw), JSON.stringify({ agents: { defaults: { workspace } } }));
+	const canceled = new Error("User force closed the prompt with SIGINT");
+	canceled.name = "ExitPromptError";
+	const action = spyOn(prompts, "select").mockResolvedValue("bypass");
+	const confirm = spyOn(prompts, "confirm").mockImplementation((question) =>
+		Object.assign(question.message === "Open the dashboard?" ? Promise.reject(canceled) : Promise.resolve(true), {
+			cancel: () => {},
+		}),
+	);
+	const printed = spyOn(console, "log");
+	try {
+		await interactive(() => setupWizard({ path: workspace }, deps()));
+		const text = printed.mock.calls.flat().join("\n");
+		expect(text).toContain("Setup is complete. The dashboard was not opened.");
+		expect(text).toContain("Workspace protection bypassed");
+		expect(action).toHaveBeenCalledTimes(1);
+		expect(started).toEqual([workspace]);
+	} finally {
+		action.mockRestore();
+		confirm.mockRestore();
+		printed.mockRestore();
+	}
 });
 
 it("recreates a missing manifest around an existing database without prompts", async () => {
@@ -831,13 +955,14 @@ describe("a daemon on the workspace being adopted", () => {
 		it(`stops setup before it changes ${name}`, async () => {
 			prepare();
 			execFileSync("git", ["init", "-q", workspace]);
+			const options = name === "agent.yaml only" ? {} : NO_PROVIDERS;
 			const release = holdLock(workspace);
 			try {
-				expect(await refusal(() => headless(NO_PROVIDERS))).toContain("signet daemon stop");
+				expect(await refusal(() => headless(options))).toContain("signet daemon stop");
 			} finally {
 				release();
 			}
-			await headless(NO_PROVIDERS);
+			await headless(options);
 			expect(started).toEqual([workspace]);
 		});
 	}

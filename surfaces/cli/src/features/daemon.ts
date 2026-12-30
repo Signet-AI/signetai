@@ -10,7 +10,7 @@ import ora from "ora";
 import type { LogOptions, PathOptions, RestartOptions, StartOptions } from "../commands/shared.js";
 import type { DaemonFetchResult } from "../lib/daemon.js";
 import type { DaemonLaunchRequest, DaemonLaunchSpec } from "../lib/daemon-launch-spec.js";
-import { inspectDaemonJsBundle } from "../lib/runtime.js";
+import { type DaemonStopOutcome, type DaemonStopTarget, inspectDaemonJsBundle } from "../lib/runtime.js";
 import { LOG_TAIL_MAX_BYTES, readLogTail } from "../lib/log-tail.js";
 import { daemonAccessLines } from "../lib/network.js";
 import { openUrlWithFallback } from "../lib/open-url.js";
@@ -72,9 +72,9 @@ interface Deps {
 	readonly sleep: (ms: number) => Promise<void>;
 	readonly startDaemon: (agentsDir?: string, spec?: DaemonLaunchSpec) => Promise<boolean>;
 	readonly resolveDaemonLaunchSpec: (request: DaemonLaunchRequest) => DaemonLaunchSpec;
+	readonly checkDaemonLaunch: (agentsDir: string, spec: DaemonLaunchSpec) => Promise<string | null>;
 	readonly setupUnconfiguredWorkspace?: (agentsDir: string) => Promise<boolean>;
-	readonly stopDaemon: (agentsDir?: string) => Promise<boolean>;
-	readonly hasLaunchdDaemonJob?: (agentsDir?: string) => Promise<boolean>;
+	readonly stopDaemon: (agentsDir: string, target: DaemonStopTarget) => Promise<DaemonStopOutcome>;
 	readonly confirmRestartSync?: () => Promise<boolean>;
 	readonly fetch?: FetchLike;
 	readonly isInteractive?: () => boolean;
@@ -242,9 +242,9 @@ export async function doStart(options: StartOptions, deps: Deps): Promise<void> 
 	if ((runtime !== undefined || daemonPath !== undefined) && running) {
 		const status = await deps.getDaemonStatus();
 		if (status.runtime !== runtime || daemonPath !== undefined) {
-			const stopped = await deps.stopDaemon(basePath);
-			if (!stopped) {
-				console.error(chalk.red("Failed to stop the daemon before changing runtimes"));
+			const stop = await stopForRestart(basePath, spec, deps);
+			if ("reason" in stop) {
+				console.error(chalk.red(`Daemon runtime not changed. ${stop.reason}`));
 				process.exit(1);
 			}
 			await deps.sleep(500);
@@ -267,32 +267,46 @@ export async function doStart(options: StartOptions, deps: Deps): Promise<void> 
 	process.exit(1);
 }
 
+function stopSelectedDaemon(basePath: string, deps: Deps): Promise<DaemonStopOutcome> {
+	const { url, localWorkspace } = deps.daemonTarget(basePath);
+	return deps.stopDaemon(basePath, { url, named: !localWorkspace });
+}
+
+async function stopForRestart(basePath: string, spec: DaemonLaunchSpec, deps: Deps): Promise<DaemonStopOutcome> {
+	const refusal = await deps.checkDaemonLaunch(basePath, spec);
+	if (refusal !== null) return { status: "failed", reason: refusal };
+	return stopSelectedDaemon(basePath, deps);
+}
+
 export async function doStop(options: PathOptions, deps: Deps): Promise<void> {
 	console.log(deps.signetLogo());
+	const spinner = ora("Stopping daemon...").start();
 	const basePath = readPath(options, deps);
-	const running = await deps.isDaemonRunning();
-	const stale = running ? false : await deps.hasDaemonProcess(basePath);
-	const launchdManaged = running ? false : await (deps.hasLaunchdDaemonJob?.(basePath) ?? Promise.resolve(false));
-	if (!running && !stale && !launchdManaged) {
+	const stop = await stopSelectedDaemon(basePath, deps);
+	if (stop.status === "already-stopped") {
+		spinner.stop();
 		console.log(chalk.yellow("  Daemon is not running"));
-		return;
-	}
-
-	const spinner = ora(
-		launchdManaged ? "Stopping daemon (unloading launchd keepalive)..." : "Stopping daemon...",
-	).start();
-	const stopped = await deps.stopDaemon(basePath);
-	if (stopped) {
-		spinner.succeed("Daemon stopped");
-		if (launchdManaged) {
+		if (stop.unansweredUrl)
 			console.log(
-				chalk.dim("  launchd agent ai.signet.daemon unloaded; it will not respawn until `signet daemon start`."),
+				chalk.dim(`  No daemon answers at ${stop.unansweredUrl}. To stop the daemon of ${basePath}, add --local.`),
 			);
-		}
+		if (stop.otherDaemon)
+			console.log(
+				chalk.dim(
+					`  The daemon at ${stop.otherDaemon.url} belongs to another workspace (${stop.otherDaemon.workspace}) and keeps running.`,
+				),
+			);
+		return;
+	}
+	if (stop.status === "stopped") {
+		spinner.succeed("Daemon stopped");
+		if (stop.loginItemRemoved)
+			console.log(chalk.dim("  Login item removed. The daemon stays stopped until `signet daemon start`."));
 		return;
 	}
 
-	spinner.fail("Failed to stop daemon");
+	spinner.fail(stop.status === "not-ours" ? "Daemon not stopped" : "Failed to stop daemon");
+	console.error(chalk.red(`  ${stop.reason}`));
 	process.exit(1);
 }
 
@@ -314,9 +328,10 @@ export async function doRestart(options: RestartOptions, deps: Deps): Promise<vo
 	const stale = running ? false : await deps.hasDaemonProcess(basePath);
 
 	if (running || stale) {
-		const stopped = await deps.stopDaemon(basePath);
-		if (!stopped) {
-			spinner.fail("Failed to stop daemon");
+		const stop = await stopForRestart(basePath, spec, deps);
+		if ("reason" in stop) {
+			spinner.fail("Daemon not restarted");
+			console.error(chalk.red(`  ${stop.reason}`));
 			process.exit(1);
 		}
 		await deps.sleep(500);
@@ -527,12 +542,14 @@ async function togglePipelinePause(options: PathOptions, deps: Deps, paused: boo
 		state = readPipelinePauseState(basePath);
 	} catch (err) {
 		console.log(chalk.red(`  ${readErr(err)}`));
+		process.exitCode = 1;
 		return;
 	}
 
 	if (!state.exists) {
 		console.log(chalk.red("  No Signet config file found."));
 		console.log(chalk.dim("  Run `signet setup` first."));
+		process.exitCode = 1;
 		return;
 	}
 
@@ -577,8 +594,10 @@ async function togglePipelinePause(options: PathOptions, deps: Deps, paused: boo
 		}
 
 		const spec = running ? deps.resolveDaemonLaunchSpec({}) : undefined;
+		const refusal = spec ? await deps.checkDaemonLaunch(basePath, spec) : null;
+		if (refusal !== null) throw new Error(refusal);
 		const next = setPipelinePaused(basePath, paused);
-		if (!running) {
+		if (spec === undefined) {
 			const summary = summarizePipelineToggle(paused, readPipelineMode(next), false);
 			spinner.succeed(summary.title);
 			console.log(chalk.dim(`  Config: ${next.file}`));
@@ -586,20 +605,14 @@ async function togglePipelinePause(options: PathOptions, deps: Deps, paused: boo
 			return;
 		}
 
-		const stopped = await deps.stopDaemon(basePath);
-		if (!stopped) {
-			spinner.fail("Failed to restart daemon after updating config");
-			return;
-		}
+		const stop = await stopSelectedDaemon(basePath, deps);
+		if ("reason" in stop) throw new Error(`Config updated, but the daemon was not restarted. ${stop.reason}`);
 
 		const released = paused ? await releaseOllamaModels(basePath) : [];
 		await deps.sleep(500);
 
 		const started = await deps.startDaemon(basePath, spec);
-		if (!started) {
-			spinner.fail("Config updated, but daemon failed to restart");
-			return;
-		}
+		if (!started) throw new Error("Config updated, but the daemon failed to restart.");
 
 		const summary = summarizePipelineToggle(paused, readPipelineMode(next), true);
 		spinner.succeed(summary.title);
@@ -613,6 +626,7 @@ async function togglePipelinePause(options: PathOptions, deps: Deps, paused: boo
 	} catch (err) {
 		spinner.fail(paused ? "Failed to pause extraction pipeline" : "Failed to resume extraction pipeline");
 		console.log(chalk.red(`  ${readErr(err)}`));
+		process.exitCode = 1;
 	}
 }
 

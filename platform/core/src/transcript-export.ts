@@ -45,6 +45,17 @@ function normalizeRole(role: string): ExportTranscriptRole {
 	}
 }
 export function parseTranscriptMessages(content: string): ExportTranscriptMessage[] {
+	const stored = parseMessageArray(content);
+	if (stored) return stored;
+
+	const jsonl = parseJsonlMessages(content);
+	if (jsonl.length >= 2) return jsonl;
+	const prefixed = parsePrefixedMessages(content);
+	return prefixed.length ? prefixed : jsonl;
+}
+
+export function parseMessageArray(content: string): ExportTranscriptMessage[] | null {
+	if (!content.trimStart().startsWith("[")) return null;
 	try {
 		const value: unknown = JSON.parse(content);
 		if (
@@ -55,11 +66,7 @@ export function parseTranscriptMessages(content: string): ExportTranscriptMessag
 		)
 			return value.map((m) => ({ role: normalizeRole(m.role), content: m.content }));
 	} catch {}
-
-	const jsonl = parseJsonlMessages(content);
-	if (jsonl.length >= 2) return jsonl;
-	const prefixed = parsePrefixedMessages(content);
-	return prefixed.length ? prefixed : jsonl;
+	return null;
 }
 
 function parseJsonlMessages(content: string): ExportTranscriptMessage[] {
@@ -110,10 +117,16 @@ function parsePrefixedMessages(content: string): ExportTranscriptMessage[] {
 	return messages;
 }
 
-export function buildExportTranscriptRecord(row: TranscriptRow): ExportTranscriptRecord {
-	const parsed = parseTranscriptMessages(row.content);
-	const text = row.content.trim();
-	const messages: ExportTranscriptMessage[] = parsed.length || !text ? parsed : [{ role: "unknown", content: text }];
+function readTranscriptMessages(content: string): ExportTranscriptMessage[] {
+	const parsed = parseTranscriptMessages(content);
+	const text = content.trim();
+	return parsed.length || !text ? parsed : [{ role: "unknown", content: text }];
+}
+
+export function buildExportTranscriptRecord(
+	row: TranscriptRow,
+	messages: ExportTranscriptMessage[] = readTranscriptMessages(row.content),
+): ExportTranscriptRecord {
 	return {
 		id: `signet-db-${row.session_key}`,
 		source: "signet",

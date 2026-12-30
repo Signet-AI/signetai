@@ -1632,8 +1632,8 @@ class SignetClient2 extends SignetClientHelpers {
   }
   async recoverMemory(id, opts, control) {
     return this.transport.post(`/api/memory/${id}/recover`, {
-      reason: opts?.reason,
-      if_version: opts?.ifVersion
+      reason: opts.reason,
+      if_version: opts.ifVersion
     }, control);
   }
   async getJob(jobId, control) {
@@ -10106,7 +10106,7 @@ function expandHome22(p, home = homedir3()) {
 }
 var DEFAULT_REPLAY_WINDOW_MS22 = 5 * 60 * 1000;
 
-// ../../../platform/core/dist/index-xt411dyp.js
+// ../../../platform/core/dist/index-kfxnce2n.js
 import {
   closeSync,
   existsSync,

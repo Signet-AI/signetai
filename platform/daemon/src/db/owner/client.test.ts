@@ -953,6 +953,29 @@ describe("DB owner client", () => {
 		}
 	});
 
+	test("a future database fails initialization without retrying or changing bytes", async () => {
+		const database = makeDb();
+		directory = database.directory;
+		const connection = openConnection(database.path, {
+			now: new Date().toISOString(),
+			networkFilesystem: true,
+			deferMigrations: true,
+		});
+		try {
+			connection.exec("INSERT INTO schema_migrations VALUES (206,'now','future')");
+		} finally {
+			connection.close();
+		}
+		const before = readFileSync(database.path);
+		client = createDbOwnerClient({ dbPath: database.path });
+		const refusal = { code: "DB_SCHEMA_TOO_NEW", message: expect.stringContaining("Update Signet") };
+		await expect(client.initialize()).rejects.toMatchObject(refusal);
+		const generation = client.health().generation;
+		await expect(client.start()).rejects.toMatchObject(refusal);
+		expect(client.health()).toMatchObject({ generation, state: "failed", databaseReady: false });
+		expect(readFileSync(database.path).equals(before)).toBe(true);
+	});
+
 	test("publishes protocol readiness before synchronous database startup", async () => {
 		const database = makeDb();
 		directory = database.directory;
@@ -1968,10 +1991,13 @@ describe("DB owner client", () => {
 					readonly: true,
 				},
 			},
-			{ operation: "test.stuck-read", lane: "read", deadlineMs: 100 },
+			{ operation: "test.stuck-read", lane: "read", deadlineMs: 2_000 },
 		);
 		const expired = rejected(stuck.result);
-		const waiting = client.submit(
+		const owned = client;
+		while (owned.health().activeJobId !== stuck.job.id && Date.now() < stuck.job.deadlineAt) await Bun.sleep(5);
+		expect(owned.health().activeJobId).toBe(stuck.job.id);
+		const waiting = owned.submit(
 			{ kind: "query", statement: { sql: "SELECT 1 AS value", result: "all" } },
 			{ operation: "test.waiting-write", lane: "write", deadlineMs: 10_000 },
 		);
@@ -1980,7 +2006,7 @@ describe("DB owner client", () => {
 		expect(error).toMatchObject({ code: "owner_retired" });
 		expect(String(error)).toContain(`job ${stuck.job.id} exceeded its hard deadline (test.stuck-read, read lane, `);
 		expect(String(error)).toMatch(/waited \d+ ms, ran \d+ ms\)$/);
-	});
+	}, 20_000);
 
 	test("redispatches a never-dispatched write across hard retirement", async () => {
 		const database = makeDb();
@@ -1997,15 +2023,22 @@ describe("DB owner client", () => {
 					readonly: true,
 				},
 			},
-			{ operation: "test.retirement-runaway", lane: "read", deadlineMs: 100 },
+			{ operation: "test.retirement-runaway", lane: "read", deadlineMs: 2_000 },
 		);
 		const expired = active.result.catch((error: unknown) => error);
 		const owned = client;
+		while (owned.health().activeJobId !== active.job.id && Date.now() < active.job.deadlineAt) await Bun.sleep(5);
+		expect(owned.health().activeJobId).toBe(active.job.id);
+		const stuckOwner = owned.health().pid;
 		const result = await new Promise<unknown>((resolve, reject) => {
 			setTimeout(
 				() => {
 					const hardDeadlinePassed = active.job.deadlineAt + DB_OWNER_HARD_DEADLINE_GRACE_MS + 5;
 					while (Date.now() < hardDeadlinePassed) {}
+					if (owned.health().pid !== stuckOwner) {
+						reject(new Error("The owner retired before the write was queued"));
+						return;
+					}
 					const handle = owned.submit(
 						{
 							kind: "query",
@@ -2032,7 +2065,7 @@ describe("DB owner client", () => {
 			{ operation: "test.verify-undispatched-write", lane: "read", deadlineMs: 1000 },
 		).result;
 		expect(rows).toEqual([{ id: "undispatched", content: "once" }]);
-	});
+	}, 20_000);
 
 	test("retires a broken stdin without starving the queue in a retry loop", async () => {
 		const database = makeDb();

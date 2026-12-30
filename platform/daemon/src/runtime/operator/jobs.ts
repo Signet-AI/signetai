@@ -67,6 +67,7 @@ async function submitOperatorRequest<T>(request: OperatorRequest): Promise<T> {
 									"purge_blocked",
 									"org_policy",
 									"settings_changed",
+									"sso_administrator_required",
 									"upgrade_revision_conflict",
 									"upgrade_inventory_changed",
 									"upgrade_owner_unavailable",
@@ -82,7 +83,9 @@ async function submitOperatorRequest<T>(request: OperatorRequest): Promise<T> {
 						? "Requires the admin role with permission for this operation and scope"
 						: reason === "settings_changed"
 							? "The SSO settings changed meanwhile; check them and try again"
-							: reason,
+							: reason === "sso_administrator_required"
+								? "No active administrator is linked to this single sign-on provider yet, so this would lock everyone out. Turn password sign-in on and Require single sign-on off in one change, and make sure that an administrator has a password; if none has, invite one who joins with a password. Then save the provider, let that administrator link their account in Settings > Profile, and make this change again."
+								: reason,
 			);
 		}
 		throw error;

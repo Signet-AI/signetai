@@ -1,10 +1,10 @@
 import "../../../../tests/support/connector-safety.js";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadSourcesConfig } from "@signet/core";
+import { addWebSource, loadSourcesConfig } from "@signet/core";
 import { Command } from "commander";
 import { registerSourcesCommands } from "./sources";
 
@@ -34,6 +34,39 @@ describe("sources CLI commands", () => {
 		if (previousExitCode === undefined) process.exitCode = 0;
 		else process.exitCode = previousExitCode;
 		rmSync(dir, { recursive: true, force: true });
+	});
+
+	it("lists what the daemon added, without a source that is being removed (#2699)", async () => {
+		const add = (path: string) => {
+			const added = addWebSource(
+				{
+					url: `https://example.com/${path}`,
+					name: path,
+					writeIdentity: { agentId: "default", authorUserId: null, authorCredential: "local" },
+				},
+				dir,
+			);
+			if (!added.ok) throw new Error(added.error);
+			return added.source;
+		};
+		add("kept");
+		mkdirSync(join(dir, ".daemon"), { recursive: true });
+		writeFileSync(
+			join(dir, ".daemon", "source-deletion-tombstones.json"),
+			JSON.stringify([{ id: "one", source: add("leaving"), agentId: "default", deletedAt: new Date().toISOString() }]),
+		);
+		const lines: string[] = [];
+		console.log = (...args: unknown[]) => lines.push(args.join(" "));
+		const program = new Command();
+		registerSourcesCommands(program, {
+			agentsDir: dir,
+			secretApiCall: async () => ({ ok: true, data: { authors: [], agents: [], memories: [] } }),
+		});
+
+		await program.parseAsync(["node", "test", "sources", "list"]);
+
+		expect(lines.join("\n")).toContain("kept (web");
+		expect(lines.join("\n")).not.toContain("leaving");
 	});
 
 	it("resumes uploads after verifying the retained prefix and sends bounded chunks", async () => {

@@ -96,7 +96,7 @@ if (!process.env.SIGNET_SESSION_TEST_CHILD) {
 			handler = (path) =>
 				path === "/api/auth/handoff/redeem" ? { status: 200, body: { token: "session-1" } } : signedIn;
 			await session.confirmDashboardHandoff();
-			expect(location.hash).toBe("#view=graph");
+			expect(location.hash).toBe("#graph");
 			expect(localStorage.getItem(session.TOKEN_KEY)).toBeNull();
 			expect(session.readToken()).toBe("session-1");
 			const redeem = calls.find((call) => call.path === "/api/auth/handoff/redeem");

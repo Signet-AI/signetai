@@ -762,6 +762,9 @@
               "format": "int64",
               "type": "integer"
             },
+            "exportRevision": {
+              "type": "string"
+            },
             "harness": {
               "type": [
                 "string",
@@ -793,7 +796,8 @@
             "sessionKey",
             "agentId",
             "createdAt",
-            "exportCursor"
+            "exportCursor",
+            "exportRevision"
           ],
           "type": "object"
         },
@@ -1504,6 +1508,12 @@
     "CaptureComparison": {
       "additionalProperties": false,
       "properties": {
+        "hashlessLegacySha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "headGeneration": {
           "format": "uint64",
           "minimum": 0,
@@ -1512,12 +1522,7 @@
         "headUploadId": {
           "type": "string"
         },
-        "prefixBytes": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "prefixSha256": {
+        "prefixStamp": {
           "type": [
             "string",
             "null"
@@ -1530,7 +1535,6 @@
       "required": [
         "headUploadId",
         "headGeneration",
-        "prefixBytes",
         "result"
       ],
       "title": "CaptureComparison",
@@ -1662,16 +1666,6 @@
           "type": [
             "string",
             "null"
-          ]
-        },
-        "stored": {
-          "anyOf": [
-            {
-              "$ref": "#/components/schemas/CaptureStored"
-            },
-            {
-              "type": "null"
-            }
           ]
         }
       },
@@ -1955,99 +1949,6 @@
       "title": "CaptureLease",
       "type": "object"
     },
-    "CaptureProjection": {
-      "additionalProperties": false,
-      "properties": {
-        "agentId": {
-          "type": "string"
-        },
-        "append": {
-          "type": [
-            "boolean",
-            "null"
-          ]
-        },
-        "author": {
-          "anyOf": [
-            {
-              "$ref": "#/components/schemas/DomainWriteAuthor"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "capturedAt": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "completedAt": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "harness": {
-          "type": "string"
-        },
-        "preserveExistingContent": {
-          "type": [
-            "boolean",
-            "null"
-          ]
-        },
-        "preserveLongerContent": {
-          "type": [
-            "boolean",
-            "null"
-          ]
-        },
-        "project": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "rawTranscript": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "replace": {
-          "anyOf": [
-            {
-              "$ref": "#/components/schemas/TranscriptRebuild"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "sameProjectOnly": {
-          "type": [
-            "boolean",
-            "null"
-          ]
-        },
-        "sessionKey": {
-          "type": "string"
-        },
-        "transcript": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "agentId",
-        "sessionKey",
-        "harness",
-        "transcript"
-      ],
-      "title": "CaptureProjection",
-      "type": "object"
-    },
     "CaptureSource": {
       "additionalProperties": false,
       "properties": {
@@ -2098,19 +1999,6 @@
         }
       },
       "title": "CaptureSourceVersion",
-      "type": "object"
-    },
-    "CaptureStored": {
-      "additionalProperties": false,
-      "properties": {
-        "content": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "content"
-      ],
-      "title": "CaptureStored",
       "type": "object"
     },
     "CaptureUploadKind": {
@@ -4109,19 +3997,6 @@
       ],
       "title": "CliTelemetryValue"
     },
-    "CommitLiveCaptureTurnPayload": {
-      "additionalProperties": false,
-      "properties": {
-        "outcome": {
-          "$ref": "#/components/schemas/LiveTurnCommit"
-        }
-      },
-      "required": [
-        "outcome"
-      ],
-      "title": "CommitLiveCaptureTurnPayload",
-      "type": "object"
-    },
     "CommitMemoryCompactionPayload": {
       "additionalProperties": false,
       "properties": {
@@ -4468,6 +4343,12 @@
               "format": "uint64",
               "minimum": 0,
               "type": "integer"
+            },
+            "expectedRevision": {
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "expectedScopeFingerprint": {
               "$ref": "#/components/schemas/ScopeFingerprint"
@@ -5105,13 +4986,13 @@
         {
           "additionalProperties": false,
           "properties": {
+            "everyWord": {
+              "type": "boolean"
+            },
             "limit": {
               "format": "uint32",
               "minimum": 0,
               "type": "integer"
-            },
-            "match": {
-              "type": "string"
             },
             "op": {
               "const": "transcript_fts_candidates",
@@ -5134,11 +5015,18 @@
                 "string",
                 "null"
               ]
+            },
+            "words": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
             }
           },
           "required": [
             "op",
-            "match",
+            "words",
+            "everyWord",
             "limit"
           ],
           "type": "object"
@@ -5595,11 +5483,6 @@
             "agentId": {
               "type": "string"
             },
-            "bytes": {
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            },
             "createdAt": {
               "type": "string"
             },
@@ -5612,6 +5495,9 @@
               "const": "sources.import.export.content",
               "type": "string"
             },
+            "revision": {
+              "type": "string"
+            },
             "sessionKey": {
               "type": "string"
             }
@@ -5621,7 +5507,7 @@
             "agentId",
             "sessionKey",
             "createdAt",
-            "bytes",
+            "revision",
             "offset"
           ],
           "type": "object"
@@ -6561,9 +6447,13 @@
               "type": "string"
             },
             "result": {
-              "type": [
-                "string",
-                "null"
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/TranscriptExportPage"
+                },
+                {
+                  "type": "null"
+                }
               ]
             }
           },
@@ -8000,7 +7890,6 @@
         "capture.settleUpload",
         "capture.requeueQuarantined",
         "capture.retryDead",
-        "capture.commitLiveTurn",
         "capture.finish",
         "capture.fail",
         "capture.release",
@@ -8620,6 +8509,74 @@
             },
             "op": {
               "const": "capture.purgeSession",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/LiveTurnTarget"
+            },
+            "op": {
+              "const": "capture.openLiveTurn",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/CaptureIndexTarget"
+            },
+            "op": {
+              "const": "capture.commitLiveTurn",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/HoldLiveTurns"
+            },
+            "op": {
+              "const": "capture.holdLiveTurns",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/FinishCaptureJobPayload"
+            },
+            "op": {
+              "const": "capture.finish",
               "type": "string"
             }
           },
@@ -9997,23 +9954,6 @@
           "additionalProperties": false,
           "properties": {
             "input": {
-              "$ref": "#/components/schemas/CommitLiveCaptureTurnPayload"
-            },
-            "op": {
-              "const": "capture.commitLiveTurn",
-              "type": "string"
-            }
-          },
-          "required": [
-            "op",
-            "input"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "input": {
               "$ref": "#/components/schemas/FinishCaptureJobPayload"
             },
             "op": {
@@ -10948,6 +10888,7 @@
         "memories_fts",
         "memory_hints_fts",
         "session_transcripts_fts",
+        "session_transcript_turns_fts",
         "memory_artifacts_fts",
         "entities_fts"
       ],
@@ -11450,6 +11391,22 @@
       ],
       "title": "HistoryEvent",
       "type": "string"
+    },
+    "HoldLiveTurns": {
+      "additionalProperties": false,
+      "properties": {
+        "ids": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "ids"
+      ],
+      "title": "HoldLiveTurns",
+      "type": "object"
     },
     "HookCaptureUpload": {
       "additionalProperties": false,
@@ -13858,41 +13815,68 @@
       "title": "LiveCaptureRole",
       "type": "string"
     },
-    "LiveTurnCommit": {
+    "LiveTurnStorage": {
       "additionalProperties": false,
       "properties": {
-        "index": {
-          "$ref": "#/components/schemas/CaptureIndexTarget"
-        },
-        "present": {
-          "type": "boolean"
-        },
-        "projection": {
-          "$ref": "#/components/schemas/CaptureProjection"
-        },
-        "rebuild": {
+        "author": {
           "anyOf": [
             {
-              "$ref": "#/components/schemas/TranscriptRebuild"
+              "$ref": "#/components/schemas/DomainWriteAuthor"
             },
             {
               "type": "null"
             }
           ]
         },
-        "superseded": {
+        "capturedAt": {
+          "type": "string"
+        },
+        "dropped": {
+          "type": "boolean"
+        },
+        "project": {
           "type": [
-            "boolean",
+            "string",
             "null"
           ]
         }
       },
       "required": [
-        "index",
-        "projection",
-        "present"
+        "dropped",
+        "capturedAt"
       ],
-      "title": "LiveTurnCommit",
+      "title": "LiveTurnStorage",
+      "type": "object"
+    },
+    "LiveTurnTarget": {
+      "additionalProperties": false,
+      "properties": {
+        "author": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/DomainWriteAuthor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "stores": {
+          "type": "boolean"
+        },
+        "target": {
+          "$ref": "#/components/schemas/CaptureIndexTarget"
+        },
+        "transcript": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "target",
+        "transcript",
+        "stores"
+      ],
+      "title": "LiveTurnTarget",
       "type": "object"
     },
     "LogSubject": {
@@ -19356,6 +19340,16 @@
         },
         "harness": {
           "type": "string"
+        },
+        "staged": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/StagedTranscript"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -21592,6 +21586,53 @@
       "title": "StageEmbeddings",
       "type": "object"
     },
+    "StagedTranscript": {
+      "additionalProperties": false,
+      "properties": {
+        "batchCount": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "change": {
+          "type": "string"
+        },
+        "generation": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "revision": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "token": {
+          "type": "string"
+        },
+        "turnCount": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "token",
+        "revision",
+        "generation",
+        "batchCount",
+        "turnCount",
+        "bytes",
+        "change"
+      ],
+      "title": "StagedTranscript",
+      "type": "object"
+    },
     "Step": {
       "properties": {
         "phase": {
@@ -22531,6 +22572,25 @@
       "title": "TranscriptExportCursor",
       "type": "object"
     },
+    "TranscriptExportPage": {
+      "properties": {
+        "contentHex": {
+          "type": "string"
+        },
+        "turns": {
+          "items": {
+            "$ref": "#/components/schemas/TranscriptExportTurn"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "contentHex",
+        "turns"
+      ],
+      "title": "TranscriptExportPage",
+      "type": "object"
+    },
     "TranscriptExportRow": {
       "properties": {
         "agentId": {
@@ -22556,6 +22616,9 @@
             "null"
           ]
         },
+        "revision": {
+          "type": "string"
+        },
         "sessionKey": {
           "type": "string"
         },
@@ -22569,10 +22632,29 @@
       "required": [
         "sessionKey",
         "bytes",
+        "revision",
         "agentId",
         "createdAt"
       ],
       "title": "TranscriptExportRow",
+      "type": "object"
+    },
+    "TranscriptExportTurn": {
+      "properties": {
+        "role": {
+          "$ref": "#/components/schemas/TranscriptTurnRole"
+        },
+        "start": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "role",
+        "start"
+      ],
+      "title": "TranscriptExportTurn",
       "type": "object"
     },
     "TranscriptFtsCandidate": {
@@ -22624,6 +22706,12 @@
         },
         "sourceSha256": {
           "type": "string"
+        },
+        "transcriptKey": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "updatedAt": {
           "type": "string"
@@ -22686,23 +22774,6 @@
         }
       ],
       "title": "TranscriptPurgeAuthority"
-    },
-    "TranscriptRebuild": {
-      "additionalProperties": false,
-      "properties": {
-        "from": {
-          "type": "string"
-        },
-        "to": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "from",
-        "to"
-      ],
-      "title": "TranscriptRebuild",
-      "type": "object"
     },
     "TranscriptRow": {
       "properties": {
@@ -22790,6 +22861,15 @@
       ],
       "title": "TranscriptSearchHit",
       "type": "object"
+    },
+    "TranscriptTurnRole": {
+      "enum": [
+        "user",
+        "assistant",
+        "unknown"
+      ],
+      "title": "TranscriptTurnRole",
+      "type": "string"
     },
     "TranscriptsMode": {
       "enum": [

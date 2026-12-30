@@ -3,50 +3,31 @@ title: "Memory Pipeline"
 description: "How Signet turns saved evidence into knowledge: capture, Dreaming, background workers, and recall."
 ---
 
-The memory pipeline is the daemon's background work. It saves and indexes evidence, runs Dreaming to derive knowledge from that evidence, and keeps storage healthy.
+The memory pipeline is the daemon's background work. It indexes evidence, runs Dreaming to derive knowledge from it, and keeps storage healthy.
+
+```text
+sessions, saved memories, documents, sources
+  -> evidence
+  -> Dreaming
+  -> knowledge graph and MEMORY.md
+```
 
 ## Evidence first
 
-Every memory, transcript, document, and imported source is stored as evidence for one agent. Later stages read that evidence. They do not rewrite it.
+Memories, documents, connected sources, and [captured or imported transcripts](/getting-started/connect-sources/#import-agent-transcripts) are stored as evidence for one agent. Later stages read that evidence. They do not rewrite it.
 
-Dreaming is the only automatic writer of semantic knowledge. It selects evidence, reasons over it with a model, and submits audited changes to the [knowledge graph](/knowledge-architecture/). See [Dreaming and semantic writes](/pipeline/extraction-decisions/).
-
-## Background workers
-
-Other workers maintain indexes and stored data:
-
-- Document ingest splits documents into indexed chunks.
-- The embedding tracker keeps memory vectors current.
-- Retention removes expired data.
-- Maintenance checks storage health and runs repairs.
-- Prospective hints, when enabled, generate alternate query phrases for existing memories.
-
-See [Workers and maintenance](/pipeline/workers-maintenance/).
-
-Background model calls share one concurrency limit, `memory.pipelineV2.worker.maxLlmConcurrency` (default 2). See [Pipeline configuration](/configuration/pipeline/).
+[Dreaming](/pipeline/extraction-decisions/) reads evidence with a model and adds what it learns to the [knowledge graph](/knowledge-architecture/). Recall searches both, so it can find new evidence before Dreaming has read it. See [Memory and recall](/memory/).
 
 ## MEMORY.md
 
-`MEMORY.md` is the short working-memory summary an agent sees at session start. Dreaming curates it, and the daemon writes the file with credentials redacted. The daemon does not overwrite a `MEMORY.md` that it did not generate.
+Dreaming curates a short working-memory summary that Signet can add to an agent's context at session start. `MEMORY.md` is the local copy for you to read, written with credentials redacted.
 
-## Transcript imports
+The daemon does not overwrite a `MEMORY.md` that it does not recognize as its own. To let Signet generate the file, move yours away.
 
-You can import transcripts exported from Signet. They become evidence for the agent you select, whatever agent IDs the export contains, and keep their roles, projects, and original timestamps. An interrupted import resumes where it stopped. Importing the same export again reports duplicates instead of creating new evidence.
+## Background workers
 
-Removing an imported source removes its transcripts, except conversations that another imported source also contains. Dreaming then reviews the knowledge derived from it.
+Other workers ingest documents, keep embeddings current, delete expired data, and repair storage. See [Workers and maintenance](/pipeline/workers-maintenance/).
 
-See the [import API](/api/documents-sources/#durable-transcript-imports) for the format and limits.
+To turn the pipeline off, pause it, or limit concurrent model calls, see [Pipeline configuration](/configuration/pipeline/). To choose models, see [Inference and routing](/configuration/inference-routing/).
 
-## Retrieval
-
-Recall reads both the evidence and the knowledge Dreaming derived from it. It combines full-text search, embeddings when available, hints, and the knowledge graph.
-
-See [Memory and recall](/memory/) for user-facing behavior and [How recall ranks candidates](/architecture/pipeline-storage/#how-recall-ranks-candidates) for ranking details.
-
-## In this section
-
-- [Dreaming and semantic writes](/pipeline/extraction-decisions/)
-- [Workers and maintenance](/pipeline/workers-maintenance/)
-- [Continuity and lineage](/pipeline/continuity-lineage/)
-
-For settings, see [Pipeline configuration](/configuration/pipeline/) and [Inference and routing](/configuration/inference-routing/).
+For session checkpoints and transcripts, see [Continuity and lineage](/pipeline/continuity-lineage/). For the code and tables behind the pipeline, see [Pipeline and storage](/architecture/pipeline-storage/).

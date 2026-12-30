@@ -10,6 +10,10 @@ use sha2::{Digest, Sha256};
 
 parent_kernels! {
     "capture.purgeSession", purge_capture_session_in_tx, TranscriptDeletion, DomainProgress, "purge_capture_session", purge_session;
+    "capture.openLiveTurn", open_live_turn_in_tx, LiveTurnTarget, LiveTurnStorage, "open_live_turn", open_live_turn;
+    "capture.commitLiveTurn", commit_live_turn_in_tx, CaptureIndexTarget, u32, "commit_live_turn", commit_live_turn;
+    "capture.holdLiveTurns", hold_live_turns_in_tx, HoldLiveTurns, u32, "hold_live_turns", hold_live_turns;
+    "capture.finish", finish_capture_in_tx, FinishCaptureJobPayload, u32, "finish_capture", finish;
     "capture.requeueQuarantined", requeue_quarantined_in_tx, RequeueQuarantinedCapturesPayload, JobRepairResult, "requeue_quarantined", requeue_quarantined_parent;
 }
 
@@ -633,10 +637,10 @@ fn settle_upload(tx: &mut Tx<'_>, agent: &str, job: &str, dead: bool) -> Result<
             tx.execute(sql, Params::Positional(&args))?;
         }
         let proof = tx.query(
-            "SELECT substr(CAST(t.content AS BLOB),1,h.size_bytes) AS content,h.size_bytes,h.sha256
+            &format!("SELECT {} AS content,h.size_bytes,h.sha256
              FROM hook_transcript_heads h JOIN hook_transcript_uploads u ON u.agent_id=h.agent_id AND u.id=h.upload_id
              JOIN session_transcripts t ON t.agent_id=h.agent_id AND t.session_key=h.session_key
-             WHERE h.agent_id=? AND json_extract(u.result_json,'$.transcriptCaptureJobId')=? LIMIT 1",
+             WHERE h.agent_id=? AND json_extract(u.result_json,'$.transcriptCaptureJobId')=? LIMIT 1", crate::transcript_sql::prefix("t", "h.size_bytes")),
             Params::Positional(&args),
         )?;
         let Some(Value::Blob(bytes)) = proof.first("content") else {
@@ -992,10 +996,8 @@ fn enqueue_row(tx: &mut Tx<'_>, scope: &DomainScope, p: &CaptureEnqueue) -> Resu
         return Ok(Some(id.to_owned()));
     }
     let raw = input.raw_transcript.as_ref().and_then(|t| t.as_deref());
-    let canonical = input.transcript.trim().is_empty()
-        && raw.is_none_or(|s| s.trim().is_empty())
-        && p.stored.as_ref().is_some_and(|s| !s.content.is_empty());
-    let (transcript, raw) = if p.source.is_some() || canonical {
+    let blank = input.transcript.trim().is_empty() && raw.is_none_or(|s| s.trim().is_empty());
+    let (transcript, raw) = if p.source.is_some() || blank {
         ("", None)
     } else {
         (input.transcript.as_str(), raw)
@@ -1558,25 +1560,15 @@ fn schedule_index(
     )
 }
 
-fn authorize_live_commit(
+fn live_commit_session<'a>(
     tx: &mut Tx<'_>,
-    permit: &Permit,
-    input: &CommitLiveCaptureTurnPayload,
-) -> Result<()> {
-    if permit.replay_only() {
-        return Ok(());
-    }
+    permit: &'a Permit<'_>,
+    target: &CaptureIndexTarget,
+) -> Result<&'a str> {
     let scope = permit.scope()?;
     let session = live_session(scope)?;
-    let index = &input.outcome.index;
-    let projection = &input.outcome.projection;
-    if index.agent_id != scope.agent_id
-        || projection.agent_id != scope.agent_id
-        || index.session_key != session
-        || projection.session_key != session
-        || index.project != scope.project
-        || projection.project != scope.project
-        || index.harness != projection.harness
+    if target.agent_id != scope.agent_id
+        || target.session_key != session
         || !capture_witness(permit)?
             .target_id
             .starts_with("live-turns:")
@@ -1584,33 +1576,43 @@ fn authorize_live_commit(
     {
         return Err(Error::AuthorityChanged);
     }
-    Ok(())
+    Ok(session)
 }
 
-fn commit_live(
+fn open_live_turn(
     tx: &mut Tx<'_>,
     permit: &Permit,
-    input: &CommitLiveCaptureTurnPayload,
-) -> Result<u32> {
+    input: &LiveTurnTarget,
+) -> Result<LiveTurnStorage> {
+    let session = live_commit_session(tx, permit, &input.target)?;
     let scope = permit.scope()?;
-    let session = live_session(scope)?;
+    if input.target.project != scope.project {
+        return Err(Error::AuthorityChanged);
+    }
     let id = &capture_witness(permit)?.job_id;
-    let at = permit.now();
-    let outcome = &input.outcome;
-    let projection = &outcome.projection;
     let job = tx.query(
-        "SELECT raw_transcript,transcript FROM transcript_capture_jobs WHERE id=?",
+        "SELECT raw_transcript,transcript,captured_at FROM transcript_capture_jobs WHERE id=?",
         Params::Positional(&[id.as_str().into()]),
     )?;
     let raw: Option<serde_json::Value> = job
         .first("raw_transcript")
         .and_then(Value::as_str)
         .and_then(|s| serde_json::from_str(s).ok());
-    let drop_reason = raw
+    let mut storage = LiveTurnStorage {
+        dropped: false,
+        author: None,
+        project: scope.project.clone(),
+        captured_at: job
+            .first("captured_at")
+            .and_then(Value::as_str)
+            .ok_or(Error::AuthorityChanged)?
+            .to_owned(),
+    };
+    let drop_error = match raw
         .as_ref()
         .and_then(|v| v.get("dropped"))
-        .and_then(serde_json::Value::as_str);
-    let drop_error = match drop_reason {
+        .and_then(serde_json::Value::as_str)
+    {
         Some("backlog_full") => Some("transcript capture backlog full: the turn was not captured"),
         Some("speaker_conflict") => Some(
             "transcript capture speaker conflict: the session belongs to another speaker, so the turn was not captured",
@@ -1619,107 +1621,110 @@ fn commit_live(
     };
     if let Some(error) = drop_error {
         tx.execute("UPDATE transcript_capture_jobs SET status='dropped',error=?2,updated_at=?3,lease_token=NULL,lease_expires_at=NULL WHERE id=?1",
-            Params::Positional(&[id.as_str().into(),error.into(),at.into()]))?;
-        return Ok(0);
+            Params::Positional(&[id.as_str().into(),error.into(),permit.now().into()]))?;
+        storage.dropped = true;
+        return Ok(storage);
     }
-    let stored = tx.query("SELECT content,completed_at,speaker_user_id,project,compartment_id FROM session_transcripts WHERE agent_id=? AND session_key=?",
+    if !input.stores {
+        return Ok(storage);
+    }
+    if job.first("transcript").and_then(Value::as_str) != Some(input.transcript.as_str()) {
+        return Err(Error::AuthorityChanged);
+    }
+    let stored = tx.query("SELECT speaker_user_id,project,compartment_id FROM session_transcripts WHERE agent_id=? AND session_key=?",
         Params::Positional(&[scope.agent_id.as_str().into(),session.into()]))?;
-    let existing = stored
-        .first("content")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let rebuild = outcome.rebuild.as_ref().filter(|r| r.from == existing);
-    let mut index_scope = scope.clone();
-    if rebuild.is_some() || !(outcome.present || outcome.superseded == Some(true)) {
-        let persisted_author = raw
+    let persisted_author = raw
+        .as_ref()
+        .and_then(|v| v.get("author"))
+        .cloned()
+        .and_then(|v| serde_json::from_value::<DomainWriteAuthor>(v).ok());
+    let author = persisted_author
+        .as_ref()
+        .or(input.author.as_ref())
+        .ok_or(Error::AuthorityChanged)?;
+    let speaker = stored.first("speaker_user_id").and_then(Value::as_str);
+    if speaker.is_some_and(|s| Some(s) != author.user_id.as_deref())
+        || (!stored.is_empty()
+            && stored.first("compartment_id").and_then(Value::as_i64) != scope.compartment_id)
+    {
+        return Err(Error::AuthorityChanged);
+    }
+    let previous_project = stored.first("project").and_then(Value::as_str);
+    if !stored.is_empty() && previous_project != scope.project.as_deref() {
+        let local = persisted_author
             .as_ref()
-            .and_then(|v| v.get("author"))
-            .cloned()
-            .and_then(|v| serde_json::from_value::<DomainWriteAuthor>(v).ok());
-        let author = persisted_author
-            .as_ref()
-            .or(projection.author.as_ref())
-            .ok_or(Error::AuthorityChanged)?;
-        let speaker = stored.first("speaker_user_id").and_then(Value::as_str);
-        if speaker.is_some_and(|s| Some(s) != author.user_id.as_deref())
-            || (!stored.is_empty()
-                && stored.first("compartment_id").and_then(Value::as_i64) != scope.compartment_id)
+            .is_some_and(|a| a.user_id.is_none() && a.credential == "local");
+        if !local
+            || speaker.is_some()
+            || scope.compartment_id.is_some()
+            || crate::isolation_authorization::organization_agent_in_tx(tx)?.is_some()
+            || !crate::isolation_admission::classifications_for_write_in_tx(
+                tx,
+                &crate::compartments::CompartmentWriteScope {
+                    agent_id: &scope.agent_id,
+                    session_key: Some(session),
+                    ..Default::default()
+                },
+            )?
+            .is_empty()
         {
             return Err(Error::AuthorityChanged);
         }
-        let previous_project = stored.first("project").and_then(Value::as_str);
-        if !stored.is_empty() && previous_project != scope.project.as_deref() {
-            let local = persisted_author
-                .as_ref()
-                .is_some_and(|a| a.user_id.is_none() && a.credential == "local");
-            if !local
-                || speaker.is_some()
-                || scope.compartment_id.is_some()
-                || crate::isolation_authorization::organization_agent_in_tx(tx)?.is_some()
-                || !crate::isolation_admission::classifications_for_write_in_tx(
-                    tx,
-                    &crate::compartments::CompartmentWriteScope {
-                        agent_id: &scope.agent_id,
-                        session_key: Some(session),
-                        ..Default::default()
-                    },
+        storage.project = scope
+            .project
+            .clone()
+            .or_else(|| previous_project.map(str::to_owned));
+        if storage.project.as_deref() != previous_project {
+            tx.execute("UPDATE transcript_capture_jobs SET project=?4 WHERE agent_id=?1 AND session_key=?2 AND project IS ?3 AND compartment_id IS NULL AND source_identity=?5",
+                Params::Positional(&[scope.agent_id.as_str().into(),session.into(),previous_project.into(),storage.project.as_deref().into(),format!("live-index:{session}").into()]))?;
+        }
+    }
+    storage.author = Some(author.clone());
+    Ok(storage)
+}
+
+fn commit_live_turn(tx: &mut Tx<'_>, permit: &Permit, target: &CaptureIndexTarget) -> Result<u32> {
+    let session = live_commit_session(tx, permit, target)?;
+    let mut scope = permit.scope()?.clone();
+    if target.project != scope.project {
+        if scope.project.is_some()
+            || tx
+                .query(
+                    "SELECT 1 FROM session_transcripts WHERE agent_id=? AND session_key=? AND project IS ?",
+                    Params::Positional(&[
+                        scope.agent_id.as_str().into(),
+                        session.into(),
+                        target.project.as_deref().into(),
+                    ]),
                 )?
                 .is_empty()
-            {
-                return Err(Error::AuthorityChanged);
-            }
-            index_scope.project = scope
-                .project
-                .clone()
-                .or_else(|| previous_project.map(str::to_owned));
-            if index_scope.project.as_deref() != previous_project {
-                tx.execute("UPDATE transcript_capture_jobs SET project=?4 WHERE agent_id=?1 AND session_key=?2 AND project IS ?3 AND compartment_id IS NULL AND source_identity=?5",
-                    Params::Positional(&[scope.agent_id.as_str().into(),session.into(),previous_project.into(),index_scope.project.as_deref().into(),format!("live-index:{session}").into()]))?;
-            }
-        }
-        let own = job
-            .first("transcript")
-            .and_then(Value::as_str)
-            .ok_or(Error::AuthorityChanged)?;
-        if own != projection.transcript {
+        {
             return Err(Error::AuthorityChanged);
         }
-        let completed = rebuild.and_then(|_| stored.first("completed_at").and_then(Value::as_str));
-        let retained = if let Some(rebuild) = rebuild {
-            rebuild.to.trim_end().to_owned()
-        } else {
-            [existing.trim_end(), own.trim()]
-                .into_iter()
-                .filter(|s| !s.trim().is_empty())
-                .collect::<Vec<_>>()
-                .join("\n")
-        };
-        if retained.trim().is_empty() && rebuild.is_none() {
-            return Err(Error::AuthorityChanged);
-        }
-        tx.execute("INSERT INTO session_transcripts(agent_id,session_key,content,harness,project,compartment_id,speaker_user_id,created_at,updated_at,completed_at,content_hash)
-          VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?8,?9,?10)
-          ON CONFLICT(agent_id,session_key) DO UPDATE SET content=excluded.content,harness=excluded.harness,project=excluded.project,
-            speaker_user_id=COALESCE(session_transcripts.speaker_user_id,excluded.speaker_user_id),
-            updated_at=CASE WHEN session_transcripts.content_hash IS excluded.content_hash OR session_transcripts.content=excluded.content THEN session_transcripts.updated_at ELSE excluded.updated_at END,
-            completed_at=CASE WHEN session_transcripts.content_hash IS excluded.content_hash OR session_transcripts.content=excluded.content THEN session_transcripts.completed_at ELSE excluded.completed_at END,
-            content_hash=excluded.content_hash",
-            Params::Positional(&[scope.agent_id.as_str().into(),session.into(),retained.as_str().into(),projection.harness.as_str().into(),
-                index_scope.project.as_deref().into(),scope.compartment_id.into(),author.user_id.as_deref().into(),at.into(),completed.into(),capture_hash(&retained).into()]))?;
-        crate::isolation_shards::synchronize_fts_writes_in_tx(tx)?;
+        scope.project.clone_from(&target.project);
     }
-    set_live_index(
-        tx,
-        &index_scope,
-        &outcome.index.harness,
-        at,
-        outcome.index.answered,
-    )?;
+    set_live_index(tx, &scope, &target.harness, permit.now(), target.answered)?;
     tx.execute(
         "DELETE FROM transcript_capture_jobs WHERE id=?",
-        Params::Positional(&[id.as_str().into()]),
+        Params::Positional(&[capture_witness(permit)?.job_id.as_str().into()]),
     )?;
     Ok(0)
+}
+
+fn hold_live_turns(tx: &mut Tx<'_>, permit: &Permit, input: &HoldLiveTurns) -> Result<u32> {
+    let scope = permit.scope()?;
+    let held = tx.query(
+        "UPDATE transcript_capture_jobs SET raw_transcript=json_set(raw_transcript,'$.inSnapshot',?1)
+         WHERE agent_id=?2 AND session_key=?3 AND id IN (SELECT value FROM json_each(?4))
+           AND source_identity>='live-turns:' AND source_identity<'live-turns;' AND json_valid(raw_transcript) RETURNING id",
+        Params::Positional(&[
+            capture_witness(permit)?.job_id.as_str().into(),
+            scope.agent_id.as_str().into(),
+            live_session(scope)?.into(),
+            serde_json::json!(input.ids).to_string().into(),
+        ]),
+    )?;
+    u32::try_from(held.len()).map_err(|_| Error::AuthorityChanged)
 }
 
 fn authorize_conflict(
@@ -2116,15 +2121,6 @@ pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
         "transcript_capture_transition",
         authorize_retry_dead,
         retry_dead
-    ),
-    domain_registration!(
-        Write,
-        DomainWriteOperation,
-        CommitLiveCaptureTurn,
-        u32,
-        "transcript_capture_transition",
-        authorize_live_commit,
-        commit_live
     ),
     domain_registration!(
         Write,

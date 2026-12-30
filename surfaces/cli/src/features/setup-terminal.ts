@@ -1,3 +1,17 @@
+import ora, { type Ora } from "ora";
+
+const stream = new Proxy(process.stderr, {
+	get(target, key) {
+		if (key === "columns") return target.columns > 0 ? target.columns : 80;
+		const value: unknown = Reflect.get(target, key);
+		return typeof value === "function" ? value.bind(target) : value;
+	},
+});
+
+export function setupSpinner(text: string): Ora {
+	return ora({ text, stream }).start();
+}
+
 export interface SetupSpinner {
 	readonly isSpinning: boolean;
 	stop(): SetupSpinner;
@@ -9,11 +23,9 @@ export async function withSetupPrompt<T>(spinner: SetupSpinner, prompt: () => Pr
 		spinner.stop();
 	}
 
-	try {
-		return await prompt();
-	} finally {
-		if (wasSpinning) {
-			spinner.start();
-		}
+	const answer = await prompt();
+	if (wasSpinning) {
+		spinner.start();
 	}
+	return answer;
 }

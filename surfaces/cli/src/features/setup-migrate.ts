@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, relative } from "node:path";
-import { confirm } from "../lib/prompts.js";
+import { confirm, isPromptCanceled } from "../lib/prompts.js";
 import {
 	IDENTITY_PRESETS,
 	type SkillsResult,
@@ -19,7 +19,6 @@ import { offlineCoreOptions, openOfflineCoreHost } from "../lib/offline-core.js"
 import type { ImportResult } from "../lib/import-log.js";
 import { readNetworkMode } from "@signet/core";
 import chalk from "chalk";
-import ora from "ora";
 import { daemonAccessLines } from "../lib/network.js";
 
 import type { AdoptAdmission } from "./setup-admission.js";
@@ -27,9 +26,14 @@ import { installGraphiqPlugin } from "./graphiq.js";
 import { identitySection, probeExtractionEnvironment, resolveExtraction } from "./setup-compile.js";
 import { openSetupDashboard, startSetupDaemon } from "./setup-dashboard.js";
 import { ensureGitRepo } from "./setup-fresh.js";
-import { applySetupInferenceRoute, buildSetupInference, buildSetupPipeline } from "./setup-pipeline.js";
+import { buildSetupInference, buildSetupPipeline } from "./setup-pipeline.js";
 import { resolveCorePlugins, writeSetupCorePluginRegistry } from "./setup-plugins.js";
-import { enforceSetupProtection, printSetupProtectionSummary, refreshSnapshotProtection } from "./setup-protection.js";
+import {
+	askSetupProtection,
+	enforceSetupProtection,
+	printSetupProtectionSummary,
+	refreshSnapshotProtection,
+} from "./setup-protection.js";
 import {
 	SETUP_HARNESS_CHOICES,
 	formatDetectionSummary,
@@ -37,8 +41,9 @@ import {
 	readHarnesses,
 	readRecord,
 	readString,
+	writeExistingManifest,
 } from "./setup-shared.js";
-import { withSetupPrompt } from "./setup-terminal.js";
+import { setupSpinner, withSetupPrompt } from "./setup-terminal.js";
 import { installGitignore } from "./sync.js";
 import type { SetupDeps } from "./setup-types.js";
 
@@ -80,7 +85,8 @@ export async function runExistingSetupWizard(setup: AdoptAdmission, deps: SetupD
 
 	console.log(formatDetectionSummary(detection, detectedHarnesses));
 	console.log();
-	const spinner = ora("Setting up Signet for existing workspace...").start();
+	const choice = await askSetupProtection(basePath, interactive);
+	const spinner = setupSpinner("Setting up Signet for existing workspace...");
 	let graphiqInstalled = false;
 
 	try {
@@ -128,6 +134,7 @@ export async function runExistingSetupWizard(setup: AdoptAdmission, deps: SetupD
 					...(identityMode === "managed" ? { identity: identitySection("openclaw") } : {}),
 					...settings,
 					capabilities,
+					...(inference ? { inference } : {}),
 					agent: {
 						name: agentName,
 						description: "Personal AI assistant",
@@ -143,8 +150,8 @@ export async function runExistingSetupWizard(setup: AdoptAdmission, deps: SetupD
 						...readRecord(settings.memory),
 					},
 				};
-		if (extraction) applySetupInferenceRoute(config, inference);
-		writeFileSync(join(basePath, "agent.yaml"), formatYaml(config));
+		if (detection.agentYaml) writeExistingManifest(basePath, existing, config);
+		else writeFileSync(join(basePath, "agent.yaml"), formatYaml(config));
 
 		writeSetupCorePluginRegistry(basePath, { signetSecretsEnabled, graphiqEnabled });
 		if (graphiqEnabled) {
@@ -208,6 +215,7 @@ export async function runExistingSetupWizard(setup: AdoptAdmission, deps: SetupD
 				nonInteractive: !interactive,
 				allowUnprotectedWorkspace: flags.allowUnprotectedWorkspace === true,
 				createLocalBackup: flags.createLocalBackup === true,
+				choice,
 			}),
 		);
 
@@ -317,7 +325,11 @@ export async function runExistingSetupWizard(setup: AdoptAdmission, deps: SetupD
 		printSetupProtectionSummary(protection);
 		console.log();
 		const shouldOpenDashboard = interactive
-			? await withSetupPrompt(spinner, () => confirm({ message: "Open the dashboard?", default: true }))
+			? await confirm({ message: "Open the dashboard?", default: true }).catch((error: unknown) => {
+					if (!isPromptCanceled(error)) throw error;
+					console.log(chalk.dim("  Setup is complete. The dashboard was not opened."));
+					return false;
+				})
 			: flags.openDashboard === true;
 		if (shouldOpenDashboard) await openSetupDashboard(basePath, remoteUrl, interactive ? "setup" : "dashboard", deps);
 
@@ -334,6 +346,7 @@ export async function runExistingSetupWizard(setup: AdoptAdmission, deps: SetupD
 			console.log(chalk.red("    Backup warning: this workspace is still unprotected."));
 		}
 	} catch (err) {
+		if (isPromptCanceled(err)) throw err;
 		spinner.fail(chalk.red("Setup failed"));
 		console.error(err);
 		process.exit(1);

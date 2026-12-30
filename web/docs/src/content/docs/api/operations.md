@@ -198,10 +198,17 @@ Install an update. A daemon restart is required to activate it.
 
 Without `targetVersion`:
 
-- If an update is already installed and waiting for a restart, returns
-  `success: true`, `restartRequired: true`, and `installedVersion`.
+- If an update is already installed and waiting for a restart, and the check
+  finds nothing newer or fails, returns `success: true`,
+  `restartRequired: true`, and `installedVersion`. A failed check is named in
+  `message`.
+- If every release lookup fails, installs nothing and returns `success: false`
+  with `errorCode: "check_failed"` and the reason in `message`. An unusable
+  version from the lookup gives the same code.
 - If the daemon already runs the latest version, returns `success: true`,
   `restartRequired: false`, and `message: "Already running the latest version."`.
+
+Neither of these two successful results has `installMethod`.
 
 **Response** (install succeeded)
 
@@ -222,7 +229,7 @@ Without `targetVersion`:
 Install failures also return HTTP `200`, with `success: false`,
 `restartRequired: false`, `activeExecutableVerified`, a `message`, and an
 `errorCode`: `invalid_target_version`, `update_in_progress`,
-`no_target_version`, `unsupported_installation`, `unsupported_runtime_update`,
+`check_failed`, `unsupported_installation`, `unsupported_runtime_update`,
 `download_failed`, `manifest_invalid`, `checksum_mismatch`, `install_failed`,
 `verification_failed`, or `post_install_failed`.
 
@@ -313,6 +320,8 @@ Transcript capture and artifact diagnostics for one agent.
 | `agentId` | Resolved agent. |
 | `capture` | Capture queue counts (`pending`, `processing`, `completed`, `failed`, `dead`, `oldestPendingAt`, `lastError`) plus `quarantined`, `stuckSessions`, `waiting`, and `dropped` (defined in [`GET /api/status`](/api/health-status/#get-apistatus)). |
 | `sessionStore` | `{ rows, oldestUpdatedAt, newestUpdatedAt }` for stored session transcripts. |
+| `conversion` | Older sessions the daemon still has to move to its current storage format: `remaining`, `refused` (reason to count; these stay readable and searchable as they are), `copies` (second copies of a session's text that older versions stored: `remaining`, and `kept` with reason to count for copies that hold something the session does not), and `waitingForDisk` with `requiredBytes` and `freeBytes`, or `null`. |
+| `deletions` | `cannotResume`: started transcript deletions that failed again when the daemon last tried to finish them. Each one is logged once per daemon start. |
 | `artifacts` | `manifests`, `transcriptArtifacts`, `summaryArtifacts`, `pendingSummaries`, `failedSummaries`, `missingTranscriptArtifacts`, `missingSummaryArtifacts`. |
 | `audit` | `{ latestLogs, finalLogs, newestAuditAt }`. `omittedReason` is set when the counts are not available for the agent. |
 
@@ -1047,6 +1056,23 @@ a missing `signet` executable returns `500`.
 
 The command is stopped after 60 seconds. `daemon-stop` and `daemon-restart` end
 the stream without `exit`, before the daemon stops.
+
+For `daemon-restart`, `accepted` means that the running daemon is about to exit
+and a new one takes over. Before that, the new daemon checks whether it can start
+with the current `agent.yaml`. If it cannot, or if the check hangs, the stream
+ends with `error` and the reason, and the running daemon stays up. A new version
+that exits without an answer, such as one from before this check, is started
+unchecked, and the daemon log says so. A second restart request joins the first.
+After a restart is accepted, `daemon-stop` returns `error` until the new daemon
+runs.
+
+For `daemon-stop`, `accepted` means that the daemon began to shut down, not that
+it has stopped. When launchd manages the daemon, the daemon first removes its
+launchd job and login item, so it stays stopped until `signet daemon start`. If
+launchd refuses, the stream ends with `error` instead of `accepted`, and the
+daemon keeps running. If a job was unloaded but its login item cannot be removed,
+the `error` names that job, which starts again at the next login. A container
+restart policy, such as the one in the Docker stack, can start the daemon again.
 
 ## Local core maintenance
 
