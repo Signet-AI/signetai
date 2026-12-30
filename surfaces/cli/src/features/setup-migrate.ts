@@ -19,7 +19,6 @@ import { offlineCoreOptions, openOfflineCoreHost } from "../lib/offline-core.js"
 import type { ImportResult } from "../lib/import-log.js";
 import { readNetworkMode } from "@signet/core";
 import chalk from "chalk";
-import ora from "ora";
 import { daemonAccessLines } from "../lib/network.js";
 
 import type { AdoptAdmission } from "./setup-admission.js";
@@ -39,7 +38,7 @@ import {
 	readString,
 	writeExistingManifest,
 } from "./setup-shared.js";
-import { withSetupPrompt } from "./setup-terminal.js";
+import { setupSpinner, withSetupPrompt } from "./setup-terminal.js";
 import { installGitignore } from "./sync.js";
 import type { SetupDeps } from "./setup-types.js";
 
@@ -81,7 +80,7 @@ export async function runExistingSetupWizard(setup: AdoptAdmission, deps: SetupD
 
 	console.log(formatDetectionSummary(detection, detectedHarnesses));
 	console.log();
-	const spinner = ora("Setting up Signet for existing workspace...").start();
+	const spinner = setupSpinner("Setting up Signet for existing workspace...");
 	let graphiqInstalled = false;
 
 	try {

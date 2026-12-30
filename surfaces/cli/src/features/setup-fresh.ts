@@ -15,7 +15,6 @@ import {
 } from "@signet/core";
 import { offlineCoreOptions, openOfflineCoreHost } from "../lib/offline-core.js";
 import chalk from "chalk";
-import ora from "ora";
 import { daemonAccessLines } from "../lib/network.js";
 
 import { installGraphiqPlugin } from "./graphiq.js";
@@ -30,7 +29,7 @@ import type { SetupApplyContext, SetupPlan } from "./setup-plan.js";
 import { writeSetupCorePluginRegistry } from "./setup-plugins.js";
 import { enforceSetupProtection, printSetupProtectionSummary, refreshSnapshotProtection } from "./setup-protection.js";
 import { readErr, readRecord } from "./setup-shared.js";
-import { withSetupPrompt } from "./setup-terminal.js";
+import { setupSpinner, withSetupPrompt } from "./setup-terminal.js";
 import { installGitignore } from "./sync.js";
 import type { SetupDeps } from "./setup-types.js";
 
@@ -105,7 +104,7 @@ export async function runDashboardSetupBootstrap(
 }
 
 export async function runFreshSetup(plan: SetupPlan, context: SetupApplyContext, deps: SetupDeps): Promise<void> {
-	const spinner = ora("Setting up Signet...").start();
+	const spinner = setupSpinner("Setting up Signet...");
 	let graphiqInstalled = false;
 
 	try {
