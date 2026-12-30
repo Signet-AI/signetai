@@ -4,6 +4,7 @@ use std::sync::OnceLock;
 use regex::{Captures, Regex};
 use serde_json::Value as Json;
 
+use crate::domain_types::HeadQuote;
 use crate::executor::Tx;
 use crate::isolation_content::redact_credentials;
 use crate::isolation_scope::ReadScope;
@@ -11,6 +12,7 @@ use crate::read_scope::{ScopeColumns, read_scope_sql};
 use crate::{Error, Params, Result, Value};
 
 use super::ecmascript_space;
+use super::quotes::{contains_units, quote_units};
 use super::transcript_json::{self, Json as TranscriptJson};
 
 pub(super) fn trim(value: &str) -> &str {
@@ -33,12 +35,13 @@ struct Rendered {
 }
 
 impl Rendered {
-    fn contains(&self, quote: &str) -> bool {
-        if self.transcript {
-            transcript_json::contains(&self.text, quote)
-        } else {
-            self.text.contains(quote)
+    fn contains(&self, quote: &HeadQuote, units: &[u16]) -> bool {
+        if let HeadQuote::Text(text) = quote
+            && (!self.transcript || !self.text.contains(transcript_json::SURROGATE))
+        {
+            return self.text.contains(trim(text));
         }
+        contains_units(transcript_json::units(&self.text, self.transcript), units)
     }
 }
 
@@ -191,21 +194,21 @@ pub(super) fn quote_valid(
     agent: &str,
     scope: &ReadScope,
     reference: &str,
-    quote: &str,
+    quote: &HeadQuote,
     cache: &mut Cache,
 ) -> Result<Option<bool>> {
-    let quote = trim(quote);
-    if quote.is_empty()
-        || !reference.split_once(':').is_some_and(|(kind, id)| {
-            matches!(kind, "memory" | "artifact" | "transcript" | "summary")
-                && !id.is_empty()
-                && !id.contains(['\n', '\r', '\u{2028}', '\u{2029}'])
-        })
-    {
+    let Some(units) = quote_units(quote) else {
+        return Ok(None);
+    };
+    if !reference.split_once(':').is_some_and(|(kind, id)| {
+        matches!(kind, "memory" | "artifact" | "transcript" | "summary")
+            && !id.is_empty()
+            && !id.contains(['\n', '\r', '\u{2028}', '\u{2029}'])
+    }) {
         return Ok(None);
     }
     if let Some(rendered) = cache.rendered.get(reference) {
-        return Ok(Some(rendered.contains(quote)));
+        return Ok(Some(rendered.contains(quote, &units)));
     }
     if cache.sources.get(reference).is_some_and(Option::is_none) {
         return Ok(Some(false));
@@ -214,7 +217,7 @@ pub(super) fn quote_valid(
         cache.sources.insert(reference.into(), None);
         return Ok(Some(false));
     };
-    let matches = rendered.contains(quote);
+    let matches = rendered.contains(quote, &units);
     let bytes: usize = cache.rendered.values().map(|v| v.text.len()).sum();
     if cache.rendered.len() == MAX_CACHE_ENTRIES
         || bytes.saturating_add(rendered.text.len()) > MAX_CACHE_BYTES

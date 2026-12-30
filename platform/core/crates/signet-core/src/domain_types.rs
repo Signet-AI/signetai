@@ -1279,12 +1279,20 @@ pub(crate) fn deserialize_present<'de, D: serde::Deserializer<'de>, T: serde::De
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+pub(crate) enum HeadQuote {
+    Text(String),
+    Escaped { escaped: String },
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct HeadSupport {
     #[serde(rename = "source_ref", alias = "sourceRef")]
     pub source_ref: String,
-    pub quote: String,
+    #[cfg_attr(feature = "typegen", ts(type = "string"), schemars(with = "String"))]
+    pub(crate) quote: HeadQuote,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

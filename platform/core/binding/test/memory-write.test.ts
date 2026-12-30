@@ -67,6 +67,25 @@ test("remember registers the exact local agent only if its memory write commits"
 	}
 });
 
+test("remember stores UTF-8 replacement bytes for unpaired input without changing paired emoji", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		domainCall(handle, "memory.remember", {
+			...header("cut-emoji", "default", null),
+			input: {
+				maxContentChars: 100,
+				chunkTargetChars: 50,
+				input: { content: "A \ud83d B \udc00 C 🙂" },
+			},
+		});
+		expect(handle.connection().prepare("SELECT hex(content) AS bytes FROM memories").all()).toEqual([
+			{ bytes: "4120EFBFBD204220EFBFBD204320F09F9982" },
+		]);
+	} finally {
+		handle.close();
+	}
+});
+
 test("remember supersedes while an old narrowing link awaits repair", () => {
 	const handle = open(":memory:", { networkFilesystem: false, now });
 	try {

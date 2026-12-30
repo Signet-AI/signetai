@@ -140,6 +140,54 @@ test("head support matches rendered transcript evidence, not excluded records or
 	}
 });
 
+test("head provenance preserves exact UTF-16 units in rendered transcript quotes", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		const transcript = JSON.stringify({ role: "user", content: "cut emoji \ud83d end" });
+		db.prepare(`INSERT INTO session_transcripts(session_key,content,agent_id,created_at,updated_at,completed_at)
+			VALUES ('cut',?,'default',?,?,?)`).run(transcript, now, now, now);
+		db.exec(`INSERT INTO dreaming_passes(id,agent_id,mode,status,scope_key)
+			VALUES('pass','default','incremental-content','running','default')`);
+		const quote = "User: cut emoji \ud83d end";
+		const commit = (requestId: string, text: string) =>
+			domainCall(handle, "head.commit", {
+				...header(requestId),
+				input: {
+					input: {
+						passId: "pass",
+						entries: [{ entryId: "cut", text: "Cut emoji", support: [{ source_ref: "transcript:cut", quote: text }] }],
+					},
+				},
+			});
+		expect(commit("replacement", quote.replace("\ud83d", "\ufffd"))).toMatchObject({
+			ok: false,
+			code: "INVALID_PROVENANCE",
+		});
+		expect(commit("different-surrogate", quote.replace("\ud83d", "\ud83e"))).toMatchObject({
+			ok: false,
+			code: "INVALID_PROVENANCE",
+		});
+		expect(commit("exact", quote)).toMatchObject({ ok: true, code: "COMMITTED", revision: 1 });
+		expect(db.prepare("SELECT provenance_json FROM memory_head_revision_entries").get()).toEqual({
+			provenance_json: JSON.stringify([{ source_ref: "transcript:cut", quote }]),
+		});
+		const current = domainCall(handle, "head.read", {
+			reader: {
+				principal: { kind: "local" },
+				requestedReach: { kind: "own", agentId: "default" },
+				now,
+				projects: null,
+			},
+			target: scope("default"),
+			input: { passId: "pass" },
+		});
+		expect(current).toMatchObject({ committedEntries: [{ support: [{ source_ref: "transcript:cut", quote }] }] });
+	} finally {
+		handle.close();
+	}
+});
+
 test("Dreaming head finalization rejects invalid evidence atomically and records its native result", () => {
 	const handle = open(":memory:", { networkFilesystem: false, now });
 	try {

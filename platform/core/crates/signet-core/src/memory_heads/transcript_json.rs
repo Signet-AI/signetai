@@ -5,7 +5,7 @@ use regex::Regex;
 
 pub(super) const SURROGATE: char = '\u{fdd0}';
 pub(super) const ESCAPED: &str = "\u{fdd0}n";
-const UNPAIRED: &str = "\u{fdd0}s";
+const SURROGATE_OFFSET: u16 = 0x800;
 
 enum Node {
     Object(HashMap<String, usize>),
@@ -111,7 +111,7 @@ pub(super) fn parse(mut input: &str) -> Option<Document> {
                     stack.pop();
                     continue;
                 }
-                let key = string(&mut input, true)?;
+                let key = string(&mut input)?;
                 input = whitespace(input);
                 if !take(&mut input, ":") {
                     return None;
@@ -172,7 +172,7 @@ fn value(input: &mut &str, nodes: &mut Vec<Node>, stack: &mut Vec<(usize, State)
             stack.push((nodes.len(), State::ArrayFirst));
             Node::Array(Vec::new())
         }
-        b'"' => Node::String(string(input, false)?),
+        b'"' => Node::String(string(input)?),
         b't' if take(input, "true") => Node::True,
         b'f' if take(input, "false") => Node::Other,
         b'n' if take(input, "null") => Node::Null,
@@ -209,7 +209,7 @@ fn push(output: &mut String, value: char) {
     }
 }
 
-fn string(input: &mut &str, key: bool) -> Option<String> {
+fn string(input: &mut &str) -> Option<String> {
     if !take(input, "\"") {
         return None;
     }
@@ -258,10 +258,8 @@ fn string(input: &mut &str, key: bool) -> Option<String> {
                         continue;
                     }
                 }
-                output.push_str(UNPAIRED);
-                if key {
-                    output.push_str(&format!("{unit:04x}"));
-                }
+                output.push(SURROGATE);
+                output.push(char::from_u32(u32::from(unit + SURROGATE_OFFSET))?);
                 continue;
             }
             _ => return None,
@@ -271,14 +269,19 @@ fn string(input: &mut &str, key: bool) -> Option<String> {
     }
 }
 
-pub(super) fn contains(evidence: &str, quote: &str) -> bool {
-    if !evidence.contains(SURROGATE) {
-        return evidence.contains(quote);
-    }
-    let quoted = quote.replace(SURROGATE, ESCAPED);
-    evidence.split(UNPAIRED).any(|segment| {
-        segment
-            .match_indices(&quoted)
-            .any(|(index, _)| !segment[..index].ends_with(SURROGATE))
+pub(super) fn units(evidence: &str, encoded: bool) -> impl Iterator<Item = u16> + '_ {
+    let mut scalars = evidence.chars();
+    std::iter::from_fn(move || {
+        let scalar = scalars.next()?;
+        if encoded && scalar == SURROGATE {
+            let escape = scalars.next()?;
+            if ('\u{e000}'..='\u{e7ff}').contains(&escape) {
+                return Some(([escape as u16 - SURROGATE_OFFSET, 0], 1));
+            }
+        }
+        let mut units = [0; 2];
+        let len = scalar.encode_utf16(&mut units).len();
+        Some((units, len))
     })
+    .flat_map(|(units, len)| units.into_iter().take(len))
 }

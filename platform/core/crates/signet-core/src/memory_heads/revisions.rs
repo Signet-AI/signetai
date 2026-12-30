@@ -15,6 +15,7 @@ use crate::read_scope::{ScopeColumns, read_scope_sql};
 use crate::{Error, Params, Result, Rows, Value};
 
 use super::evidence::{Cache, quote_valid, trim};
+use super::quotes::{encode_support, stored_support};
 
 const MAX_TOKENS: u32 = 1000;
 const MAX_ENTRIES: usize = 200;
@@ -66,14 +67,24 @@ enum Budget {
     Invalid(InputProblem),
 }
 
+fn head_json_size(agent: &str, input: &HeadCommit) -> Result<usize> {
+    let mut size =
+        encode(&json!({"agentId":agent,"passId":input.pass_id,"entries":input.entries}))?.len();
+    for support in input.entries.iter().flat_map(|entry| &entry.support) {
+        if let HeadQuote::Escaped { escaped } = &support.quote {
+            size -= encode(&support.quote)?.len() - escaped.len();
+        }
+    }
+    Ok(size)
+}
+
 fn budget(agent: &str, input: &HeadCommit) -> Result<Budget> {
     if input.entries.len() > MAX_ENTRIES
         || input
             .entries
             .iter()
             .any(|entry| entry.support.len() > MAX_SUPPORT)
-        || encode(&json!({"agentId":agent,"passId":input.pass_id,"entries":input.entries}))?.len()
-            > MAX_INPUT_BYTES
+        || head_json_size(agent, input)? > MAX_INPUT_BYTES
     {
         return Ok(Budget::Invalid(InputProblem {
             code: "INVALID_HEAD",
@@ -320,19 +331,13 @@ fn committed_entries(
     for idx in 0..rows.len() {
         let entry_id = select_text(&rows, idx, "entry_id")?;
         let raw = select_text(&rows, idx, "provenance_json")?;
-        let Ok(values) = serde_json::from_str::<Vec<serde_json::Value>>(raw) else {
+        let Some(values) = stored_support(raw) else {
             result.unverifiable = true;
             continue;
         };
-        if !values.iter().all(serde_json::Value::is_object) {
-            result.unverifiable = true;
-            continue;
-        }
         let mut support = Vec::new();
-        for value in values {
-            if let Some(item) = stored_support(&value)
-                && valid_support(tx, partition, scope, entry_id, &item, &mut cache)?.is_none()
-            {
+        for item in values {
+            if valid_support(tx, partition, scope, entry_id, &item, &mut cache)?.is_none() {
                 support.push(item);
             }
         }
@@ -345,20 +350,6 @@ fn committed_entries(
         }
     }
     Ok(result)
-}
-
-pub(super) fn stored_support(value: &serde_json::Value) -> Option<HeadSupport> {
-    Some(HeadSupport {
-        source_ref: value
-            .get("source_ref")
-            .and_then(serde_json::Value::as_str)
-            .or_else(|| value.get("sourceRef").and_then(serde_json::Value::as_str))?
-            .into(),
-        quote: value
-            .get("quote")
-            .and_then(serde_json::Value::as_str)?
-            .into(),
-    })
 }
 
 fn reply(ok: bool, code: &str) -> HeadCommitResult {
@@ -533,7 +524,7 @@ fn persist(tx: &mut Tx<'_>, write: &Commit<'_>) -> Result<HeadCommitResult> {
         let entry_id = select_text(&persisted, 0, "id")?;
         let revision_entry = encode(&[id, &entry.entry_id])?;
         tx.execute("INSERT INTO memory_head_revision_entries(agent_id,revision,entry_id,ordinal,operation,provenance_json,compartment_id,pass_id,revision_id) VALUES(?,?,?,?,'add',?,?,?,?)",
-            Params::Positional(&[agent.into(),next.into(),entry.entry_id.as_str().into(),ordinal.into(),encode(&entry.support)?.into(),compartment.into(),pass.into(),id.into()]))?;
+            Params::Positional(&[agent.into(),next.into(),entry.entry_id.as_str().into(),ordinal.into(),encode_support(&entry.support)?.into(),compartment.into(),pass.into(),id.into()]))?;
         tx.execute("INSERT INTO evidence_citations(derived_kind,derived_id,agent_id,evidence_kind,evidence_id) VALUES('head_revision',?,?,'attribute',?)",
             Params::Positional(&[revision_entry.as_str().into(),agent.into(),entry_id.into()]))?;
         tx.execute("DELETE FROM evidence_citations WHERE derived_kind='head_entry' AND derived_id=? AND agent_id=?",Params::Positional(&[entry_id.into(),agent.into()]))?;

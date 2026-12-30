@@ -94,24 +94,66 @@ export function hasPendingMigrations(connection: Connection): boolean {
 	return connection.hasPendingMigrations();
 }
 
-function wirePayload(value: unknown, encodeText?: (text: string) => string): unknown {
-	if (typeof value === "string" && encodeText) return encodeText(value);
+function wellFormed(text: string): string {
+	return text.replace(/[\ud800-\udfff]/gu, "\ufffd");
+}
+
+function wirePayload(value: unknown, encodeText = wellFormed, exactQuotes = false): unknown {
+	if (typeof value === "string") return encodeText(value);
 	if (typeof value === "number")
 		return Number.isSafeInteger(value) && (value > 0xffff_ffff || value < -0x8000_0000) ? BigInt(value) : value;
 	if (typeof value !== "object" || value === null || ArrayBuffer.isView(value) || value instanceof ArrayBuffer)
 		return value;
-	if (Array.isArray(value)) return value.map((item) => wirePayload(item, encodeText));
+	if (Array.isArray(value)) return value.map((item) => wirePayload(item, encodeText, exactQuotes));
 	const wired: Record<string, unknown> = {};
+	const support = exactQuotes && (Object.hasOwn(value, "source_ref") || Object.hasOwn(value, "sourceRef"));
 	for (const key of Object.keys(value)) {
 		const item: unknown = Reflect.get(value, key);
 		if (item === undefined) continue;
-		const name = encodeText ? encodeText(key) : key;
-		const entry = wirePayload(item, encodeText);
+		const name = encodeText(key);
+		const entry =
+			support && key === "quote" && typeof item === "string" && wellFormed(item) !== item
+				? { escaped: JSON.stringify(item) }
+				: wirePayload(item, encodeText, exactQuotes);
 		if (name === "__proto__")
 			Object.defineProperty(wired, name, { value: entry, enumerable: true, writable: true, configurable: true });
 		else wired[name] = entry;
 	}
 	return wired;
+}
+
+function wireRequestPayload(op: string, payload: unknown): unknown {
+	const parent =
+		op === "domain.parent" && typeof payload === "object" && payload !== null && "operation" in payload
+			? payload.operation
+			: null;
+	const exactQuotes =
+		op === "head.commit" ||
+		op === "head.inputProblem" ||
+		(typeof parent === "object" && parent !== null && "op" in parent && parent.op === "head.finalizeDreaming");
+	return wirePayload(payload, wellFormed, exactQuotes);
+}
+
+function restoreHeadQuotes(value: unknown): void {
+	if (
+		typeof value !== "object" ||
+		value === null ||
+		!("committedEntries" in value) ||
+		!Array.isArray(value.committedEntries)
+	)
+		return;
+	const entries: readonly unknown[] = value.committedEntries;
+	for (const entry of entries) {
+		if (typeof entry !== "object" || entry === null || !("support" in entry) || !Array.isArray(entry.support)) continue;
+		const support: readonly unknown[] = entry.support;
+		for (const item of support) {
+			if (typeof item !== "object" || item === null) continue;
+			const quote: unknown = Reflect.get(item, "quote");
+			if (typeof quote === "object" && quote !== null && "escaped" in quote && typeof quote.escaped === "string") {
+				Reflect.set(item, "quote", JSON.parse(quote.escaped));
+			}
+		}
+	}
 }
 
 const utf16Escape = "\u{10ffff}";
@@ -126,7 +168,7 @@ function pointerWirePayload(payload: unknown): { payload: unknown; escaped: bool
 			return utf16Escape + (match === utf16Escape ? match : String.fromCharCode(match.charCodeAt(0) + 0x800));
 		}),
 	);
-	const fields = Object.fromEntries(Object.entries(rest).map(([key, item]) => [key, wirePayload(item)]));
+	const fields = Object.fromEntries(Object.entries(rest).map(([key, item]) => [wellFormed(key), wirePayload(item)]));
 	return { payload: { ...fields, value: encoded }, escaped };
 }
 
@@ -154,7 +196,7 @@ function restorePointerText(value: object): void {
 
 export function pure<T>(op: string, payload: unknown): T {
 	return decode(
-		invoke(() => native.pure(pack({ op, payload: wirePayload(payload) }))),
+		invoke(() => native.pure(pack({ op, payload: wireRequestPayload(op, payload) }))),
 		op === "content.redactUnreferencedJson",
 	);
 }
@@ -232,7 +274,9 @@ export class CoreHandle {
 	}
 	call<T>(op: string, payload: unknown, requestId?: string, admission?: OwnerAdmission): T {
 		const projection = op === "content.redactPointers" || op === "content.publicResponse";
-		const encoded = projection ? pointerWirePayload(payload) : { payload: wirePayload(payload), escaped: false };
+		const encoded = projection
+			? pointerWirePayload(payload)
+			: { payload: wireRequestPayload(op, payload), escaped: false };
 		const result = decode<T>(
 			invoke(() =>
 				this.native.call(
@@ -247,6 +291,7 @@ export class CoreHandle {
 			),
 			projection,
 		);
+		if (op === "head.read") restoreHeadQuotes(result);
 		if (encoded.escaped && typeof result === "object" && result !== null) restorePointerText(result);
 		return result;
 	}
@@ -445,7 +490,9 @@ export class Connection {
 		return decode(invoke(() => this.native.migrateConnection(options.now, options.targetVersion, progress)));
 	}
 	core<T>(op: string, payload: unknown): T {
-		return decode(invoke(() => this.native.core(pack({ op, payload: wirePayload(payload) }))));
+		const result = decode<T>(invoke(() => this.native.core(pack({ op, payload: wireRequestPayload(op, payload) }))));
+		if (op === "domain.parent") restoreHeadQuotes(result);
+		return result;
 	}
 	get inTransaction(): boolean {
 		return invoke(() => this.native.inTransaction);
