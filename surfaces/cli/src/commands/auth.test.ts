@@ -487,18 +487,32 @@ for (const { name, profiles, says, late } of ssoLinkCases)
 		}
 	});
 
-test("two passwords of the longest size arrive from stdin unchanged", async () => {
-	const longest = ` ${"\u20ac".repeat(1022)} `;
-	const child = Bun.spawn(
-		[
-			process.execPath,
-			"-e",
-			`const { readPasswordFromStdin } = await import(${JSON.stringify(join(import.meta.dir, "../lib/stdin-secret.ts"))}); process.stdout.write(await readPasswordFromStdin(2));`,
-		],
-		{ stdin: Buffer.from(`${longest}\r\n${longest}\r\n`), stdout: "pipe", stderr: "pipe" },
-	);
-	expect(await new Response(child.stdout).text()).toBe(`${longest}\r\n${longest}`);
-	expect(await child.exited).toBe(0);
+const longestPassword = ` ${"\u20ac".repeat(1022)} `;
+test.each([
+	["without a line ending", " a password ", { lines: [" a password "], one: " a password " }],
+	["with a trailing blank line", "a password\n\n", { lines: ["a password"], one: "a password" }],
+	["with CRLF and a byte order mark", "\ufeffa password\r\n\r\n", { lines: ["a password"], one: "a password" }],
+	[
+		"twice at the longest size",
+		`${longestPassword}\r\n${longestPassword}\r\n`,
+		{ lines: [longestPassword, longestPassword] },
+	],
+	["twice", "old password\nnew password\n", { lines: ["old password", "new password"], one: "stdin_lines" }],
+	["empty", "\r\n\n", { lines: "stdin_empty", one: "stdin_empty" }],
+])("a password piped %s is read exactly", async (_name, input, expected) => {
+	const read = async (call: string) => {
+		const child = Bun.spawn(
+			[
+				process.execPath,
+				"-e",
+				`const reader = await import(${JSON.stringify(join(import.meta.dir, "../lib/stdin-secret.ts"))}); process.stdout.write(JSON.stringify(await reader.${call}.catch((error) => error.code)));`,
+			],
+			{ stdin: Buffer.from(input), stdout: "pipe", stderr: "pipe" },
+		);
+		return JSON.parse(await new Response(child.stdout).text());
+	};
+	expect(await read("readPasswordLines(2)")).toEqual(expected.lines);
+	if ("one" in expected) expect(await read("readPasswordFromStdin()")).toBe(expected.one);
 });
 
 test("auth sso unlink sends the password from stdin and link refuses without a browser", async () => {
