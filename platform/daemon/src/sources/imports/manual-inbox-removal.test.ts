@@ -341,12 +341,13 @@ test("a file dropped again while its source exists is removed, and new after a r
 	drop();
 	const inbox = await start();
 	await until(() => !existsSync(dropped()));
+	await inbox.stop();
 	expect(sources().map((entry) => entry.id)).toEqual([source.id]);
 
 	expect(await remove(source)).toMatchObject({ status: "removed" });
 	expect(sources()).toEqual([]);
 	drop();
-	inbox.nudge();
+	await start();
 	await expectImportedAgain();
 }, 40_000);
 
