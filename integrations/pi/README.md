@@ -7,7 +7,7 @@ Signet connector for Pi.
 Integrates Signet's memory system with Pi via its extension mechanism.
 
 - Installs a managed Signet extension into the Pi extensions directory
-- Records the Pi agent directory in `~/.config/signet/pi.json`
+- Records the Pi agent directory in `pi.json`, in `~/.config/signet/` by default
 - Detects and resolves multiple candidate agent directories
 - Ships a bundled extension that is written to disk on install
 - Exposes Signet-specific tools: `signet_recall`, `signet_source_search`, `signet_session_search`, and `signet_remember`
@@ -36,7 +36,7 @@ With `--url` or `--api-key-stdin`, the installer hands off to
 
 ## Uninstallation
 
-`signet disconnect pi` removes the extension and `~/.config/signet/pi.json`. Your memories are preserved in the Signet daemon.
+Run `signet disconnect pi` to remove the integration. Your memories are preserved in the Signet daemon.
 
 ## Package
 
@@ -57,7 +57,7 @@ same location either variant scans.
 
 ```
 <pi-extensions>/signet-pi.js   <-- managed extension
-~/.config/signet/pi.json       <-- agent dir recorded here
+~/.config/signet/pi.json       <-- agent dir recorded here (default path)
 ~/.agents/                     <-- agent workspace
 ```
 

@@ -58,7 +58,7 @@ Claiming turns the existing `default` agent into the organization agent and crea
 
 Home shows a **Set up** checklist for administrators: invite people, choose an AI provider, turn on single sign-on, create teams, add shared sources, and write organization instructions. Every item is optional. Without an AI provider, keyword search still works.
 
-**Settings → General** holds the organization name, organization instructions, the AI provider, the search profile, and shared-source defaults. Provider keys are stored in **Secrets**; these settings hold only the secret's name. Organization instructions are saved as the instance's `AGENTS.md`.
+**Settings → General** holds the organization name and instructions, which are saved as the instance's `AGENTS.md`. Use **Inference** for the AI provider and search profile, and **Data & files** for shared-source defaults. Provider keys are stored in **Secrets**.
 
 ## Convert a personal workspace
 

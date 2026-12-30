@@ -82,6 +82,6 @@ Disconnect removes the Signet hooks, `mcpServers.signet`, and the skill symlinks
 
 ## Troubleshooting
 
-**Connect fails with "could not parse" or "Refusing to modify".** Signet could not use the settings file named in the message, and connect changed nothing. Fix the file and run the command again.
+**Connect fails with "could not parse" or "Refusing to modify".** Signet could not use the settings file named in the message. Fix the file and run the command again.
 
 **A session opens with only your identity files.** The local daemon was offline or slow. Check `signet status`. If it is slow, raise `SIGNET_SESSION_START_TIMEOUT` as described under [Configuration](#configuration).

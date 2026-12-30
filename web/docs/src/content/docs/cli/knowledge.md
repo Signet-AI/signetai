@@ -80,7 +80,7 @@ These commands apply a change right away. Each accepts the shared options below.
 | `signet ontology claim set <entity> <aspect> <group> <claim> --value <text> [--kind <k>]` | Set a claim's current value. |
 | `signet ontology claim archive --attribute-id <id>` | Archive a claim value. |
 | `signet ontology claim restore --attribute-id <id>` | Restore a claim version. |
-| `signet ontology link create <source> <type> <target>` | Create a link. Accepts `--source-type`, `--target-type`, `--strength`, `--confidence`. |
+| `signet ontology link create <source> <type> <target> --confidence <0..1>` | Create a link. Accepts `--source-type`, `--target-type`, `--strength`. |
 | `signet ontology link update <id>` | Change `--type`, `--strength`, or `--confidence`. |
 | `signet ontology link archive <id>` | Archive a link. |
 | `signet ontology stream apply <path>` | Apply a JSONL file of operations, one JSON object per line. Use `-` for stdin. |

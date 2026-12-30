@@ -34,7 +34,7 @@ The admission is in-process only. After a restart, startup admission and the del
 
 Once a removal has taken the source out of `sources.json`, it must never write that file again: a source added later, by any writer, is a new generation that the old removal may not delete. A newer entry ends the old removal only when it runs under the same agent, because every purge step is limited to the removal's agent. Check the tombstone and the configured generation before taking a run hold: a hold cancels the live run, which may belong to the newer source.
 
-An unreadable tombstone file is an error to writers, never an empty list. Only listing, lease checks, and adding a source treat it as empty, so one bad file does not disable every source.
+An unreadable tombstone file is an error to tombstone writers, never an empty list.
 
 A run hold does not cover document uploads. They hold the source lease until their rows are written, because a document uploaded again reuses the removed source's id.
 
@@ -80,7 +80,7 @@ Owner: `platform/daemon/src/dreaming/head/owner.ts`.
 
 Privacy-driven removal writes a tombstone and removes the linked rows. Reindexing filters tombstoned sessions so deleted content is not resurrected.
 
-Trap: if the `memory_artifact_tombstones` table is missing, native source reindex logs a warning and proceeds without the filter. Anything that can drop or skip that table can resurrect deleted content.
+Migrations and rebuilds must preserve the `memory_artifact_tombstones` table, because reindexing relies on it.
 
 Owner: `platform/daemon/src/sources/lifecycle/memory-lineage.ts`.
 
@@ -200,7 +200,7 @@ Owner: `platform/daemon/src/transcripts/capture/owner.ts` (`record-turn`, `plan-
 
 A session that ends without a transcript file is finished from its stored text. That text is not a new snapshot: only the completion is recorded. Normalizing it and merging it back can change one turn, and the merge then stores both copies, so the session doubles on every end.
 
-In a real merge, a turn counts as the same only when a neighboring turn matches too, because a short reply such as "done" can occur in two places. When it is unclear, both stay. Never fall back to appending a whole snapshot: one differing turn is then enough to double the session.
+When divergent snapshots are interleaved, a turn counts as the same only when a neighboring turn matches too, because a short reply such as "done" can occur in two places. When it is unclear, both stay. Never fall back to appending a whole snapshot: one differing turn is then enough to double the session.
 
 Text before the first role label is merged separately and stays at the top. Anywhere else it would become part of the turn above it when the row is read again.
 

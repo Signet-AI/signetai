@@ -139,7 +139,7 @@ signet desktop install
 
 ## Telemetry
 
-Telemetry is off until you turn it on. Setup and the dashboard ask once; the CLI prompt defaults to no. If you opt in, Signet sends anonymous usage data: install and version counts, feature and harness use, token and cost totals per provider, and crash reports. Usage events don't include memory content, prompts, responses, or search queries. Crash reports include the error message and stack, which can contain local paths and other text from the error. Every event is also written to a log in your workspace so you can read exactly what was sent.
+Telemetry is off until you turn it on. Setup and the dashboard ask once; the CLI prompt defaults to no. If you opt in, Signet sends anonymous usage data: install and version counts, feature and harness use, token and cost totals per provider, and crash reports. Usage events don't include memory content, prompts, responses, or search queries. Crash reports can contain the error message and stack, including local paths and other text from the error. The daemon also logs its telemetry events in your workspace so you can read them.
 
 The npm package sends one anonymous install count when it installs. Set `SIGNET_TELEMETRY_OPTOUT=1` before installing to skip it. Run `signet telemetry off` to decline later. See [Telemetry](https://docs.signetai.sh/analytics/).
 

@@ -26,6 +26,6 @@ Checkpoints are configured under `memory.pipelineV2.continuity`. Values outside 
 
 ## Session transcripts
 
-Session capture stores the conversation as JSONL and indexes it for the agent. When the session ends, the transcript is marked complete, and [Dreaming](/pipeline/extraction-decisions/) reads it in a later pass.
+Session capture stores the conversation as JSONL and indexes it for the agent. [Dreaming](/pipeline/extraction-decisions/) can read completed transcripts in a later pass.
 
 Recall can return short transcript excerpts as separate results. To read a whole conversation, use [`GET /api/sessions/:key/transcript`](/api/sessions-hooks/#get-apisessionskeytranscript).

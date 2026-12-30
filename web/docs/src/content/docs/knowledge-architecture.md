@@ -45,7 +45,7 @@ An assertion records that a speaker claimed, believed, observed, decided, prefer
 
 ## History
 
-Every applied change is recorded with its reason, evidence, and actor. A replaced value is kept as `superseded`, and you can restore it.
+Applied changes are recorded with their actor and any reason and evidence given. A replaced value is kept as `superseded`, and you can restore it.
 
 When two current values in a slot contradict each other, Signet can flag the conflict. It does not pick a winner.
 

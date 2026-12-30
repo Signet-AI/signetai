@@ -119,7 +119,7 @@ When a sub-agent session starts, the daemon can add context from its parent sess
 
 ## Hints
 
-The hints worker asks a model for questions a future query might use to find each memory. Recall searches those hints.
+Hints are questions a future query might ask about a memory, and recall searches them. The hints worker asks a model to write them for memories queued by [`POST /api/repair/backfill-hints`](/api/operations/#post-apirepairbackfill-hints).
 
 | Key | Default | Range | Meaning |
 |---|---|---|---|
@@ -131,7 +131,7 @@ The hints worker asks a model for questions a future query might use to find eac
 
 ## Reflections
 
-The reflection worker writes daily brief insights for each agent.
+The reflection worker writes daily brief insights.
 
 | Key | Default | Range | Meaning |
 |---|---|---|---|

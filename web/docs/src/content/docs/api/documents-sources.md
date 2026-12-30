@@ -475,8 +475,7 @@ embeddings for it. Source files are not modified.
 
 `GET /api/sources` leaves the source out from the start. To retry a `pending`
 removal at once, send the same `DELETE` again; `404` means the removal has
-finished. Adding the source again before then creates a new source, or returns
-`409` while a cleanup attempt runs.
+finished. Adding the source again may return `409` until then.
 
 **Errors**
 

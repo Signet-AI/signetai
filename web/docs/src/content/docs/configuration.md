@@ -17,7 +17,7 @@ If the file has no `configVersion`, the upgrade can turn features you disabled b
 
 The daemon validates the file at startup and on every change:
 
-- The file must be a single YAML mapping without syntax errors or duplicate keys. The error gives the line and column.
+- The file must be a single YAML mapping without syntax errors or duplicate keys.
 - Wrong values in `embedding`, `search`, `network`, and `auth` reject the file.
 - [Retired keys](#retired-keys) reject the file.
 - Out-of-range numbers under `memory.pipelineV2` and `memory.dreaming` are clamped. Most values of the wrong type use the default.

@@ -12,7 +12,7 @@ In an [organization](/organization/), agents organize work and classifications c
 - An empty audience means nobody can read the material in organization mode.
 - Team membership and audience changes take effect on the next read.
 - People outside an audience cannot see its definition in lists. Requesting it directly returns `404`.
-- Compliance officers can see and manage every definition and its assigned targets.
+- Compliance officers can see and manage every definition.
 
 ## Create a classification
 
@@ -41,7 +41,7 @@ By default, these people can apply a classification to material:
 - an owner of the team that owns the team agent that holds it,
 - any compliance officer.
 
-An **Appliers** list narrows this: only listed people and teams, plus compliance officers, can apply it. Removing a classification requires a compliance officer.
+An **Appliers** list narrows this: only listed people and teams, plus compliance officers, can apply it. Ask a compliance officer to remove a classification.
 
 ## Apply a classification
 
@@ -66,10 +66,10 @@ Applying or removing a classification starts a tracked job that continues after 
 
 - Applying hides matching material from people outside the audience as soon as the job is accepted. Removing keeps it hidden until the job finishes.
 - Until then, searches and lists that could include the material can answer `classification_pending` (HTTP `503`) to people who can read it. Try again shortly. Harness sessions continue without injected memory.
-- A message copied to the message board before you classify it stays readable to everyone who can read the board.
+- Do not copy material you need to keep private to the message board.
 - If a job fails, the restriction stays in place and reads can answer `classification_failed`. A compliance officer runs `signet classification cancel <job-id>`, which retries a failed removal or undoes a failed application.
 
-`signet classification jobs` and **Settings → Classifications → Jobs** list unfinished and failed jobs. Administrators see everyone's jobs; other people see the jobs they started.
+`signet classification jobs` lists unfinished and failed jobs: the ones you started, or everyone's if you are an administrator. Compliance officers can also use **Settings → Classifications → Jobs**.
 
 ### Superseded memories
 

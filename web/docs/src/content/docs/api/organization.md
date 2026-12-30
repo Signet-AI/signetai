@@ -190,8 +190,8 @@ The CLI and desktop app sign in with a device code.
 | POST | `/api/auth/device/approve` | User session | `{ userCode, decision: "approve" \| "deny" }`. `409 already_decided`. |
 | POST | `/api/auth/device/token` | Open | `{ deviceCode }`. Returns tokens, or `428 authorization_pending`, `429 slow_down`, `403 denied`, `410 expired`. |
 | GET | `/api/auth/devices` | User | Your devices and their keys. |
-| PATCH | `/api/auth/devices/:id` | User session, or a key with `admin` | `{ name }`. Your own devices only. |
-| DELETE | `/api/auth/devices/:id` | User session, or a key with `admin` | Revokes your device, its sessions, and its keys. |
+| PATCH | `/api/auth/devices/:id` | User session, or a credential with `admin` | `{ name }`. Your own devices only. |
+| DELETE | `/api/auth/devices/:id` | User session, or a credential with `admin` | Revokes your device, its sessions, and its keys. |
 | POST | `/api/auth/connector-keys` | User session | `{ harness, deviceId, agentId? }`. Returns `201 { key, secret }`. The secret is shown once. |
 | GET | `/api/auth/connector-keys` | User | `{ keys }`. |
 | DELETE | `/api/auth/connector-keys/:id` | User session, or admin | Revoke your key. |
@@ -206,7 +206,7 @@ lifetime.
 | Method | Path | Who | Notes |
 |---|---|---|---|
 | POST | `/api/auth/api-keys` | User | `{ name?, agentId?, permissions, expiresAt, kind?: "personal" \| "shared", allowedProjects? }`. Returns `201`. `permissions` and `expiresAt` are required (`400 permissions_required`, `400 expiry_required`). Personal keys expire within 365 days. |
-| GET | `/api/auth/api-keys` | User | `{ apiKeys }`, your keys. `?all=1` lists every key and needs admin. |
+| GET | `/api/auth/api-keys` | User | `{ apiKeys }`, your keys. `?all=1` includes other people's keys and needs admin. |
 | DELETE | `/api/auth/api-keys/:id` | User session, or admin | Revoke your key. An admin can revoke any key. |
 
 A shared key needs `agentId` (`400 agent_required`) and either admin or
@@ -223,7 +223,7 @@ keys (`403 org_policy`).
 | POST | `/api/org/invites/:id/resend` | Admin | `{}`. Replaces both links, extends the invitation seven days, and sends a new email. Same response as creating one. `409` with `invite_used`, `invite_without_address`, `email_not_configured`, or `public_url_required`. |
 | DELETE | `/api/org/invites/:id` | Admin | Revokes the invitation and cancels its queued email. |
 | POST | `/api/auth/invites/lookup` | Open | `{ token }`. Returns `{ organization: { name }, role, email? }`. |
-| POST | `/api/auth/invites/accept` | Open | `{ token, username, displayName, password? }`. Returns a browser session, or `{ ssoStartPath }` when the organization requires SSO or no password was sent. `403 password_login_disabled` for a password while password sign-in is off. |
+| POST | `/api/auth/invites/accept` | Open | `{ token, username, displayName, password? }`. Returns a browser session, or `{ ssoStartPath }` when the organization requires SSO or no password was sent. |
 
 Creating an invitation:
 
@@ -248,7 +248,7 @@ returns `409 username_taken` and the invitation stays usable.
 | GET | `/api/org/users` | Admin | Filters: `status`, `role`, `group`, `q`. |
 | GET | `/api/org/users/lookup` | Admin or compliance, unrestricted | Required `q`, 2 to 128 characters, matched against active names and emails. Optional `limit` (1 to 50, default 20) and `cursor`. Returns `{ users: [{ id, displayName, email }], nextCursor }`. `429` with `Retry-After` when rate limited. |
 | PATCH | `/api/org/users/:id` | Admin | `{ role?, compliance?, displayName?, email? }`. An address another account uses returns `409 email_in_use`. You cannot demote yourself. |
-| POST | `/api/org/users/:id/deactivate` | Admin | `{ mode: "keep" \| "transfer" \| "purge", transferTo?, dryRun? }`. `dryRun` defaults to `true` and returns the plan. `dryRun: false` returns `202 { jobId }`. Counts stop at 1,000 items of a kind; `truncatedCounts` names the kinds that have more, and `ownedAgentsTruncated` says the agent list is cut short. `400 plan_limit` when there is too much for a purge. `409` when the person or the recipient changed during the request. You cannot deactivate yourself. |
+| POST | `/api/org/users/:id/deactivate` | Admin | `{ mode: "keep" \| "transfer" \| "purge", transferTo?, dryRun? }`. `dryRun` defaults to `true` and returns the plan, with impact counts and owned agents. `dryRun: false` returns `202 { jobId }`. `400 plan_limit` when there is too much for a purge. You cannot deactivate yourself. |
 | POST | `/api/org/users/:id/reactivate` | Admin | Revoked credentials stay revoked. |
 | GET | `/api/org/access/:userId` | Admin, or compliance, with `audit` | Roles, teams, agents the person can use, and readable classifications. Lists include only what the caller can read. |
 | GET | `/api/org/access/:userId/agents/:agentId` | Same | `{ allowed, reason, summary, team, permissions }` for one person and one agent. |
@@ -346,7 +346,7 @@ Definitions are visible to their audience. Compliance officers with the
 | PUT | `/api/classifications/:id/appliers` | `classify` | Array of `{ kind, id }`. Replaces the appliers. |
 | POST | `/api/classifications/:id/preview` | Anyone who can act as the target agent | `{ target }`. Returns `{ evidence, derived }` counts you can read. |
 | POST | `/api/classifications/:id/apply` | Target owner or `classify` | `{ target }`. Returns `202 { jobId }`. |
-| POST | `/api/classifications/:id/remove` | `classify` | `{ target }`. Returns `202 { jobId }`. |
+| POST | `/api/classifications/:id/remove` | Usually `classify` | `{ target }`. Returns `202 { jobId }`. |
 | GET | `/api/classifications/jobs` | Job creator or admin, with no project restriction | Queued, running, and failed jobs, newest first: `{ jobs, nextCursor }`. `limit` is 1 to 100 (default 50). Admins see every job; other people see jobs they started. Agent-bound credentials see only jobs for their agent. The removal that undoes a cancelled job is not listed separately. |
 | POST | `/api/classifications/jobs/:jobId/cancel` | `classify`, with no project restriction | Agent-bound credentials can cancel only jobs for their agent. On a failed job this retries a removal, undoes a partial application, or closes a job whose target is gone. Returns `202 { jobId, status }`, or `200` with `?wait=1`. |
 | GET | `/api/classifications/:id/items` | Member | `{ items, nextCursor }`, up to 100 assignments you can read. |
@@ -433,12 +433,12 @@ compliance officer. Missing and unreadable IDs look the same.
 |---|---|---|---|
 | GET | `/api/org/settings` | Admin | Policy and OIDC settings. Never returns client secrets. |
 | PATCH | `/api/org/settings` | Admin | Name, agent model, self-service, login policy, lifetimes, legacy key deadline, retention, public URL, and OIDC. |
-| POST | `/api/org/sso` | Unrestricted admin session | `{ issuer, clientId, clientSecretRef?, clientSecret?, allowedDomains?, scopes?, groupClaim?, groupMap? }`. Send at most one of the secret fields; a new issuer needs one. Omitted fields keep their value, and a first setup without a secret field uses the secret `SIGNET_OIDC_CLIENT_SECRET`. `409 settings_changed` if the SSO settings changed during the request. Never returns the secret. `PATCH /api/org/settings` replaces `oidc` as a whole instead. |
+| POST | `/api/org/sso` | Unrestricted admin session | `{ issuer, clientId, clientSecretRef?, clientSecret?, allowedDomains?, scopes?, groupClaim?, groupMap? }`. Send at most one of the secret fields; changing the issuer needs one. Omitted fields keep their value, and a first setup without a secret field uses the secret `SIGNET_OIDC_CLIENT_SECRET`. `409 settings_changed` if the SSO settings changed during the request. Never returns the secret. `PATCH /api/org/settings` replaces `oidc` as a whole instead. |
 
 When SSO is the only way to sign in (`requireSso: true` or `passwordLogin: false`),
-an active administrator must be linked to the configured issuer. A change that
-breaks this rule returns `409 sso_administrator_required` for settings, or
-`409 last_sso_administrator` for demoting or deactivating a person.
+an active administrator must be linked to the configured issuer.
+`409 sso_administrator_required` means a settings change would break this rule;
+`409 last_sso_administrator` means demoting or deactivating a person would.
 
 `publicUrl` must be an `https://` origin, or `http://` on a loopback host, with
 no credentials, path, query, or fragment (`400 invalid_public_url`). A stored

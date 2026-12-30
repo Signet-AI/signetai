@@ -9,7 +9,7 @@ This page lists what the knowledge graph stores, the operations that change it, 
 
 ### Entities
 
-An entity has a name, a type, an optional description, and a status of `active` or `archived`. Pinned entities are listed first, and every session start uses them.
+An entity has a name, a type, an optional description, and a status of `active` or `archived`. Pinned entities are listed first and are starting points for graph traversal at session start.
 
 Types: `person`, `project`, `system`, `tool`, `concept`, `skill`, `task`, `source`, `artifact`, `agent`, `policy`, `action`, `workflow`, `event`, `object_type`, `interface`, `observation`, `claim_slot`, `claim_value`, and `unknown`.
 
@@ -51,7 +51,7 @@ An assertion attributes a statement to a speaker without making it current truth
 
 ### Contradictions
 
-Signet records a contradiction when the wording of two active values in a slot conflicts, such as a negation or a pair of opposites. Constraints are not checked. The record is `active` while the conflict lasts, then `resolved`.
+Signet records a contradiction when the wording of two active values with the same aspect, group, and claim key conflicts, such as a negation or a pair of opposites. Constraints are not checked. The record is `active` while the conflict lasts, then `resolved`.
 
 ## Ontology Operations
 

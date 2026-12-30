@@ -28,7 +28,7 @@ After `signet login` on another device, these organization commands work: `org u
 
 ## Private host socket
 
-On Linux and macOS, commands run on the host reach the daemon through a private Unix socket. Without a login or API key there, you act as the host operator. The host operator cannot change settings, email, single sign-on, or key owners, or run an upgrade; sign in to the dashboard as an administrator for those. A remote target never uses the socket, and Windows has none.
+On Linux and macOS, commands run on the host can reach the daemon through a private Unix socket. Without a login or API key there, you act as the host operator. The host operator cannot change settings, email, single sign-on, or key owners, or run an upgrade; sign in to the dashboard as an administrator for those. A remote target never uses the socket, and Windows has none.
 
 `--socket <path>` selects a socket and fails if it is missing or unsafe. `--no-socket` uses TCP instead. If a command fails with `local_socket_unsafe`, check that you own the socket, that its mode is `0600`, and that its directory's mode is `0700`.
 
@@ -102,7 +102,7 @@ printf '%s' "$PW" | signet org password reset --password-stdin --non-interactive
 | `--json` | Print the result as JSON. |
 
 - Run it on the host as your OS user. It needs the [private socket](#private-host-socket).
-- It fails with `password_reset_requires_single_user` once a second account exists. Use [password reset by email](/organization/people/#password-reset-by-email) then.
+- It fails with `password_reset_requires_single_user` once a second account exists. Use [password reset by email](/organization/people/#password-reset-by-email) if available.
 - It signs out all of your sessions. API and connector keys keep working. Revoke them with `signet api-key revoke` if they may be exposed.
 
 ## `signet org users`
@@ -237,7 +237,7 @@ Pass at least one option. Numbers must be whole numbers.
 
 ## `signet org keys`
 
-Every API and connector key in the organization.
+List and manage API and connector keys.
 
 | Command | What it does |
 |---|---|
