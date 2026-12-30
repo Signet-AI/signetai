@@ -313,8 +313,7 @@ fn legacy_authority(
                     return Err(unauthorized());
                 }
             } else {
-                let scope: KeyScope = stored_json(text(&key, "scope_json"))?;
-                legacy_author_user_id = scope.user;
+                legacy_author_user_id = scope_user(text(&key, "scope_json"));
             }
             (
                 narrower(role, stored_role(text(&key, "role").as_deref())),
@@ -546,6 +545,11 @@ struct KeyScope {
     user: Option<String>,
     agent: Option<String>,
     project: Option<String>,
+}
+
+fn scope_user(stored: Option<String>) -> Option<String> {
+    let scope: serde_json::Value = serde_json::from_str(&stored?).ok()?;
+    scope.get("user")?.as_str().map(str::to_owned)
 }
 
 fn stored_json<T: serde::de::DeserializeOwned>(value: Option<String>) -> Result<T> {

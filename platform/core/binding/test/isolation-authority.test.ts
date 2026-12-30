@@ -384,6 +384,24 @@ describe("F5: a user API key's stored binding and projects bound the principal",
 	});
 });
 
+describe("a legacy API key's stored row outside an organization", () => {
+	test.each([
+		'{"agent":"agent-a","user":5}',
+		'{"agent":"agent-a","user":{"id":"u1"}}',
+		'{"agent":"agent-a","project":5}',
+		'{"agent":["agent-a"],"user":"u1"}',
+		"[]",
+		"not json",
+	])("scope %s does not refuse the key", (scope) => {
+		const { db, handle, exec } = workspace(false);
+		exec("UPDATE api_keys SET scope_json=? WHERE id='k-legacy'", scope);
+		const principal = legacy("k-legacy", { boundAgentId: "agent-a" });
+		expect(code(() => writeAs(handle, principal, "agent-a"))).toBe("ok");
+		expect(code(() => read(db, own(principal, "agent-a")))).toBe("ok");
+		expect(code(() => writeAs(handle, principal, "agent-b"))).toBe("agent_binding_conflict");
+	});
+});
+
 describe("principal fields are validated", () => {
 	test("empty allowed project entries are rejected", () => {
 		const { db, handle } = workspace(true);
