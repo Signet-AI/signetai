@@ -3,8 +3,8 @@ import { platform } from "node:os";
 import { confirm, select } from "../lib/prompts.js";
 import { LOOPBACK_HOST } from "@signet/core";
 import chalk from "chalk";
-import ora from "ora";
 import { getEmbeddingDimensions, readErr } from "./setup-shared.js";
+import { setupSpinner } from "./setup-terminal.js";
 
 const COMMAND_DETECTION_TIMEOUT_MS = 1000;
 const MACOS_COMMAND_PATHS: Readonly<Record<string, readonly string[]>> = {
@@ -266,7 +266,7 @@ export async function offerOllamaInstallFlow(
 			return false;
 		}
 
-		const spinner = ora("Installing Ollama with Homebrew...").start();
+		const spinner = setupSpinner("Installing Ollama with Homebrew...");
 		const result = await (opts.runCommand ?? runCommandWithOutput)(brewPath, ["install", "ollama"], {
 			env: { ...process.env },
 			timeout: 300000,
@@ -284,7 +284,7 @@ export async function offerOllamaInstallFlow(
 	}
 
 	if ((opts.currentPlatform ?? platform()) === "linux") {
-		const spinner = ora("Installing Ollama...").start();
+		const spinner = setupSpinner("Installing Ollama...");
 		const result = await (opts.runCommand ?? runCommandWithOutput)(
 			"sh",
 			["-c", "curl -fsSL https://ollama.com/install.sh | sh"],
@@ -370,7 +370,7 @@ function hasOllamaModel(models: string[], model: string): boolean {
 }
 
 async function pullOllamaModel(model: string): Promise<boolean> {
-	const spinner = ora(`Pulling ${model}...`).start();
+	const spinner = setupSpinner(`Pulling ${model}...`);
 	const result = await runCommandWithOutput("ollama", ["pull", model], {
 		env: { ...process.env },
 		timeout: 600000,

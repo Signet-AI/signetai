@@ -16,6 +16,7 @@ import chalk from "chalk";
 import ora from "ora";
 import { materializeEmbeddedAssetTree } from "../../../../platform/daemon/src/runtime/update/native-runtime-assets.js";
 import { readSetupCorePluginEnabled, writeSetupCorePluginRegistry } from "./setup-plugins.js";
+import { setupSpinner } from "./setup-terminal.js";
 
 export interface GraphiqDeps {
 	readonly agentsDir: string;
@@ -98,7 +99,7 @@ export async function ensureGraphiqInstalled(options: {
 		return null;
 	}
 
-	const spinner = ora("Installing GraphIQ...").start();
+	const spinner = setupSpinner("Installing GraphIQ...");
 	const result = await runCommand("bash", [script, "install"], {
 		env: {
 			GRAPHIQ_INSTALL_DIR: GRAPHIQ_DEFAULT_INSTALL_DIR,
