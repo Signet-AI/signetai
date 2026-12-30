@@ -360,7 +360,7 @@ async function performCanonicalCapture(
 					const { agentId, sessionKey, capturedAt: after } = snapshot;
 					const owner = await getDbOwnerForAccessor(accessor);
 					const waitingTurns =
-						snapshot.replaceSourceSnapshot && captureJobId && sessionKey && after
+						snapshot.replaceSourceSnapshot && snapshot.projection && captureJobId && sessionKey && after
 							? await dbOwnerWaitingLiveTurns(
 									owner,
 									{ action: "waiting-turns", agentId, sessionKey, after },

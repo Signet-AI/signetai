@@ -4110,6 +4110,14 @@ describe("transcript capture worker", () => {
 					transcriptPath: "signet-upload:test",
 					replaceSourceSnapshot: true,
 					captureJobId: "upload",
+					projection: {
+						writeSession: false,
+						endedAt: null,
+						capturedAt,
+						preserveExistingContent: false,
+						fromStoredContent: false,
+						index: false,
+					},
 				});
 				expect(
 					await upsertSessionTranscriptAsync(key, written?.covered ?? "", "codex", null, "agent-a", capturedAt),
@@ -4132,6 +4140,52 @@ describe("transcript capture worker", () => {
 			});
 			expect(count(readFileSync(canonicalTranscriptPath(dir, "codex"), "utf8"))).toBe(copies);
 		});
+
+	it("stores a queued live turn itself when the upload does not write its session", async () => {
+		const project = "/tmp/scratch";
+		const key = "scratch-upload";
+		const live = (userMessage: string) =>
+			enqueueLivePromptCapture({
+				author: { userId: null, credential: "local" },
+				basePath: dir,
+				agentId: "agent-a",
+				harness: "codex",
+				sessionKey: key,
+				project,
+				userMessage,
+			});
+		await live("start");
+		await runTranscriptCaptureOnce(getDbAccessor(), dir);
+		const capturedAt = new Date().toISOString();
+		await Bun.sleep(2);
+		await live("queued");
+		await getDbAccessor().withWriteTxAsync((db) =>
+			db.exec(
+				`INSERT INTO transcript_capture_jobs(id,agent_id,session_key,session_id,harness,transcript,source_identity,captured_at,created_at,updated_at,status) VALUES ('upload','agent-a','${key}','${key}','codex','','upload:test','${capturedAt}','${capturedAt}','${capturedAt}','completed')`,
+			),
+		);
+		await writeCanonicalTranscriptFromSnapshot({
+			basePath: dir,
+			agentId: "agent-a",
+			harness: "codex",
+			sessionKey: key,
+			sessionId: key,
+			project,
+			transcript: "User: start\nUser: queued\nAssistant: done",
+			capturedAt,
+			transcriptPath: "signet-upload:test",
+			replaceSourceSnapshot: true,
+			captureJobId: "upload",
+		});
+		await runTranscriptCaptureOnce(getDbAccessor(), dir);
+		expect(
+			await getDbAccessor().withReadDbAsync((db) =>
+				db
+					.prepare(`SELECT ${transcriptTextSql("t")} AS content FROM session_transcripts t WHERE session_key = ?`)
+					.get(key),
+			),
+		).toEqual({ content: "User: start\nUser: queued" });
+	});
 
 	it("stores the turns of a capture whose completion fails for good", async () => {
 		const key = "completion-fails";
