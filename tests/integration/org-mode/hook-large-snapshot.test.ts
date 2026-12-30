@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { open, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { storedTranscript } from "../../../platform/daemon/test-support/transcript-evidence";
 import { test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { resolveWorkspaceLayout } from "../../../platform/core/src/workspace-layout";
@@ -159,15 +160,10 @@ test("A21 captures a 100 MiB local transcript path without replacing the DB owne
 		assert.equal(after.pid, before.pid);
 		const db = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
 		try {
-			const row = db
-				.prepare(
-					"SELECT length(CAST(content AS BLOB)) AS bytes, substr(content, -13) AS tail FROM session_transcripts WHERE session_key = ?",
-				)
-				.get(sessionKey);
-			assert(row !== null && typeof row === "object");
-			const stored = record(row);
-			assert(Number(stored.bytes) > 100 * 1024 * 1024, `stored ${String(stored.bytes)} bytes`);
-			assert.equal(stored.tail, "LASTLOCALTURN");
+			const stored = storedTranscript(db, "session_key = ?", sessionKey) ?? "";
+			const bytes = Buffer.byteLength(stored);
+			assert(bytes > 100 * 1024 * 1024, `stored ${bytes} bytes`);
+			assert.equal(stored.slice(-13), "LASTLOCALTURN");
 		} finally {
 			db.close();
 		}
@@ -246,10 +242,11 @@ test("A21 a short-line local capture keeps the event loop responsive and stops w
 		assert(reads >= 20, `only ${reads} concurrent reads`);
 		const db = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
 		try {
-			const row = record(
-				db.prepare("SELECT content FROM session_transcripts WHERE session_key = ?").get("short-lines"),
+			assert.equal(
+				storedTranscript(db, "session_key = ?", "short-lines"),
+				raw.slice(0, -1),
+				"stored transcript differs from the canonical text",
 			);
-			assert.equal(row.content, raw.slice(0, -1), "stored transcript differs from the canonical text");
 		} finally {
 			db.close();
 		}

@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { join } from "node:path";
+import { storedTranscript, storedTranscripts } from "../../../platform/daemon/test-support/transcript-evidence";
 import { resolveWorkspaceLayout } from "../../../platform/core/src/workspace-layout";
 import {
 	bodyText,
@@ -208,14 +209,15 @@ test("the converting administrator reads conversion status and retries labeling 
 test("turns in the same sessions keep landing across convert, revert and convert again", async () => {
 	const daemon = await personalDaemon();
 	const database = resolveWorkspaceLayout(daemon.workspace).database;
-	const query = <T>(sql: string, ...args: string[]): T[] => {
+	const inDb = <T>(read: (db: Database) => T): T => {
 		const db = new Database(database, { readonly: true });
 		try {
-			return db.query(sql).all(...args) as T[];
+			return read(db);
 		} finally {
 			db.close();
 		}
 	};
+	const query = <T>(sql: string, ...args: string[]): T[] => inDb((db) => db.query(sql).all(...args) as T[]);
 	const sessions = [
 		["default", "personal-session"],
 		["default", "second-session"],
@@ -246,12 +248,7 @@ test("turns in the same sessions keep landing across convert, revert and convert
 			query("SELECT status, error FROM transcript_capture_jobs WHERE source_identity LIKE 'live-turns:%'"),
 		).toEqual([]);
 		for (const [agentId, sessionKey] of sessions) {
-			const content =
-				query<{ content: string }>(
-					"SELECT content FROM session_transcripts WHERE agent_id = ? AND session_key = ?",
-					agentId,
-					sessionKey,
-				)[0]?.content ?? "";
+			const content = inDb((db) => storedTranscript(db, "agent_id = ? AND session_key = ?", agentId, sessionKey)) ?? "";
 			for (const text of sent.filter((entry) => entry.endsWith(sessionKey))) expect(content).toContain(text);
 		}
 	};
@@ -346,14 +343,15 @@ function heldTurn(origin: string, bearer: string, body: Record<string, unknown>)
 test("a turn admitted under the organization just before revert lands, and the session stays usable locally", async () => {
 	const daemon = await personalDaemon();
 	const database = resolveWorkspaceLayout(daemon.workspace).database;
-	const query = <T>(sql: string, ...args: string[]): T[] => {
+	const inDb = <T>(read: (db: Database) => T): T => {
 		const db = new Database(database, { readonly: true });
 		try {
-			return db.query(sql).all(...args) as T[];
+			return read(db);
 		} finally {
 			db.close();
 		}
 	};
+	const query = <T>(sql: string, ...args: string[]): T[] => inDb((db) => db.query(sql).all(...args) as T[]);
 	const drained = () =>
 		until(
 			async () =>
@@ -405,10 +403,8 @@ test("a turn admitted under the organization just before revert lands, and the s
 		expect(
 			query("SELECT status, error FROM transcript_capture_jobs WHERE source_identity LIKE 'live-turns:%'"),
 		).toEqual([]);
-		const rows = query<{ content: string; speaker: string | null }>(
-			"SELECT content, speaker_user_id AS speaker FROM session_transcripts WHERE agent_id='default' AND session_key='seam-session'",
-		);
-		expect(rows.map((row) => row.speaker)).toEqual([null]);
+		const rows = inDb((db) => storedTranscripts(db, "agent_id='default' AND session_key='seam-session'"));
+		expect(rows.map((row) => row.speaker_user_id)).toEqual([null]);
 		const content = rows[0]?.content ?? "";
 		const order = [
 			"R17 seam turn admitted before the switch",

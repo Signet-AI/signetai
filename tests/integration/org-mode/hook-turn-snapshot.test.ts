@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { join } from "node:path";
+import { storedTranscripts, transcriptPlaces } from "../../../platform/daemon/test-support/transcript-evidence";
 import { OrgDaemon } from "./daemon";
 import { transitionTranscriptCaptureInTx } from "../../../platform/daemon/src/transcripts/capture/owner";
 import { initDbAccessor, getDbAccessor, closeDbAccessor } from "../../../platform/daemon/src/db/owner/accessor";
@@ -1379,12 +1380,13 @@ test("A21 upload ids cannot be replayed across session, principal, agent or harn
 		);
 		const db = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
 		try {
+			const denied = "(session_key = 'replay-b' OR (agent_id = ? AND session_key = 'replay-a'))";
 			assert.deepEqual(
-				db
-					.prepare(
-						"SELECT COUNT(*) AS count FROM session_transcripts WHERE (session_key = 'replay-b' OR (agent_id = ? AND session_key = 'replay-a')) AND length(content) > 0",
-					)
-					.get(bob.agentId),
+				storedTranscripts(db, denied, bob.agentId).filter((row) => row.content.length > 0),
+				[],
+			);
+			assert.deepEqual(
+				db.prepare(`SELECT COUNT(*) AS count FROM session_transcript_turns WHERE ${denied}`).get(bob.agentId),
 				{ count: 0 },
 			);
 		} finally {
@@ -1466,6 +1468,9 @@ test("A21 hidden context stays out of live tables and hook paths stay host-local
 				}
 			}
 			assert.deepEqual(found, []);
+			assert.notDeepEqual(transcriptPlaces(db, "visible"), []);
+			assert.deepEqual(transcriptPlaces(db, "HIDDENCANARY777"), []);
+			assert.deepEqual(transcriptPlaces(db, "HIDDENCANARY888"), []);
 		} finally {
 			db.close();
 		}
