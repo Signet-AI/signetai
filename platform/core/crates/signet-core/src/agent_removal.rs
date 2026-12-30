@@ -18,9 +18,7 @@ const TRANSCRIPT_PROJECTION: &str =
     "source_kind IN ('transcript','summary','compaction','manifest')";
 const ARTIFACT_SESSION_KEY: &str = "COALESCE(NULLIF(session_key,''),session_id)";
 mod transcript_batch;
-use transcript_batch::{
-    TRANSCRIPT_READY, TRANSCRIPT_ROWS, purge_transcript_batch, transcript_batch_limit,
-};
+use transcript_batch::{TRANSCRIPT_CURSOR, TRANSCRIPT_ROWS, purge_transcript_batch};
 
 const LEGACY_PURGE_COUNTS: &[(&str, &str, &str)] = &[
     ("fts_shard_keys", "fts_shard_keys", "agent_id=?1"),
@@ -503,11 +501,13 @@ fn exact_progress(
 
 fn authorize_next(tx: &mut Tx<'_>, permit: &Permit, input: &NextAgentPurgePayload) -> Result<()> {
     if !(1..=500).contains(&input.page.limit)
-        || input
-            .page
-            .cursor
-            .as_ref()
-            .is_some_and(|value| value.strip_prefix("source:").unwrap_or(value).len() > 4096)
+        || input.page.cursor.as_ref().is_some_and(|value| {
+            if value.starts_with(TRANSCRIPT_CURSOR) {
+                value.len() > 32_768
+            } else {
+                value.strip_prefix("source:").unwrap_or(value).len() > 4096
+            }
+        })
     {
         return Err(Error::Invalid("Invalid agent purge page".into()));
     }
@@ -528,10 +528,11 @@ fn next_purge(
     match status.phase {
         PurgePhase::Fenced => count_legacy_purge_page(tx, permit, status, input.page.limit),
         PurgePhase::Transcripts => {
-            if let Some(limit) = transcript_batch_limit(status.cursor.as_deref()) {
-                return purge_transcript_batch(tx, permit, status, limit, None);
-            }
-            if status.cursor.as_deref() == Some(TRANSCRIPT_READY) {
+            if status
+                .cursor
+                .as_deref()
+                .is_some_and(|cursor| cursor.starts_with(TRANSCRIPT_CURSOR))
+            {
                 return purge_transcript_batch(
                     tx,
                     permit,
@@ -556,16 +557,6 @@ fn next_purge(
                     "transcripts",
                     PurgePhase::Transcripts,
                     session,
-                    None,
-                )
-            } else if let Some(session) = journal_capture_only_erasure(tx, permit, id)? {
-                set_progress(
-                    tx,
-                    permit,
-                    status,
-                    "transcripts",
-                    PurgePhase::Transcripts,
-                    Some(session),
                     None,
                 )
             } else {
@@ -727,66 +718,6 @@ fn increment_legacy_count(tx: &mut Tx<'_>, job: &str, name: &str, count: usize) 
     Ok(())
 }
 
-fn journal_capture_only_erasure(
-    tx: &mut Tx<'_>,
-    permit: &Permit,
-    agent: &str,
-) -> Result<Option<String>> {
-    let rows = tx.query(
-        "SELECT id,harness,project,audit_path,COALESCE(NULLIF(trim(session_key),''),trim(session_id)) AS session_key
-         FROM transcript_capture_jobs WHERE agent_id=?1 ORDER BY id LIMIT 1",
-        Params::Positional(&[agent.into()]),
-    )?;
-    if rows.is_empty() {
-        return Ok(None);
-    }
-    let id = rows
-        .first("id")
-        .and_then(Value::as_str)
-        .ok_or(Error::AuthorityChanged)?;
-    let session = rows
-        .first("session_key")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .ok_or(Error::AuthorityChanged)?;
-    let session = session.strip_prefix("session:").unwrap_or(session);
-    if session.is_empty() || session.len() > 4096 || session.starts_with("session:") {
-        return Err(Error::Conflict(
-            "Capture-only evidence has no canonical session".into(),
-        ));
-    }
-    let receipt = tx.query(
-        "INSERT INTO session_transcript_deletions(agent_id,session_key,watermark,harness,project,hard,ended,phase,counts)
-         VALUES (?1,?2,?3,?4,?5,1,1,'files',json_object('captureJobs',1))
-         ON CONFLICT(agent_id,session_key) DO UPDATE SET phase='files',receipt_generation=generation,hard=1,blocked=1,ended=1,
-         counts=json_set(counts,'$.captureJobs',COALESCE(json_extract(counts,'$.captureJobs'),0)+1)
-         WHERE phase='complete' RETURNING receipt_generation",
-        Params::Positional(&[agent.into(),session.into(),permit.now().into(),rows.first("harness").cloned().unwrap_or(Value::Null),rows.first("project").cloned().unwrap_or(Value::Null)]),
-    )?;
-    let generation = receipt
-        .first("receipt_generation")
-        .and_then(Value::as_i64)
-        .ok_or(Error::AuthorityChanged)?;
-    if let Some(path) = rows.first("audit_path").and_then(Value::as_str) {
-        tx.execute(
-            "INSERT INTO session_transcript_delete_files(agent_id,session_key,generation,path) VALUES (?1,?2,?3,?4)
-             ON CONFLICT(agent_id,session_key,generation,path) DO UPDATE SET done=0,checkpoint=NULL",
-            Params::Positional(&[agent.into(),session.into(),generation.into(),path.into()]),
-        )?;
-    }
-    if tx
-        .execute(
-            "DELETE FROM transcript_capture_jobs WHERE id=?1 AND agent_id=?2",
-            Params::Positional(&[id.into(), agent.into()]),
-        )?
-        .changes
-        != 1
-    {
-        return Err(Error::AuthorityChanged);
-    }
-    Ok(Some(session.into()))
-}
-
 fn canonical_artifact_session() -> String {
     format!(
         "CASE WHEN {ARTIFACT_SESSION_KEY} GLOB 'session:*' THEN substr({ARTIFACT_SESSION_KEY},9) ELSE {ARTIFACT_SESSION_KEY} END"
@@ -866,9 +797,13 @@ fn acknowledge_artifact(
 ) -> Result<PurgeProgress> {
     let status = exact_progress(tx, permit, &input.job_id, input.generation)?;
     if matches!(status.phase, PurgePhase::Transcripts) {
-        let limit =
-            transcript_batch_limit(status.cursor.as_deref()).ok_or(Error::AuthorityChanged)?;
-        return purge_transcript_batch(tx, permit, status, limit, Some(&input.removed_artifacts));
+        return purge_transcript_batch(
+            tx,
+            permit,
+            status,
+            TRANSCRIPT_ROWS,
+            Some(&input.removed_artifacts),
+        );
     }
     if input.removed_artifacts.len() != 1 {
         return Err(Error::AuthorityChanged);

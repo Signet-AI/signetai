@@ -193,7 +193,7 @@ async function runAgentPurge(checkpoint: NativePurgeCheckpoint, shouldStop: () =
 					{ operation: finish, lane: "maintenance", deadlineMs: ack.deadlineMs },
 				).result;
 				cursor = committed.cursor;
-			} else if (phase === "transcripts" && cursor !== null && cursor !== "purge-transcripts/v1:ready") {
+			} else if (phase === "transcripts" && cursor !== null && !cursor.startsWith("purge-transcripts/v2:")) {
 				await retireAgentTranscript(
 					{
 						agentId,

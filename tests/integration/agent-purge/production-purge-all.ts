@@ -388,14 +388,15 @@ try {
 			read
 				.prepare("SELECT job_id, generation, phase, cursor FROM agent_purge_progress WHERE agent_id='victim'")
 				.get<{ job_id: string; generation: number; phase: string; cursor: string | null }>();
-		const progress = await until("first transcript erased; second transcript checkpointed", () => {
+		const progress = await until("file page committed before transcript rows are erased", () => {
 			const p = status();
 			const remaining = read
 				.prepare("SELECT session_key FROM session_transcripts WHERE agent_id='victim' ORDER BY session_key")
 				.all();
 			return p?.phase === "transcripts" &&
-				p.cursor === "b-second" &&
-				!remaining.some((row) => row.session_key === "a-first")
+				p.cursor?.startsWith("purge-transcripts/v2:") &&
+				remaining.some((row) => row.session_key === "a-first") &&
+				remaining.some((row) => row.session_key === "b-second")
 				? p
 				: undefined;
 		});

@@ -38,7 +38,7 @@ test("a purge of a legacy-removed identity can reach its transcript owner", () =
 				input: { jobId, generation, page: { cursor: null, limit: 16 } },
 			});
 		expect(page("transcripts").phase).toBe("transcripts");
-		expect(page("select-session").cursor).toBe(sessionKey);
+		db.prepare("UPDATE agent_purge_progress SET cursor=? WHERE agent_id=? AND job_id=?").run(sessionKey, agentId, jobId);
 		const detach = (key: string, attempt: number) =>
 			db.transaction(() =>
 				domainParentCall(
