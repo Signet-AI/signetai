@@ -183,7 +183,12 @@ test.each(["uploading", "sealed", "pending", "processing", "failed", "deferred"]
 		if (state === "uploading" || state === "sealed") await declareUpload(state, "session:s");
 		else await addUploadJob(state);
 		expect(await w.next()).toBeUndefined();
-		expect(await readConversionStatus(w.owner, null)).toEqual({ remaining: 1, refused: {}, waitingForDisk: null });
+		expect(await readConversionStatus(w.owner, null)).toEqual({
+			remaining: 1,
+			refused: {},
+			copies: { remaining: 0, kept: {} },
+			waitingForDisk: null,
+		});
 		await endUpload();
 		await w.run("UPDATE transcript_capture_jobs SET status='completed' WHERE id='job'");
 		expect(await w.convert()).toBe("converted");
