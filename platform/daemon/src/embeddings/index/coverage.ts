@@ -156,6 +156,7 @@ export function countAllUnembeddedMemories(db: ReadDb): number {
 		db,
 		`SELECT COUNT(*) AS n FROM memories m
 		 WHERE m.is_deleted = 0
+		   AND NOT EXISTS (SELECT 1 FROM agent_purge_progress p WHERE p.agent_id=m.agent_id)
 		   AND NOT EXISTS (
 		     SELECT 1 FROM embeddings e
 		     WHERE e.source_type = 'memory' AND e.source_id = m.id
@@ -176,6 +177,7 @@ export function listAllUnembeddedMemories(
 				0 AS knownCrossAgentHashConflict
 			 FROM memories m
 			 WHERE m.is_deleted = 0
+			   AND NOT EXISTS (SELECT 1 FROM agent_purge_progress p WHERE p.agent_id=m.agent_id)
 			   ${backoff.clause}
 			   AND NOT EXISTS (
 			     SELECT 1 FROM embeddings e

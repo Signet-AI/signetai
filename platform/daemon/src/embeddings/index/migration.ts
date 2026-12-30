@@ -39,6 +39,7 @@ import { awaitEmbeddingProviderAvailable } from "../../inference/embeddings/circ
 
 const STAGING_VECTOR_TABLE = "vec_embeddings_staging";
 const ACTIVE_VECTOR_TABLE = "vec_embeddings";
+const MIGRATION_ELIGIBLE = "NOT EXISTS (SELECT 1 FROM agent_purge_progress p WHERE p.agent_id=e.agent_id)";
 const VECTOR_REBUILD_BATCH_SIZE = 50;
 const VECTOR_REBUILD_RETRY_DELAY_MS = 100;
 const MAX_VECTOR_REBUILD_RETRIES_WITHOUT_CANCELLATION = 3;
@@ -136,7 +137,7 @@ function migrationFailureCount(db: ReadDb, targetFingerprint: string | undefined
 		(
 			db
 				.prepare(
-					"SELECT COUNT(*) AS n FROM embedding_index_failures f INNER JOIN embeddings e ON e.content_hash = f.content_hash AND e.source_type IS f.source_type AND e.source_id IS f.source_id AND e.agent_id IS f.agent_id WHERE f.target_fingerprint = ? AND f.retry_policy = 'quarantined'",
+					`SELECT COUNT(*) AS n FROM embedding_index_failures f INNER JOIN embeddings e ON e.content_hash = f.content_hash AND e.source_type IS f.source_type AND e.source_id IS f.source_id AND e.agent_id IS f.agent_id WHERE f.target_fingerprint = ? AND f.retry_policy = 'quarantined' AND ${MIGRATION_ELIGIBLE}`,
 				)
 				.get(targetFingerprint) as { n: number } | undefined
 		)?.n ?? 0
@@ -601,7 +602,12 @@ export function stagingCoverage(
 	dimensions: number,
 	targetFingerprint?: string,
 ): EmbeddingMigrationCoverage {
-	const active = (db.prepare("SELECT COUNT(*) AS n FROM embeddings").get() as { n: number } | undefined)?.n ?? 0;
+	const active =
+		(
+			db.prepare(`SELECT COUNT(*) AS n FROM embeddings e WHERE ${MIGRATION_ELIGIBLE}`).get() as
+				| { n: number }
+				| undefined
+		)?.n ?? 0;
 	const staged =
 		(db.prepare("SELECT COUNT(*) AS n FROM embeddings_staging").get() as { n: number } | undefined)?.n ?? 0;
 	const missing =
@@ -610,7 +616,7 @@ export function stagingCoverage(
 				.prepare(
 					`SELECT COUNT(*) AS n FROM embeddings e
 				 LEFT JOIN embeddings_staging s ON s.content_hash = e.content_hash AND s.source_type IS e.source_type AND s.source_id IS e.source_id AND s.agent_id IS e.agent_id AND s.compartment_id IS e.compartment_id
-				 WHERE s.id IS NULL`,
+				 WHERE s.id IS NULL AND ${MIGRATION_ELIGIBLE}`,
 				)
 				.get() as { n: number } | undefined
 		)?.n ?? 0;
@@ -644,7 +650,7 @@ async function ownerStagingCoverage(
 		(
 			await ownerReadOne<{ readonly n: number }>(
 				owner,
-				"SELECT COUNT(*) AS n FROM embeddings",
+				`SELECT COUNT(*) AS n FROM embeddings e WHERE ${MIGRATION_ELIGIBLE}`,
 				[],
 				ownerMaintenanceOptions("embedding-index.coverage"),
 			)
@@ -662,7 +668,7 @@ async function ownerStagingCoverage(
 		(
 			await ownerReadOne<{ readonly n: number }>(
 				owner,
-				"SELECT COUNT(*) AS n FROM embeddings e LEFT JOIN embeddings_staging s ON s.content_hash = e.content_hash AND s.source_type IS e.source_type AND s.source_id IS e.source_id AND s.agent_id IS e.agent_id AND s.compartment_id IS e.compartment_id WHERE s.id IS NULL",
+				`SELECT COUNT(*) AS n FROM embeddings e LEFT JOIN embeddings_staging s ON s.content_hash = e.content_hash AND s.source_type IS e.source_type AND s.source_id IS e.source_id AND s.agent_id IS e.agent_id AND s.compartment_id IS e.compartment_id WHERE s.id IS NULL AND ${MIGRATION_ELIGIBLE}`,
 				[],
 				ownerMaintenanceOptions("embedding-index.coverage"),
 			)
@@ -684,7 +690,7 @@ async function ownerStagingCoverage(
 					owner,
 					`SELECT COUNT(*) AS n FROM embedding_index_failures f
 					 INNER JOIN embeddings e ON e.content_hash = f.content_hash AND e.source_type IS f.source_type AND e.source_id IS f.source_id AND e.agent_id IS f.agent_id
-					 WHERE f.target_fingerprint = ? AND f.retry_policy = 'quarantined'`,
+					 WHERE f.target_fingerprint = ? AND f.retry_policy = 'quarantined' AND ${MIGRATION_ELIGIBLE}`,
 					[targetFingerprint],
 					ownerMaintenanceOptions("embedding-index.coverage"),
 				)
@@ -823,7 +829,7 @@ async function stageEmbeddingBatchThroughOwner(input: {
 		input.owner,
 		`SELECT e.id, e.compartment_id, e.content_hash, e.source_type, e.source_id, e.chunk_text, e.agent_id
 		 FROM embeddings e LEFT JOIN embeddings_staging s ON s.content_hash = e.content_hash AND s.source_type IS e.source_type AND s.source_id IS e.source_id AND s.agent_id IS e.agent_id AND s.compartment_id IS e.compartment_id
-		 WHERE (s.id IS NULL OR s.dimensions != ?)${failureFilter}
+		 WHERE (s.id IS NULL OR s.dimensions != ?) AND ${MIGRATION_ELIGIBLE}${failureFilter}
 		 ORDER BY e.created_at ASC LIMIT ?`,
 		hasFailures ? [profile.dimensions, profile.fingerprint, input.batchSize] : [profile.dimensions, input.batchSize],
 		ownerMaintenanceOptions("embedding-index.stage.read", input.batchSize),
@@ -948,7 +954,7 @@ export async function stageEmbeddingBatch(input: {
 					`SELECT e.id, e.compartment_id, e.content_hash, e.source_type, e.source_id, e.chunk_text, e.agent_id
 				 FROM embeddings e
 				 LEFT JOIN embeddings_staging s ON s.content_hash = e.content_hash AND s.source_type IS e.source_type AND s.source_id IS e.source_id AND s.agent_id IS e.agent_id AND s.compartment_id IS e.compartment_id
-				 WHERE (s.id IS NULL OR s.dimensions != ?)
+				 WHERE (s.id IS NULL OR s.dimensions != ?) AND ${MIGRATION_ELIGIBLE}
 				 ${failureFilter}
 				 ORDER BY e.created_at ASC
 				 LIMIT ?`,

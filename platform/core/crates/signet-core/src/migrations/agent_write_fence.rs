@@ -136,7 +136,9 @@ pub(super) fn install(conn: &mut dyn Connection) -> Result<()> {
             } else {
                 format!("({changed}) AND ")
             };
-            let fence = if table == "agents" {
+            let fence = if table == "agents"
+                || (action == "insert" && matches!(table, "embeddings" | "embeddings_staging"))
+            {
                 "agent_purge_progress"
             } else {
                 VIEW

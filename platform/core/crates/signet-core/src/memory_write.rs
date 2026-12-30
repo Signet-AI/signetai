@@ -294,7 +294,8 @@ pub(crate) fn repair_embeddings(
         return Ok(result);
     }
     for item in &input.items {
-        let row = tx.query("SELECT version,project,compartment_id FROM memories WHERE id=?1 AND agent_id=?2 AND content=?3 AND content_hash IS ?4 AND is_deleted=0", Params::Positional(&[
+        let row = tx.query("SELECT version,project,compartment_id FROM memories m WHERE id=?1 AND agent_id=?2 AND content=?3 AND content_hash IS ?4 AND is_deleted=0
+            AND NOT EXISTS(SELECT 1 FROM agent_purge_progress p WHERE p.agent_id=m.agent_id)", Params::Positional(&[
             item.id.as_str().into(),item.agent_id.as_str().into(),item.content.as_str().into(),text(item.content_hash.as_deref()),
         ]))?;
         let Some(version) = row_int(&row, "version").and_then(|v| u64::try_from(v).ok()) else {
@@ -307,14 +308,6 @@ pub(crate) fn repair_embeddings(
             compartment_id: row_int(&row, "compartment_id"),
             session_key: None,
         };
-        let permit = crate::domain_authority::authorize_write_in_tx(
-            tx,
-            DomainOperation::ApplyMemoryEmbedding,
-            &DomainWriteHeader {
-                target: DomainTarget::Agent { scope },
-                ..header.clone()
-            },
-        )?;
         let hash = item.content_hash.clone().unwrap_or_else(|| {
             crate::normalization::normalize_and_hash_content(item.content.clone()).content_hash
         });
@@ -323,7 +316,8 @@ pub(crate) fn repair_embeddings(
         }
         let settlement = apply_embedding_with_writer(
             tx,
-            &permit,
+            &scope,
+            &header.now,
             &ApplyMemoryEmbeddingPayload {
                 items: vec![EmbeddingUpdate {
                     memory: MemoryVersion {
@@ -339,7 +333,7 @@ pub(crate) fn repair_embeddings(
                 }],
             },
             EmbeddingWriter {
-                compartment: permit.scope()?.compartment_id,
+                compartment: scope.compartment_id,
                 user: None,
                 audience: None,
                 local: true,
@@ -348,7 +342,7 @@ pub(crate) fn repair_embeddings(
             },
         )?;
         if settlement.written == 1 {
-            prune_replaced_memory_embeddings(tx, &permit, &item.id)?;
+            prune_replaced_memory_embeddings(tx, &scope, &item.id)?;
             result.count += 1;
             result.successful.push(RepairedEmbedding {
                 id: item.id.clone(),
@@ -462,7 +456,8 @@ pub(crate) fn stage_embeddings_in_tx(
         MaintenanceProjection::EmbeddingsStaging => "vec_embeddings_staging",
     };
     if input.items.is_empty() {
-        let rows = tx.query("SELECT s.id FROM embeddings_staging s WHERE NOT EXISTS (SELECT 1 FROM embeddings e WHERE e.content_hash=s.content_hash AND e.source_type IS s.source_type AND e.source_id IS s.source_id AND e.agent_id IS s.agent_id AND e.compartment_id IS s.compartment_id) ORDER BY s.id LIMIT 128", Params::None)?;
+        let rows = tx.query("SELECT s.id FROM embeddings_staging s WHERE EXISTS (SELECT 1 FROM agent_purge_progress p WHERE p.agent_id=s.agent_id)
+            OR NOT EXISTS (SELECT 1 FROM embeddings e WHERE e.content_hash=s.content_hash AND e.source_type IS s.source_type AND e.source_id IS s.source_id AND e.agent_id IS s.agent_id AND e.compartment_id IS s.compartment_id) ORDER BY s.id LIMIT 128", Params::None)?;
         let ids = row_ids(&rows)?;
         crate::isolation_shards::delete_projection_vectors_in_tx(tx, &ids, &projection)?;
         tx.execute(
@@ -475,18 +470,12 @@ pub(crate) fn stage_embeddings_in_tx(
     }
     let mut changed = 0;
     for item in &input.items {
-        let scope = DomainScope {
-            agent_id: item.agent_id.clone(),
-            project: None,
-            compartment_id: item.compartment_id,
-            session_key: None,
-        };
-        crate::domain_authority::require_writable_agent_in_tx(tx, &scope)?;
         let blob = vector_blob(&item.vector);
         let row = tx.query("INSERT INTO embeddings_staging(id,content_hash,vector,dimensions,source_type,source_id,chunk_text,created_at,agent_id,compartment_id)
             SELECT COALESCE((SELECT s.id FROM embeddings_staging s WHERE s.content_hash=e.content_hash AND s.source_type=e.source_type AND s.source_id=e.source_id AND s.agent_id=e.agent_id AND s.compartment_id IS e.compartment_id ORDER BY s.id LIMIT 1),e.id),
             e.content_hash,?9,?10,e.source_type,e.source_id,e.chunk_text,?8,e.agent_id,e.compartment_id FROM embeddings e
             WHERE e.id=?1 AND e.agent_id=?2 AND e.compartment_id IS ?3 AND e.source_type=?4 AND e.source_id=?5 AND e.content_hash=?6 AND e.chunk_text=?7
+              AND NOT EXISTS (SELECT 1 FROM agent_purge_progress p WHERE p.agent_id=e.agent_id)
             ON CONFLICT(id) DO UPDATE SET vector=excluded.vector,dimensions=excluded.dimensions,chunk_text=excluded.chunk_text,created_at=excluded.created_at
             WHERE embeddings_staging.agent_id IS excluded.agent_id AND embeddings_staging.compartment_id IS excluded.compartment_id
               AND embeddings_staging.source_id IS excluded.source_id AND embeddings_staging.source_type IS excluded.source_type
@@ -509,9 +498,8 @@ pub(crate) fn stage_embeddings_in_tx(
     Ok(ChangedRows { changed })
 }
 
-fn prune_replaced_memory_embeddings(tx: &mut Tx<'_>, permit: &Permit, id: &str) -> Result<()> {
+fn prune_replaced_memory_embeddings(tx: &mut Tx<'_>, scope: &DomainScope, id: &str) -> Result<()> {
     use crate::maintenance_contract::MaintenanceVectorStore;
-    let scope = permit.scope()?;
     let binding = crate::isolation_index_profile::active_index_in_tx(tx)?;
     let projection = binding.bound_projection(&MaintenanceVectorStore::Embeddings);
     let rows = tx.query(&format!("SELECT e.id FROM embeddings e JOIN memories m ON m.id=e.source_id AND m.agent_id=e.agent_id AND m.compartment_id IS e.compartment_id
@@ -605,7 +593,8 @@ fn apply_embedding(
     let authority = permit.principal().ok_or(Error::AuthorityChanged)?;
     apply_embedding_with_writer(
         tx,
-        permit,
+        permit.scope()?,
+        permit.now(),
         input,
         EmbeddingWriter {
             compartment: permit.scope()?.compartment_id,
@@ -620,13 +609,13 @@ fn apply_embedding(
 
 fn apply_embedding_with_writer(
     tx: &mut Tx<'_>,
-    permit: &Permit,
+    scope: &DomainScope,
+    now: &str,
     input: &ApplyMemoryEmbeddingPayload,
     mut writer: EmbeddingWriter<'_>,
 ) -> Result<MemoryEmbeddingResult> {
     use crate::compartments::EmbeddingProjection;
     use crate::maintenance_contract::{MaintenanceProjection, MaintenanceVectorStore};
-    let scope = permit.scope()?;
     let mut result = MemoryEmbeddingResult {
         written: 0,
         selected: input.items.len() as u64,
@@ -722,7 +711,7 @@ fn apply_embedding_with_writer(
                 scope.project.as_deref().map_or(Value::Null, Value::from),
                 nullable_compartment(writer.compartment),
                 Value::Integer(i64::from(writer.local)),
-                Value::Blob(blob.clone()), Value::Integer(item.vector.len() as i64), permit.now().into(),
+                Value::Blob(blob.clone()), Value::Integer(item.vector.len() as i64), now.into(),
                 text(writer.user),text(writer.document),
             ]),
         )?;
@@ -735,7 +724,7 @@ fn apply_embedding_with_writer(
             projection: Some(base),
             vector: Some(&blob),
             skip_stale_dimensions: false,
-            now: permit.now(),
+            now,
             principal_user_id: writer.audience,
         };
         if let Some(deferred) = writer.defer_projection.as_deref_mut() {
@@ -1349,7 +1338,8 @@ pub fn write_document_memory_in_tx(
         if authorize_apply_embedding(tx, &live, &input).is_ok() {
             revision.embedded = apply_embedding_with_writer(
                 tx,
-                &live,
+                live.scope()?,
+                live.now(),
                 &input,
                 EmbeddingWriter {
                     compartment,

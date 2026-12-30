@@ -505,27 +505,35 @@ test("staging settles only the witnessed source vector under the current staging
 		db.prepare(
 			"INSERT INTO embeddings(id,content_hash,vector,dimensions,source_type,source_id,chunk_text,agent_id,created_at) VALUES('base','hash',zeroblob(12),3,'source_chunk','source:chunk','text','default',?)",
 		).run(now);
-		const stage = (agentId: string, witness = profileId) =>
+		db.prepare("INSERT INTO agents(id,name,created_at,updated_at) VALUES('archived','Archived',?,?)").run(now, now);
+		db.prepare(
+			"INSERT INTO embeddings(id,content_hash,vector,dimensions,source_type,source_id,chunk_text,agent_id,created_at) VALUES('archive-base','hash',zeroblob(12),3,'source_chunk','source:chunk','text','archived',?)",
+		).run(now);
+		db.prepare("UPDATE agents SET archived_at=? WHERE id='archived'").run(now);
+		const stage = (agentId: string, witness = profileId, activeId: string | null = "base") =>
 			domainCall(handle, "memory.stageEmbeddings", {
-				...header(`stage-vector-${agentId}-${witness === profileId}`),
+				...header(crypto.randomUUID()),
 				target: { kind: "workspace" },
 				input: {
 					profileId: witness,
 					model: "test-model",
 					dimensions: 3,
 					slot: "staging",
-					items: [
-						{
-							activeId: "base",
-							agentId,
-							compartmentId: null,
-							sourceType: "source_chunk",
-							sourceId: "source:chunk",
-							contentHash: "hash",
-							chunkText: "text",
-							vector: [0, 1, 0],
-						},
-					],
+					items:
+						activeId === null
+							? []
+							: [
+									{
+										activeId,
+										agentId,
+										compartmentId: null,
+										sourceType: "source_chunk",
+										sourceId: "source:chunk",
+										contentHash: "hash",
+										chunkText: "text",
+										vector: [0, 1, 0],
+									},
+								],
 				},
 			});
 		expect(stage("other")).toMatchObject({ changed: 0 });
@@ -541,6 +549,18 @@ test("staging settles only the witnessed source vector under the current staging
 				vector: "000000000000803F00000000",
 			},
 		]);
+		expect(db.prepare("SELECT count(*) n FROM vec_embeddings_staging").get()).toEqual({ n: 1 });
+		expect(stage("archived", profileId, "archive-base")).toEqual({ changed: 1 });
+		expect(db.prepare("SELECT agent_id FROM embeddings_staging WHERE id='archive-base'").get()).toEqual({
+			agent_id: "archived",
+		});
+		expect(db.prepare("SELECT count(*) n FROM vec_embeddings_staging").get()).toEqual({ n: 2 });
+		db.prepare(
+			"INSERT INTO agent_purge_progress(agent_id,job_id,generation,phase,updated_at) VALUES('archived','purge-fixture',1,'fenced',?)",
+		).run(now);
+		expect(stage("archived", profileId, "archive-base")).toEqual({ changed: 0 });
+		expect(stage("archived", profileId, null)).toEqual({ changed: 1 });
+		expect(db.prepare("SELECT id FROM embeddings_staging").all()).toEqual([{ id: "base" }]);
 		expect(db.prepare("SELECT count(*) n FROM vec_embeddings_staging").get()).toEqual({ n: 1 });
 	} finally {
 		handle.close();
@@ -561,8 +581,13 @@ test("repair vectors use the active profile and cannot cross the selected agent"
 		db.prepare(
 			"INSERT INTO memories(id,type,content,content_hash,agent_id,created_at,updated_at) VALUES('repair-target','fact','legacy content',NULL,'default',?,?)",
 		).run(now, now);
+		db.prepare("INSERT INTO agents(id,name,created_at,updated_at) VALUES('archived','Archived',?,?)").run(now, now);
+		db.prepare(
+			"INSERT INTO memories(id,type,content,content_hash,agent_id,created_at,updated_at) VALUES('archive-target','fact','archived content',NULL,'archived',?,?)",
+		).run(now, now);
+		db.prepare("UPDATE agents SET archived_at=? WHERE id='archived'").run(now);
 		db.exec("BEGIN IMMEDIATE");
-		const repair = (agentId: string, profileId: string, leaseId?: string) =>
+		const repair = (agentId: string, profileId: string, leaseId?: string, includeArchived = false) =>
 			db.core("domain.parent", {
 				header: { ...header("repair-vector"), target: { kind: "workspace" } },
 				operation: {
@@ -572,7 +597,20 @@ test("repair vectors use the active profile and cannot cross the selected agent"
 						model: "test-model",
 						dimensions: 3,
 						leaseId,
-						items: [{ id: "repair-target", agentId, content: "legacy content", contentHash: null, vector: [1, 0, 0] }],
+						items: [
+							...(includeArchived
+								? [
+										{
+											id: "archive-target",
+											agentId: "archived",
+											content: "archived content",
+											contentHash: null,
+											vector: [1, 0, 0],
+										},
+									]
+								: []),
+							{ id: "repair-target", agentId, content: "legacy content", contentHash: null, vector: [1, 0, 0] },
+						],
 					},
 				},
 			});
@@ -582,9 +620,15 @@ test("repair vectors use the active profile and cannot cross the selected agent"
 		expect(db.prepare("SELECT content_hash FROM memories WHERE id='repair-target'").get()).toEqual({
 			content_hash: null,
 		});
-		expect(repair("default", profile)).toMatchObject({
-			count: 1,
-			successful: [{ id: "repair-target", contentHash: expect.any(String) }],
+		expect(repair("default", profile, undefined, true)).toMatchObject({
+			count: 2,
+			successful: [
+				{ id: "archive-target", contentHash: expect.any(String) },
+				{ id: "repair-target", contentHash: expect.any(String) },
+			],
+		});
+		expect(db.prepare("SELECT agent_id FROM embeddings WHERE source_id='archive-target'").get()).toEqual({
+			agent_id: "archived",
 		});
 		const row = db
 			.prepare(
