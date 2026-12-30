@@ -542,10 +542,11 @@ export function startMaintenanceWorker(
 
 		const cycle = doTick().then(async (result) => {
 			if (!startupTurnCleanup) await cleanTranscriptTurns();
-			await forgetDeletedWords().catch((error) =>
-				logger.warn("maintenance", "Deleted words stay in the turn index", { error: String(error) }),
-			);
-			await reclaimFreePages();
+			try {
+				await forgetDeletedWords();
+			} finally {
+				await reclaimFreePages();
+			}
 			return result;
 		});
 		inFlight = cycle;

@@ -503,9 +503,10 @@ describe("maintenance-worker", () => {
 				expect(await stored()).toEqual(rows);
 				const before = await free();
 				expect(before).toBeGreaterThan(1000);
-				const result = await handle.tick();
+				const cycle = handle.tick();
+				if (stalled) await expect(cycle).rejects.toThrow("fts_merge_stalled");
+				else expect((await cycle).recommendations).toEqual([]);
 				handle.stop();
-				expect(result.recommendations).toEqual([]);
 				expect(await free()).toBeLessThan(before / 10);
 				expect(merges).toBe(1);
 			} finally {
