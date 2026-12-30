@@ -73,11 +73,12 @@ export function SingleSignOnGroup({
 			request.current = null;
 			setBusy(false);
 			setOpen(false);
+			onError(null);
 			onChanged();
 		};
 		window.addEventListener("pageshow", restore);
 		return () => window.removeEventListener("pageshow", restore);
-	}, [onChanged]);
+	}, [onChanged, onError]);
 	const { status, canUnlink } = profile.singleSignOn;
 	if (status === "unavailable" || (!profile.passwordSet && status !== "other_provider")) return null;
 	const linking = status === "unlinked";

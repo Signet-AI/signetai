@@ -1,12 +1,21 @@
 import { SignetError } from "../../../../libs/sdk/src/index.js";
-const PASSWORD_LINE_BYTES = 1024 * 3 + 2;
+const PASSWORD_LINE_BYTES = 1024 * 3 + 8;
 
 export async function readSecretFromStdin(maxBytes = 65536): Promise<string> {
 	return nonEmpty((await readStdin(maxBytes)).trim());
 }
 
-export async function readPasswordFromStdin(lines = 1): Promise<string> {
-	return nonEmpty((await readStdin(lines * PASSWORD_LINE_BYTES)).replace(/\r?\n$/, ""));
+export async function readPasswordFromStdin(): Promise<string> {
+	const [password = "", ...rest] = await readPasswordLines(1);
+	if (rest.length > 0) throw new SignetError("Pass one password, on the first line", "stdin_lines");
+	return password;
+}
+
+export async function readPasswordLines(count: number): Promise<readonly string[]> {
+	const lines = (await readStdin(count * PASSWORD_LINE_BYTES)).replace(/^\ufeff/, "").split(/\r?\n/);
+	while (lines.at(-1) === "") lines.pop();
+	nonEmpty(lines.join(""));
+	return lines;
 }
 
 function nonEmpty(value: string): string {

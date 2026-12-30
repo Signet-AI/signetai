@@ -1,5 +1,5 @@
 import { password as passwordPrompt } from "../lib/prompts.js";
-import { readPasswordFromStdin, readSecretFromStdin } from "../lib/stdin-secret.js";
+import { readPasswordFromStdin, readPasswordLines, readSecretFromStdin } from "../lib/stdin-secret.js";
 import { resolveSignetDaemonUrl } from "@signet/core/daemon-url";
 import { hostname, platform } from "node:os";
 import { CommanderError, type Command } from "commander";
@@ -467,7 +467,7 @@ export function registerAuthCommands(program: Command, deps: AuthCommandDeps = {
 				let currentPassword: string;
 				let password: string;
 				if (opts.passwordStdin) {
-					const [current = "", next = ""] = (await readPasswordFromStdin(2)).split(/\r?\n/);
+					const [current = "", next = ""] = await readPasswordLines(2);
 					currentPassword = current;
 					password = next;
 				} else {
