@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { open } from "@signet/core-binding";
+import { z } from "zod";
 
 const now = "2026-12-28T00:00:00.000Z";
 const options = { now, networkFilesystem: false };
@@ -45,10 +46,13 @@ test("an abrupt owner crash after each committed purge batch resumes the same jo
 		try {
 			const db = seed.connection();
 			db.prepare("INSERT INTO agents(id,name,created_at,updated_at) VALUES (?1,?1,?2,?2)").run(agentId, now);
-			for (const key of ["batch-a", "batch-b"])
+			for (const key of ["batch-a", "batch-b", "batch-c", "batch-d"])
 				db.prepare(
 					"INSERT INTO session_transcripts(session_key,agent_id,content,created_at,harness) VALUES (?,?,'evidence',?,'claude-code')",
 				).run(key, agentId, now);
+			db.prepare(
+				"INSERT INTO memory_artifacts(agent_id,source_path,source_sha256,source_kind,session_id,session_key,session_token,updated_at,captured_at,harness) VALUES (?1,'memory/batch.md','hash','compaction','batch-a','batch-a','token',?2,?2,'claude-code')",
+			).run(agentId, now);
 			for (const id of ["one", "two", "three"])
 				db.prepare(
 					"INSERT INTO memories(id,agent_id,project,content,created_at,updated_at) VALUES (?1,?2,'same-project','fixture',?3,?3)",
@@ -68,7 +72,8 @@ test("an abrupt owner crash after each committed purge batch resumes the same jo
 		const phases = new Set<string>();
 		let artifact: string | null = null;
 		let acknowledged = false;
-		let transcriptPlan = false;
+		let canonicalPlan = false;
+		let projectionPlan = false;
 		for (let step = 0; step < 40; step++) {
 			const batch = await crashAfterBatch(path, step === 0 ? "begin" : String(step), artifact);
 			if (artifact !== null) acknowledged = true;
@@ -86,9 +91,17 @@ test("an abrupt owner crash after each committed purge batch resumes the same jo
 			artifact = null;
 			if (batch.artifacts.length !== 0) {
 				if (batch.phase === "transcripts") {
-					transcriptPlan = true;
-					expect(batch.artifacts).toMatchObject([{ key: "canonical:claude-code", kind: "transcript" }]);
-					artifact = JSON.stringify(["canonical:claude-code"]);
+					const planned = z.array(z.object({ key: z.string(), kind: z.literal("transcript") })).parse(batch.artifacts);
+					expect(planned).toHaveLength(1);
+					const keys = planned.map(({ key }) => key);
+					if (!canonicalPlan) {
+						expect(keys).toEqual(["canonical:claude-code"]);
+						canonicalPlan = true;
+					} else {
+						expect(keys[0]).toMatch(/^projection:memory_artifacts:[a-f0-9]{64}$/);
+						projectionPlan = true;
+					}
+					artifact = JSON.stringify(keys);
 				} else {
 					expect(batch.artifacts).toMatchObject([{ key: "generated_head:MEMORY.md" }]);
 					artifact = JSON.stringify(["generated_head:MEMORY.md"]);
@@ -106,12 +119,13 @@ test("an abrupt owner crash after each committed purge batch resumes the same jo
 			"complete",
 		]);
 		expect(acknowledged).toBe(true);
-		expect(transcriptPlan).toBe(true);
+		expect(canonicalPlan).toBe(true);
+		expect(projectionPlan).toBe(true);
 		const core = open(path, options);
 		try {
 			const db = core.connection();
 			expect(db.prepare("SELECT id FROM memories").all()).toEqual([{ id: "peer" }]);
-			for (const table of ["documents", "session_memories", "session_transcripts"])
+			for (const table of ["documents", "session_memories", "session_transcripts", "memory_artifacts"])
 				expect(db.prepare(`SELECT 1 FROM ${table} WHERE agent_id=?`).get(agentId)).toBeNull();
 			expect(db.prepare("SELECT status FROM org_jobs WHERE id='crash-boundaries'").get()).toEqual({
 				status: "complete",
