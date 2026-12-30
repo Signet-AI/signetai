@@ -39,7 +39,8 @@ import { awaitEmbeddingProviderAvailable } from "../../inference/embeddings/circ
 
 const STAGING_VECTOR_TABLE = "vec_embeddings_staging";
 const ACTIVE_VECTOR_TABLE = "vec_embeddings";
-const MIGRATION_ELIGIBLE = "NOT EXISTS (SELECT 1 FROM agent_purge_progress p WHERE p.agent_id=e.agent_id)";
+const MIGRATION_ELIGIBLE = `e.agent_id IS NOT NULL AND trim(e.agent_id) <> ''
+ AND NOT EXISTS (SELECT 1 FROM agent_erasure_fence p WHERE p.agent_id=e.agent_id)`;
 const VECTOR_REBUILD_BATCH_SIZE = 50;
 const VECTOR_REBUILD_RETRY_DELAY_MS = 100;
 const MAX_VECTOR_REBUILD_RETRIES_WITHOUT_CANCELLATION = 3;

@@ -53,6 +53,7 @@ function failIndexStateUpdateOnce(raw: Database): WriteDb {
 }
 
 function addScopeColumns(raw: Database): void {
+	raw.exec("CREATE VIEW IF NOT EXISTS agent_erasure_fence AS SELECT NULL AS agent_id WHERE 0");
 	for (const table of ["memories", "embeddings", "embeddings_staging", "embedding_index_failures"]) {
 		if (!raw.prepare("SELECT 1 FROM sqlite_master WHERE name=? AND type='table'").get(table)) continue;
 		const present = new Set(
@@ -62,7 +63,7 @@ function addScopeColumns(raw: Database): void {
 				.map((row) => row.name),
 		);
 		for (const [column, type] of [
-			["agent_id", "TEXT"],
+			["agent_id", "TEXT DEFAULT 'default'"],
 			["compartment_id", "INTEGER"],
 			["source_type", "TEXT"],
 			["source_id", "TEXT"],
@@ -296,7 +297,7 @@ describe("staging embedding coverage", () => {
 			CREATE TABLE embeddings_staging (id TEXT PRIMARY KEY, content_hash TEXT UNIQUE, vector BLOB, dimensions INTEGER, source_type TEXT, source_id TEXT, chunk_text TEXT, created_at TEXT, agent_id TEXT);
 			DROP TABLE IF EXISTS vec_embeddings_staging;
 			CREATE TABLE vec_embeddings_staging (id TEXT PRIMARY KEY, embedding BLOB);
-			INSERT INTO embeddings VALUES ('memory-embedding', 'memory-hash', X'00', 768, 'memory', 'memory-1', 'memory text', '2026-01-01', NULL);
+			INSERT INTO embeddings VALUES ('memory-embedding', 'memory-hash', X'00', 768, 'memory', 'memory-1', 'memory text', '2026-01-01', 'default');
 		`);
 		const db = raw as unknown as WriteDb;
 		const config = {
@@ -494,6 +495,18 @@ describe("staging promotion", () => {
 				db.prepare(
 					"INSERT INTO embeddings(id,content_hash,vector,dimensions,source_type,source_id,chunk_text,agent_id,created_at) VALUES('active-stage','active-hash',zeroblob(12),3,'source_chunk','artifact:one','source evidence','default',?)",
 				).run(now);
+				db.prepare(`INSERT INTO embeddings(id,content_hash,vector,dimensions,source_type,source_id,chunk_text,agent_id,created_at)
+					VALUES ('unresolved-stage','unresolved-hash',zeroblob(12),3,'source_chunk','artifact:unknown','unresolved evidence',NULL,?),
+					       ('purged-stage','purged-hash',zeroblob(12),3,'source_chunk','artifact:purge','purging evidence','purging',?)`).run(
+					now,
+					now,
+				);
+				db.prepare(
+					"INSERT INTO agent_purge_progress(agent_id,job_id,generation,phase,updated_at) VALUES ('purging','purge-fixture',1,'fenced',?)",
+				).run(now);
+				db.prepare(`INSERT INTO embeddings_staging(id,content_hash,vector,dimensions,source_type,source_id,chunk_text,agent_id,created_at)
+					SELECT id,content_hash,vector,dimensions,source_type,source_id,chunk_text,agent_id,created_at
+					FROM embeddings WHERE id='unresolved-stage'`).run();
 			});
 			const owner = await getDbOwnerForAccessor(accessor);
 			const step = () =>

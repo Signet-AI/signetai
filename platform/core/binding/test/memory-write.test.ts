@@ -510,6 +510,9 @@ test("staging settles only the witnessed source vector under the current staging
 			"INSERT INTO embeddings(id,content_hash,vector,dimensions,source_type,source_id,chunk_text,agent_id,created_at) VALUES('archive-base','hash',zeroblob(12),3,'source_chunk','source:chunk','text','archived',?)",
 		).run(now);
 		db.prepare("UPDATE agents SET archived_at=? WHERE id='archived'").run(now);
+		db.prepare(
+			"INSERT INTO agent_purge_progress(agent_id,job_id,generation,phase,updated_at) VALUES('archived','legacy-archive:archived',1,'fenced',?)",
+		).run(now);
 		const stage = (agentId: string, witness = profileId, activeId: string | null = "base") =>
 			domainCall(handle, "memory.stageEmbeddings", {
 				...header(crypto.randomUUID()),
@@ -555,9 +558,7 @@ test("staging settles only the witnessed source vector under the current staging
 			agent_id: "archived",
 		});
 		expect(db.prepare("SELECT count(*) n FROM vec_embeddings_staging").get()).toEqual({ n: 2 });
-		db.prepare(
-			"INSERT INTO agent_purge_progress(agent_id,job_id,generation,phase,updated_at) VALUES('archived','purge-fixture',1,'fenced',?)",
-		).run(now);
+		db.prepare("UPDATE agent_purge_progress SET job_id='purge-fixture' WHERE agent_id='archived'").run();
 		expect(stage("archived", profileId, "archive-base")).toEqual({ changed: 0 });
 		expect(stage("archived", profileId, null)).toEqual({ changed: 1 });
 		expect(db.prepare("SELECT id FROM embeddings_staging").all()).toEqual([{ id: "base" }]);
@@ -586,6 +587,9 @@ test("repair vectors use the active profile and cannot cross the selected agent"
 			"INSERT INTO memories(id,type,content,content_hash,agent_id,created_at,updated_at) VALUES('archive-target','fact','archived content',NULL,'archived',?,?)",
 		).run(now, now);
 		db.prepare("UPDATE agents SET archived_at=? WHERE id='archived'").run(now);
+		db.prepare(
+			"INSERT INTO agent_purge_progress(agent_id,job_id,generation,phase,updated_at) VALUES('archived','legacy-archive:archived',1,'fenced',?)",
+		).run(now);
 		db.exec("BEGIN IMMEDIATE");
 		const repair = (agentId: string, profileId: string, leaseId?: string, includeArchived = false) =>
 			db.core("domain.parent", {

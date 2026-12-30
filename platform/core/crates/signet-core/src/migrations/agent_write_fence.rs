@@ -3,6 +3,7 @@ use crate::{Connection, Params, Result, Rows, Value};
 use std::collections::BTreeSet;
 
 const VIEW: &str = "agent_write_fence";
+const ERASURE_VIEW: &str = "agent_erasure_fence";
 
 const AGENT_TABLES: &[&str] = &[
     "agents",
@@ -102,7 +103,9 @@ fn table_names(conn: &mut dyn Connection) -> Result<Rows> {
 pub(super) fn install(conn: &mut dyn Connection) -> Result<()> {
     conn.execute_batch(&format!(
         "CREATE VIEW IF NOT EXISTS {VIEW} AS SELECT agent_id FROM agent_purge_progress
-         UNION ALL SELECT id AS agent_id FROM agents WHERE archived_at IS NOT NULL;"
+         UNION ALL SELECT id AS agent_id FROM agents WHERE archived_at IS NOT NULL;
+         CREATE VIEW IF NOT EXISTS {ERASURE_VIEW} AS SELECT agent_id FROM agent_purge_progress
+         WHERE job_id <> ('legacy-archive:' || agent_id);"
     ))?;
     let tables = table_names(conn)?;
     let existing = names(&tables);
@@ -136,10 +139,10 @@ pub(super) fn install(conn: &mut dyn Connection) -> Result<()> {
             } else {
                 format!("({changed}) AND ")
             };
-            let fence = if table == "agents"
-                || (action == "insert" && matches!(table, "embeddings" | "embeddings_staging"))
-            {
+            let fence = if table == "agents" {
                 "agent_purge_progress"
+            } else if action == "insert" && matches!(table, "embeddings" | "embeddings_staging") {
+                ERASURE_VIEW
             } else {
                 VIEW
             };
@@ -155,11 +158,15 @@ pub(super) fn install(conn: &mut dyn Connection) -> Result<()> {
 
 pub(super) fn verify(conn: &mut dyn Connection) -> Result<Option<String>> {
     let views = conn.query(
-        "SELECT name FROM sqlite_schema WHERE type='view' AND name=?",
-        Params::Positional(&[VIEW.into()]),
+        "SELECT name FROM sqlite_schema WHERE type='view' AND name IN (?,?)",
+        Params::Positional(&[VIEW.into(), ERASURE_VIEW.into()]),
     )?;
-    if views.is_empty() {
-        return Ok(Some(format!("missing view {VIEW}")));
+    let installed = names(&views);
+    if let Some(missing) = [VIEW, ERASURE_VIEW]
+        .into_iter()
+        .find(|view| !installed.contains(view))
+    {
+        return Ok(Some(format!("missing view {missing}")));
     }
     let triggers = conn.query(
         "SELECT name FROM sqlite_schema WHERE type='trigger' AND name GLOB 'agent_write_fence_*'",

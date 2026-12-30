@@ -295,7 +295,7 @@ pub(crate) fn repair_embeddings(
     }
     for item in &input.items {
         let row = tx.query("SELECT version,project,compartment_id FROM memories m WHERE id=?1 AND agent_id=?2 AND content=?3 AND content_hash IS ?4 AND is_deleted=0
-            AND NOT EXISTS(SELECT 1 FROM agent_purge_progress p WHERE p.agent_id=m.agent_id)", Params::Positional(&[
+            AND NOT EXISTS(SELECT 1 FROM agent_erasure_fence p WHERE p.agent_id=m.agent_id)", Params::Positional(&[
             item.id.as_str().into(),item.agent_id.as_str().into(),item.content.as_str().into(),text(item.content_hash.as_deref()),
         ]))?;
         let Some(version) = row_int(&row, "version").and_then(|v| u64::try_from(v).ok()) else {
@@ -456,7 +456,7 @@ pub(crate) fn stage_embeddings_in_tx(
         MaintenanceProjection::EmbeddingsStaging => "vec_embeddings_staging",
     };
     if input.items.is_empty() {
-        let rows = tx.query("SELECT s.id FROM embeddings_staging s WHERE EXISTS (SELECT 1 FROM agent_purge_progress p WHERE p.agent_id=s.agent_id)
+        let rows = tx.query("SELECT s.id FROM embeddings_staging s WHERE s.agent_id IS NULL OR trim(s.agent_id)='' OR EXISTS (SELECT 1 FROM agent_erasure_fence p WHERE p.agent_id=s.agent_id)
             OR NOT EXISTS (SELECT 1 FROM embeddings e WHERE e.content_hash=s.content_hash AND e.source_type IS s.source_type AND e.source_id IS s.source_id AND e.agent_id IS s.agent_id AND e.compartment_id IS s.compartment_id) ORDER BY s.id LIMIT 128", Params::None)?;
         let ids = row_ids(&rows)?;
         crate::isolation_shards::delete_projection_vectors_in_tx(tx, &ids, &projection)?;
@@ -475,7 +475,7 @@ pub(crate) fn stage_embeddings_in_tx(
             SELECT COALESCE((SELECT s.id FROM embeddings_staging s WHERE s.content_hash=e.content_hash AND s.source_type=e.source_type AND s.source_id=e.source_id AND s.agent_id=e.agent_id AND s.compartment_id IS e.compartment_id ORDER BY s.id LIMIT 1),e.id),
             e.content_hash,?9,?10,e.source_type,e.source_id,e.chunk_text,?8,e.agent_id,e.compartment_id FROM embeddings e
             WHERE e.id=?1 AND e.agent_id=?2 AND e.compartment_id IS ?3 AND e.source_type=?4 AND e.source_id=?5 AND e.content_hash=?6 AND e.chunk_text=?7
-              AND NOT EXISTS (SELECT 1 FROM agent_purge_progress p WHERE p.agent_id=e.agent_id)
+              AND NOT EXISTS (SELECT 1 FROM agent_erasure_fence p WHERE p.agent_id=e.agent_id)
             ON CONFLICT(id) DO UPDATE SET vector=excluded.vector,dimensions=excluded.dimensions,chunk_text=excluded.chunk_text,created_at=excluded.created_at
             WHERE embeddings_staging.agent_id IS excluded.agent_id AND embeddings_staging.compartment_id IS excluded.compartment_id
               AND embeddings_staging.source_id IS excluded.source_id AND embeddings_staging.source_type IS excluded.source_type
