@@ -7,7 +7,6 @@ import {
 	waitForDaemonReadiness,
 	LAUNCHD_DAEMON_LABEL,
 	launchdDaemonLabel,
-	launchdDaemonLegacyPlistPath,
 	launchdDaemonPlistPath,
 	resolveWorkspaceLayout,
 	PRIVATE_DIRECTORY_MODE,
@@ -56,6 +55,13 @@ import type { createDaemonClient } from "./daemon.js";
 import { type DaemonLaunchSpec, forwardedDaemonEnvironment, resolveDaemonLaunchSpec } from "./daemon-launch-spec.js";
 import { resolveDaemonNetwork } from "./network.js";
 import { normalizeWorkspacePath, resolveAgentsDir } from "./workspace.js";
+import {
+	launchdDomain,
+	launchdServiceTarget,
+	removeLaunchdItem,
+	removeLaunchdItems,
+	resolveLegacyLaunchdItem,
+} from "../../../../platform/daemon/src/runtime/service/launchd.js";
 
 export const AGENTS_DIR = resolveAgentsDir().path;
 export const DEFAULT_PORT = 3850;
@@ -1856,11 +1862,6 @@ export function macOSLaunchAgentAttributionNotice(
 }
 export { LAUNCHD_DAEMON_LABEL } from "@signet/core";
 
-function currentLaunchdDomain(): string {
-	const uid = typeof process.getuid === "function" ? process.getuid() : null;
-	return uid === null ? "gui/user" : `gui/${uid}`;
-}
-
 export { launchdDaemonLabel, launchdDaemonLegacyPlistPath, launchdDaemonPlistPath } from "@signet/core";
 export function daemonStartupLogPath(
 	agentsDir: string,
@@ -1875,95 +1876,6 @@ export function daemonStartupLogPath(
 interface LaunchdDaemonLoadDeps {
 	readonly platform?: NodeJS.Platform;
 	readonly spawnSync?: LaunchctlProbeSpawnSync;
-}
-
-export type LaunchdDaemonLoadState = "loaded" | "not-loaded" | "unknown";
-
-export function getLaunchdDaemonLoadState(label: string, deps: LaunchdDaemonLoadDeps = {}): LaunchdDaemonLoadState {
-	if ((deps.platform ?? process.platform) !== "darwin") return "not-loaded";
-	const spawn = deps.spawnSync ?? spawnSync;
-	try {
-		const result = spawn("launchctl", ["print", `${currentLaunchdDomain()}/${label}`], {
-			stdio: "ignore",
-			timeout: 3000,
-		});
-		if (result.status === 0) return "loaded";
-		if (result.status === 3) return "not-loaded";
-		return "unknown";
-	} catch {
-		return "unknown";
-	}
-}
-
-interface LaunchdDaemonMigrationDeps {
-	readonly existsSync: (path: string) => boolean;
-	readonly readFileSync: (path: string, encoding: "utf-8") => string;
-}
-
-const launchdDaemonMigrationDeps: LaunchdDaemonMigrationDeps = {
-	existsSync,
-	readFileSync,
-};
-
-export interface LaunchdDaemonMigration {
-	readonly action: "none" | "migrate" | "preserve";
-	readonly legacyPlistPath: string;
-	readonly legacyWorkspace: string | null;
-	readonly warning: string | null;
-}
-
-function decodePlistValue(value: string): string {
-	return value
-		.replaceAll("&lt;", "<")
-		.replaceAll("&gt;", ">")
-		.replaceAll("&quot;", '"')
-		.replaceAll("&apos;", "'")
-		.replaceAll("&amp;", "&");
-}
-
-function readLaunchdWorkspace(plist: string): string | null {
-	const match = plist.match(/<key>SIGNET_PATH<\/key>\s*<string>([\s\S]*?)<\/string>/);
-	return match?.[1] ? decodePlistValue(match[1]) : null;
-}
-export function resolveLaunchdDaemonMigration(
-	agentsDir: string,
-	home: string = homedir(),
-	deps: LaunchdDaemonMigrationDeps = launchdDaemonMigrationDeps,
-): LaunchdDaemonMigration {
-	const legacyPlistPath = launchdDaemonLegacyPlistPath(home);
-	if (!deps.existsSync(legacyPlistPath)) {
-		return { action: "none", legacyPlistPath, legacyWorkspace: null, warning: null };
-	}
-
-	let legacyWorkspace: string | null = null;
-	try {
-		legacyWorkspace = readLaunchdWorkspace(deps.readFileSync(legacyPlistPath, "utf-8"));
-	} catch {}
-
-	if (legacyWorkspace !== null && normalize(legacyWorkspace) !== normalize(agentsDir)) {
-		return {
-			action: "preserve",
-			legacyPlistPath,
-			legacyWorkspace,
-			warning: `Existing legacy launchd daemon plist ${legacyPlistPath} points to ${legacyWorkspace}. Starting ${agentsDir} will use a separate per-workspace job and leave the existing legacy plist untouched.`,
-		};
-	}
-
-	if (legacyWorkspace === null) {
-		return {
-			action: "preserve",
-			legacyPlistPath,
-			legacyWorkspace: null,
-			warning: `Existing legacy launchd daemon plist ${legacyPlistPath} has no confirmable SIGNET_PATH. It will be left untouched while starting the separate per-workspace job for ${agentsDir}.`,
-		};
-	}
-
-	return {
-		action: "migrate",
-		legacyPlistPath,
-		legacyWorkspace,
-		warning: null,
-	};
 }
 
 export function buildLaunchdDaemonPlist(input: LaunchdDaemonPlistInput): string {
@@ -2010,11 +1922,11 @@ export async function writeLaunchdDaemonPlist(input: LaunchdDaemonPlistInput, ho
 }
 
 export function buildLaunchdDaemonStartArgs(plistPath: string): string[] {
-	return ["bootstrap", currentLaunchdDomain(), plistPath];
+	return ["bootstrap", launchdDomain(), plistPath];
 }
 
 export function buildLaunchdDaemonStopArgs(label: string = LAUNCHD_DAEMON_LABEL): string[] {
-	return ["bootout", `${currentLaunchdDomain()}/${label}`];
+	return ["bootout", launchdServiceTarget(label)];
 }
 type LaunchctlProbeSpawnSync = (
 	command: string,
@@ -2029,12 +1941,10 @@ export function isLaunchdDaemonLoaded(
 ): boolean {
 	const agentsDir = typeof agentsDirOrDeps === "string" ? agentsDirOrDeps : AGENTS_DIR;
 	const deps = typeof agentsDirOrDeps === "string" ? maybeDeps : agentsDirOrDeps;
-	return getLaunchdDaemonLoadState(launchdDaemonLabel(agentsDir), deps) === "loaded";
-}
-
-export function hasLaunchdDaemonJob(agentsDir: string, deps: LaunchdDaemonLoadDeps = {}, home?: string): boolean {
 	if ((deps.platform ?? process.platform) !== "darwin") return false;
-	return isLaunchdDaemonLoaded(agentsDir, deps) || existsSync(launchdDaemonPlistPath(agentsDir, home));
+	const probe = deps.spawnSync ?? spawnSync;
+	const target = launchdServiceTarget(launchdDaemonLabel(agentsDir));
+	return probe("launchctl", ["print", target], { stdio: "ignore", timeout: 3000 }).status === 0;
 }
 
 export function didSystemdDaemonStart(result: Pick<SpawnSyncReturns<Buffer>, "status" | "signal" | "error">): boolean {
@@ -2204,34 +2114,23 @@ export async function startDaemon(
 			} catch {}
 		}
 	} else if (process.platform === "darwin") {
-		const migration = resolveLaunchdDaemonMigration(agentsDir);
-		if (migration.warning) console.warn(chalk.yellow(`  Warning: ${migration.warning}`));
-		if (migration.action === "migrate") {
-			const legacyState = getLaunchdDaemonLoadState(LAUNCHD_DAEMON_LABEL);
-			if (legacyState === "unknown") {
-				console.error(
-					chalk.red(
-						"Could not determine whether the legacy global launchd daemon is loaded. Leaving it in place and aborting migration.",
-					),
-				);
+		const legacy = await resolveLegacyLaunchdItem(agentsDir);
+		if (legacy.action === "preserve") {
+			const owner = legacy.workspace === null ? "has no confirmable SIGNET_PATH" : `points to ${legacy.workspace}`;
+			console.warn(
+				chalk.yellow(
+					`  Warning: Existing legacy launchd daemon plist ${legacy.item.plistPath} ${owner}. Starting ${agentsDir} will use a separate per-workspace job and leave the existing legacy plist untouched.`,
+				),
+			);
+		}
+		if (legacy.action === "migrate") {
+			const removal = await removeLaunchdItem(legacy.item);
+			if (removal.status === "refused") {
+				console.error(chalk.red(`Could not remove the legacy global launchd daemon. ${removal.reason}`));
 				if (stderrFd !== null) closeSync(stderrFd);
 				return false;
 			}
-			if (legacyState === "loaded") {
-				const legacyBootout = spawnSync("launchctl", buildLaunchdDaemonStopArgs(LAUNCHD_DAEMON_LABEL), {
-					stdio: ["ignore", "ignore", stderrTarget],
-					env: daemonEnv,
-					timeout: 5000,
-				});
-				if (!didLaunchdDaemonStart(legacyBootout)) {
-					console.error(
-						chalk.red("Could not stop the legacy global launchd daemon. Leaving it in place and aborting migration."),
-					);
-					if (stderrFd !== null) closeSync(stderrFd);
-					return false;
-				}
-			}
-			rmSync(migration.legacyPlistPath, { force: true });
+			await Promise.all([...findOwnDaemonPids(agentsDir)].map(waitForPidExit));
 		}
 		const plistPath = await writeLaunchdDaemonPlist({
 			daemonPath,
@@ -2403,21 +2302,6 @@ export async function startDaemon(
 	return false;
 }
 
-export function stopLaunchdDaemon(
-	agentsDir: string,
-	launchctl: (args: readonly string[]) => Parameters<typeof didLaunchdDaemonStart>[0] = (args) =>
-		spawnSync("launchctl", [...args], { stdio: "ignore", timeout: 5000 }),
-	home?: string,
-): void {
-	const migration = resolveLaunchdDaemonMigration(agentsDir, home);
-	if (migration.action === "migrate") {
-		const legacyBootout = launchctl(buildLaunchdDaemonStopArgs(LAUNCHD_DAEMON_LABEL));
-		if (didLaunchdDaemonStart(legacyBootout)) rmSync(migration.legacyPlistPath, { force: true });
-	}
-	launchctl(buildLaunchdDaemonStopArgs(launchdDaemonLabel(agentsDir)));
-	rmSync(launchdDaemonPlistPath(agentsDir, home), { force: true });
-}
-
 export type DaemonStopOutcome =
 	| { readonly status: "stopped"; readonly loginItemRemoved: boolean }
 	| {
@@ -2493,6 +2377,7 @@ function daemonNotOurs({ url, state }: DaemonResponder, agentsDir: string, named
 export async function stopDaemon(
 	agentsDir: string = AGENTS_DIR,
 	target?: DaemonStopTarget,
+	{ platform = process.platform, home }: { readonly platform?: NodeJS.Platform; readonly home?: string } = {},
 ): Promise<DaemonStopOutcome> {
 	const named = target?.named === true;
 	const probeUrls = resolveDaemonProbeUrls(agentsDir, target ? { SIGNET_DAEMON_URL: target.url } : process.env);
@@ -2518,8 +2403,9 @@ export async function stopDaemon(
 	}
 	for (const { state } of own) if (state.pid !== null && isOwnDaemonProcess(state.pid, agentsDir)) pids.add(state.pid);
 
-	const loginItemRemoved = process.platform === "darwin" && hasLaunchdDaemonJob(agentsDir);
-	if (loginItemRemoved) stopLaunchdDaemon(agentsDir);
+	const launchd = platform === "darwin" ? await removeLaunchdItems(agentsDir, { home }) : undefined;
+	if (launchd?.status === "refused") return { status: "failed", reason: launchd.reason };
+	const loginItemRemoved = launchd?.status === "removed";
 
 	for (const pid of pids) if (isOwnDaemonProcess(pid, agentsDir)) await stopManagedDaemonProcess(pid);
 	const survivors = [...pids].filter((pid) => isOwnDaemonProcess(pid, agentsDir));

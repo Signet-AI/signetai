@@ -707,14 +707,19 @@ export function registerRepairRoutes(
 				onStart(producer) {
 					if (producer.signal.aborted) return;
 					producer.write({ type: "started", key, command: `signet daemon ${action}` });
-					try {
-						const accepted = requestDaemonLifecycle(action, `troubleshoot:${action}`);
-						producer.write({ type: "accepted", action, mode: accepted.mode, pid: process.pid });
-						if (action === "stop") producer.write({ type: "stdout", data: "Dashboard will lose connection.\n" });
-					} catch (error) {
-						producer.write({ type: "error", message: error instanceof Error ? error.message : String(error) });
-					}
-					producer.close();
+					void requestDaemonLifecycle(action, `troubleshoot:${action}`)
+						.then(({ mode }) => {
+							producer.write({ type: "accepted", action, mode, pid: process.pid });
+							if (action === "stop")
+								producer.write({
+									type: "stdout",
+									data: "Stop accepted. The daemon is shutting down and the dashboard will lose connection.\n",
+								});
+						})
+						.catch((error: unknown) => {
+							producer.write({ type: "error", message: error instanceof Error ? error.message : String(error) });
+						})
+						.finally(() => producer.close());
 				},
 			});
 

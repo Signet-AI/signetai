@@ -1,3 +1,4 @@
+import { removeLaunchdItems } from "../service/launchd";
 import { type DaemonRestartMode, resolveDaemonRestartMode } from "./restart";
 
 export type DaemonLifecycleAction = "stop" | "restart";
@@ -40,17 +41,45 @@ export function planDaemonLifecycle(
 	};
 }
 
-let handler: ((action: DaemonLifecycleAction, reason: string) => DaemonLifecycleAccepted) | null = null;
-
-export function registerDaemonLifecycle(
-	next: (action: DaemonLifecycleAction, reason: string) => DaemonLifecycleAccepted,
-): void {
-	handler = next;
+interface DaemonSupervision {
+	readonly agentsDir: string;
+	readonly env?: NodeJS.ProcessEnv;
+	readonly home?: string;
 }
 
-export function requestDaemonLifecycle(action: DaemonLifecycleAction, reason: string): DaemonLifecycleAccepted {
+async function releaseLaunchdJob({ agentsDir, env = process.env, home }: DaemonSupervision): Promise<void> {
+	if (env.SIGNET_DAEMON_SERVICE !== "launchd") return;
+	const removal = await removeLaunchdItems(agentsDir, { home, self: { label: env.XPC_SERVICE_NAME } });
+	if (removal.status === "refused") throw new Error(removal.reason);
+}
+
+type DaemonLifecycleRunner = (action: DaemonLifecycleAction, reason: string) => DaemonLifecycleAccepted;
+
+let handler: { readonly run: DaemonLifecycleRunner; readonly supervision: DaemonSupervision } | null = null;
+let stopping: Promise<DaemonLifecycleAccepted> | null = null;
+
+export function registerDaemonLifecycle(run: DaemonLifecycleRunner, supervision: DaemonSupervision): void {
+	handler = { run, supervision };
+	stopping = null;
+}
+
+export async function requestDaemonLifecycle(
+	action: DaemonLifecycleAction,
+	reason: string,
+): Promise<DaemonLifecycleAccepted> {
 	if (!handler) throw new Error("Daemon lifecycle is not ready");
-	return handler(action, reason);
+	const { run, supervision } = handler;
+	if (action === "restart") {
+		if (stopping) throw new Error("The daemon is stopping and cannot restart");
+		return run(action, reason);
+	}
+	stopping ??= releaseLaunchdJob(supervision)
+		.then(() => run(action, reason))
+		.catch((error: unknown) => {
+			stopping = null;
+			throw error;
+		});
+	return stopping;
 }
 
 export function isPidAlive(pid: number): boolean {

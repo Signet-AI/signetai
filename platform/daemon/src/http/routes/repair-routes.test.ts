@@ -10,14 +10,15 @@ import {
 import { ownerRun, runOwnerJob } from "../../db/maintenance/maintenance";
 import { createMigrationDb } from "../../../../core/binding/test/migrations/fixture";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { ChildProcess } from "node:child_process";
 import { createConnection } from "node:net";
 import { PassThrough } from "node:stream";
 import { Hono } from "hono";
-import { spawnHidden, runMigrations } from "@signet/core";
+import { launchdDaemonPlistPath, spawnHidden, runMigrations } from "@signet/core";
+import { installFakeLaunchctl } from "../../../../../tests/support/fake-launchctl";
 
 import { parseAuthConfig } from "../../auth";
 import type { DbAccessor, ReadAdmissionOptions, ReadDb, WriteDb } from "../../db/owner/accessor";
@@ -867,10 +868,13 @@ describe("POST /api/troubleshoot/exec output framing", () => {
 describe("POST /api/troubleshoot/exec daemon lifecycle (#1797)", () => {
 	it("hands restart to the daemon lifecycle owner instead of signalling itself on a timer", async () => {
 		const requests: string[] = [];
-		registerDaemonLifecycle((action, reason) => {
-			requests.push(`${action}:${reason}`);
-			return { accepted: true, action, mode: "replacement" };
-		});
+		registerDaemonLifecycle(
+			(action, reason) => {
+				requests.push(`${action}:${reason}`);
+				return { accepted: true, action, mode: "replacement" };
+			},
+			{ agentsDir: "/unused" },
+		);
 		const kill = spyOn(process, "kill").mockImplementation(() => true);
 		try {
 			const response = await makeApp({ resolveExecutable: () => null }).request("/api/troubleshoot/exec", {
@@ -889,6 +893,47 @@ describe("POST /api/troubleshoot/exec daemon lifecycle (#1797)", () => {
 			kill.mockRestore();
 		}
 	});
+
+	for (const { launchd, exit } of [
+		{ launchd: "unloads", exit: 0 },
+		{ launchd: "refuses to unload", exit: 5 },
+	]) {
+		it(`reports a stop when launchd ${launchd} the job (#2637)`, async () => {
+			const home = mkdtempSync(join(tmpdir(), "signet-troubleshoot-stop-"));
+			const agentsDir = join(home, ".agents");
+			const plist = launchdDaemonPlistPath(agentsDir, home);
+			mkdirSync(dirname(plist), { recursive: true });
+			writeFileSync(plist, "<plist></plist>");
+			const launchctl = installFakeLaunchctl(home, { current: exit });
+			const stops: string[] = [];
+			registerDaemonLifecycle(
+				(action) => {
+					stops.push(action);
+					return { accepted: true, action, mode: "stop" };
+				},
+				{ agentsDir, env: { SIGNET_DAEMON_SERVICE: "launchd" }, home },
+			);
+			try {
+				const response = await makeApp().request("/api/troubleshoot/exec", {
+					method: "POST",
+					headers: requestHeaders(),
+					body: JSON.stringify({ key: "daemon-stop" }),
+				});
+				const body = await response.text();
+				expect(launchctl.calls()).toEqual([
+					expect.stringMatching(/^bootout gui\/.*\/ai\.signet\.daemon\.[0-9a-f]{12}$/),
+				]);
+				expect(existsSync(plist)).toBe(exit !== 0);
+				expect(stops).toEqual(exit === 0 ? ["stop"] : []);
+				expect(body).toContain(exit === 0 ? '"type":"accepted"' : '"type":"error"');
+				expect(body).toContain(exit === 0 ? "Stop accepted. The daemon is shutting down" : "Boot-out failed: 5");
+				expect(body.includes('"type":"accepted"')).toBe(exit === 0);
+			} finally {
+				launchctl.restore();
+				rmSync(home, { recursive: true, force: true });
+			}
+		});
+	}
 });
 
 describe("POST /api/repair/re-embed", () => {
