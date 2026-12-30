@@ -6,7 +6,7 @@ import type {
 import { stat } from "node:fs/promises";
 import { coreCall, coreOperationMutates, domainParentCall, type IsolationCommand } from "@signet/core-binding";
 import { cachedAuthority, cachedAuthorityQuery } from "../../auth/authority-cache";
-import { resolveWriteCompartmentParameterInTx } from "./helpers";
+import { deleteEmbeddingsInTx, resolveWriteCompartmentParameterInTx } from "./helpers";
 import { expandScopeSlots } from "./statement-scope";
 import { resolveWorkspaceLayout } from "@signet/core";
 import type { CaptureEnqueueInput } from "../../transcripts/capture/owner";
@@ -228,6 +228,10 @@ async function executeInlineOwnerRequest(
 	}
 	if (request.kind === "batch") {
 		return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => {
+			if (request.embeddingDeletes) {
+				if (!("exec" in db)) throw new Error("Embedding deletion requires owner write access");
+				deleteEmbeddingsInTx(db, request.embeddingDeletes);
+			}
 			const results = request.statements.map((statement) => inlineStatement(db, statement, true));
 			if (request.vectorShardSwap) coreCall(db, "shards.swap_vector_shards", request.vectorShardSwap);
 			if (
@@ -710,6 +714,7 @@ export async function getDbOwnerForAccessor(accessor: DbAccessor): Promise<DbOwn
 export const DB_OWNER_READ_DEADLINE_MS = 15_000;
 
 export interface DbOwnerSqlOptions {
+	readonly embeddingDeletes?: readonly string[];
 	readonly embeddingProjection?: import("../../embeddings/vectors/projection").EmbeddingProjectionRequest;
 	readonly operation: string;
 	readonly lane?: "read" | "write" | "maintenance";
@@ -921,7 +926,12 @@ export async function dbOwnerBatch(
 	const owner = await getDbOwner();
 	return await submitWithAdmission<readonly unknown[]>(
 		owner,
-		{ kind: "batch", statements, embeddingProjection: options.embeddingProjection },
+		{
+			kind: "batch",
+			statements,
+			embeddingDeletes: options.embeddingDeletes,
+			embeddingProjection: options.embeddingProjection,
+		},
 		options,
 	);
 }

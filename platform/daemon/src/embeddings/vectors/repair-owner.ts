@@ -8,6 +8,7 @@ import type {
 	DbOwnerVectorRepairResult,
 } from "../../db/owner/protocol";
 import { VECTOR_REPAIR_MAX_BYTES_PER_BATCH } from "../../db/owner/protocol";
+import { deleteEmbeddingsInTx } from "../../db/owner/helpers";
 import { boundedBatchSize, boundedVectorBytes, normalizeAgentId } from "./repair-policy";
 
 interface SqliteStatement {
@@ -68,10 +69,6 @@ const INITIAL_PHASE: Record<DbOwnerVectorRepairOperation, DbOwnerVectorRepairPha
 
 function numberValue(value: unknown, fallback = 0): number {
 	return typeof value === "number" && Number.isFinite(value) ? value : fallback;
-}
-
-function changes(result: unknown): number {
-	return Math.max(0, Math.floor(numberValue((result as { changes?: unknown } | null)?.changes)));
 }
 
 function nowIso(): string {
@@ -561,14 +558,10 @@ function processOrphanEmbeddings(
 	const counters = emptyCounters();
 	const candidates = listOrphanEmbeddings(db, row.agent_id, row.cursor, limit);
 	let cursor = row.cursor;
-	const vecTable = activeVectorProjectionTable(db);
-	const removeVec = tableExists(db, vecTable) ? db.prepare(`DELETE FROM ${vecTable} WHERE id = ?`) : null;
-	const removeEmbedding = db.prepare("DELETE FROM embeddings WHERE id = ?");
 	for (const candidate of candidates) {
 		guard(options);
 		if (typeof candidate.id !== "string") continue;
-		if (removeVec !== null) removeVec.run(candidate.id);
-		const changed = changes(removeEmbedding.run(candidate.id));
+		const changed = deleteEmbeddingsInTx(db, [candidate.id]);
 		cursor = candidate.id;
 		counters.batchRows += 1;
 		counters.batchProcessed += 1;

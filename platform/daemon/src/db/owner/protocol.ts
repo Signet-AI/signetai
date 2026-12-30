@@ -538,6 +538,7 @@ export type DbOwnerRequest =
 			readonly kind: "batch";
 			readonly statements: readonly DbOwnerStatement[];
 			readonly requireChanges?: boolean;
+			readonly embeddingDeletes?: readonly string[];
 			readonly embeddingProjection?: import("../../embeddings/vectors/projection").EmbeddingProjectionRequest;
 			readonly vectorShardSwap?: DbOwnerVectorShardSwap;
 			readonly embeddingModelPromotion?: import("../../embeddings/index/model-owner").EmbeddingModelPromotion;

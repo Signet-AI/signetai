@@ -33,7 +33,9 @@ export function countChanges(result: unknown): number {
 	return typeof row.changes === "number" ? row.changes : 0;
 }
 
-function invalidateUmapCache(db: WriteDb): void {
+type VectorDeleteDb = Parameters<typeof deleteCompartmentVectors>[0];
+
+function invalidateUmapCache(db: VectorDeleteDb): void {
 	try {
 		db.prepare("DELETE FROM umap_cache").run();
 	} catch {}
@@ -76,6 +78,13 @@ export function syncVecDeleteByEmbeddingIds(db: WriteDb, embeddingIds: readonly 
 	} catch {
 		return false;
 	}
+}
+export function deleteEmbeddingsInTx(db: VectorDeleteDb, ids: readonly string[]): number {
+	if (ids.length === 0) return 0;
+	invalidateUmapCache(db);
+	deleteCompartmentVectors(db, ids);
+	const remove = db.prepare("DELETE FROM embeddings WHERE id = ?");
+	return ids.reduce((removed, id) => removed + countChanges(remove.run(id)), 0);
 }
 export function syncVecDeleteBySourceId(db: WriteDb, sourceType: string, sourceId: string): void {
 	invalidateUmapCache(db);
