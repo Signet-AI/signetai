@@ -42,6 +42,7 @@ export interface EmbeddingConfig {
 	profile?: string;
 	indexGeneration?: "staging";
 	api_key?: string;
+	skipOwnerlessMigrationRows?: boolean;
 	promptSubmitTimeoutMs?: number;
 	llamaCppMaxInputTokens?: number;
 	idleTtlMs?: number;
@@ -415,6 +416,7 @@ const runtimeSchema = z.object({
 			baseUrl: z.string().optional(),
 			endpoint: z.string().optional(),
 			api_key: z.string().optional(),
+			skipOwnerlessMigrationRows: z.boolean().optional(),
 			warmNative: z.boolean().default(true),
 			preloadNative: z.boolean().default(false),
 			runtime: z.enum(["wasm", "onnxruntime"]).default("wasm"),
@@ -531,6 +533,7 @@ function parseRuntimeConfig(agentsDir: string, path: string | undefined, source:
 				dimensions: active ? embedding.dimensions : 768,
 				base_url: active ? (endpoint?.trim() ? endpoint : endpoints[provider]) : "",
 				api_key: active ? embedding.api_key : undefined,
+				...(embedding.skipOwnerlessMigrationRows ? { skipOwnerlessMigrationRows: true } : {}),
 				warmNative: embedding.warmNative,
 				preloadNative: embedding.preloadNative,
 				...(provider === "native" && embedding.runtime === "onnxruntime" ? { runtime: "onnxruntime" as const } : {}),
