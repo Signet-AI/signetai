@@ -74,6 +74,28 @@ const erasureFence = {
 	tbl_name: "agent_erasure_fence",
 	sql: "CREATE VIEW agent_erasure_fence AS SELECT agent_id FROM agent_purge_progress WHERE job_id <> ('legacy-archive:' || agent_id)",
 } as const;
+const keyedMembers =
+	/FROM fts_shard_dirty r CROSS JOIN fts_shard_members m ON m\.base=r\.base AND m\.rowid=r\.rowid CROSS JOIN fts_shard_keys k ON k\.id=m\.partition_id WHERE r\.base=('\w+') AND \((.*)\) AND (k\.retired_generation IS NULL AND k\.generation<=\(SELECT active_generation FROM fts_shard_repairs WHERE base=m\.base\)) ON CONFLICT/;
+
+function referenceDeletionTrigger(name: string, sql: string): string {
+	if (name.endsWith("_evidence_purge")) {
+		const guarded = /^(CREATE TRIGGER \w+ AFTER DELETE ON \w+) WHEN EXISTS\((.+?)\) (BEGIN .*)$/s.exec(sql);
+		assert(guarded, `${name} must skip rows nothing cites`);
+		const [, head, affected, body] = guarded;
+		assert(body?.includes(`EXISTS(${affected})`), `${name} guard must match its cascade`);
+		return `${head} ${body}`
+			.replaceAll("WHERE +agent_id=old.agent_id", "WHERE agent_id=old.agent_id")
+			.replaceAll("WHERE +derived_kind=", "WHERE derived_kind=");
+	}
+	if (!name.startsWith("fts_admission_")) return sql;
+	assert.match(sql, keyedMembers, `${name} must look members up by row`);
+	return sql
+		.replace(
+			keyedMembers,
+			"FROM fts_shard_members m JOIN fts_shard_keys k ON k.id=m.partition_id WHERE m.base=$1 AND $3 AND m.rowid IN(SELECT r.rowid FROM fts_shard_dirty r WHERE r.base=$1 AND ($2)) ON CONFLICT",
+		)
+		.replaceAll("AND +agent_id=", "AND agent_id=");
+}
 
 export function referenceCatalog(actual: Catalog): Catalog {
 	assert.deepEqual(
@@ -123,6 +145,8 @@ export function referenceCatalog(actual: Catalog): Catalog {
 						...object,
 						sql: object.sql?.replace(artifactFreshness.current, artifactFreshness.reference) ?? null,
 					};
+				if (object.type === "trigger" && object.sql !== null)
+					return { ...object, sql: referenceDeletionTrigger(object.name, object.sql) };
 				const added = object.type === "table" ? addedColumns.get(object.name) : undefined;
 				return added
 					? {

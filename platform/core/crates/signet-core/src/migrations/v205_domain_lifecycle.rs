@@ -270,5 +270,6 @@ pub(super) fn up(conn: &mut dyn Connection, ctx: &Context) -> Result<()> {
            AND NOT EXISTS(SELECT 1 FROM agent_purge_progress p WHERE p.job_id=org_jobs.id)",
         Params::Positional(&[ctx.now.as_str().into()]),
     )?;
+    super::install_evidence_purge_lifecycle(conn)?;
     agent_write_fence::install(conn)
 }

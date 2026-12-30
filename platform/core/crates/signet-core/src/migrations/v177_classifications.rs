@@ -604,13 +604,18 @@ pub fn install_evidence_purge_lifecycle(conn: &mut dyn Connection) -> Result<()>
             }
             let target_key = key_sql(cols, None);
             let qualified = key_sql(cols, Some(target));
+            let agent = if cols.len() == 1 {
+                "+agent_id"
+            } else {
+                "agent_id"
+            };
             let person =
                 if *target == "entities" && columns(conn, "entities")?.contains("person_user_id") {
                     "AND person_user_id IS NULL"
                 } else {
                     ""
                 };
-            deletes.push_str(&format!("DELETE FROM {target} WHERE agent_id=old.agent_id {person} AND {target_key} IN (SELECT derived_id FROM ({affected}) WHERE derived_kind='{derived_kind}') AND NOT EXISTS(SELECT 1 FROM evidence_citations c WHERE c.agent_id=old.agent_id AND c.derived_kind='{derived_kind}' AND c.derived_id={qualified} AND NOT(c.evidence_kind='{kind}' AND c.evidence_id=old.{key}));"));
+            deletes.push_str(&format!("DELETE FROM {target} WHERE {agent}=old.agent_id {person} AND {target_key} IN (SELECT derived_id FROM ({affected}) WHERE +derived_kind='{derived_kind}') AND NOT EXISTS(SELECT 1 FROM evidence_citations c WHERE c.agent_id=old.agent_id AND c.derived_kind='{derived_kind}' AND c.derived_id={qualified} AND NOT(c.evidence_kind='{kind}' AND c.evidence_id=old.{key}));"));
         }
         let enqueue = if exists(conn, "org_jobs")? {
             format!(
@@ -623,7 +628,7 @@ pub fn install_evidence_purge_lifecycle(conn: &mut dyn Connection) -> Result<()>
             conn,
             &format!("{table}_evidence_purge"),
             &format!(
-                "CREATE TRIGGER {table}_evidence_purge AFTER DELETE ON {table} BEGIN {enqueue}{deletes} DELETE FROM evidence_citations WHERE agent_id=old.agent_id AND evidence_kind='{kind}' AND evidence_id=old.{key}; END"
+                "CREATE TRIGGER {table}_evidence_purge AFTER DELETE ON {table} WHEN EXISTS({affected}) BEGIN {enqueue}{deletes} DELETE FROM evidence_citations WHERE agent_id=old.agent_id AND evidence_kind='{kind}' AND evidence_id=old.{key}; END"
             ),
         )?;
     }
