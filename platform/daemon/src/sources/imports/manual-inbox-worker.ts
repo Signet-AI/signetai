@@ -249,12 +249,17 @@ export function startManualInboxWorker(options: ManualInboxWorkerOptions): Manua
 		}
 	};
 	const run = async () => {
-		await options.admission.reconcile?.();
+		let recovered = false;
+		let failure: string | undefined;
 		while (active) {
 			try {
+				if (!recovered) await options.admission.reconcile?.();
+				recovered = true;
 				await tick();
+				failure = undefined;
 			} catch (error) {
-				logger.warn("documents", "Inbox poll failed", { error: message(error) });
+				if (failure !== message(error)) logger.warn("documents", "Inbox poll failed", { error: message(error) });
+				failure = message(error);
 			}
 			if (active) await wait();
 		}
