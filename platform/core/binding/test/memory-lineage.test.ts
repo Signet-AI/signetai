@@ -1020,6 +1020,39 @@ test("authored purge rejects a foreign job target and erases only the admitted a
 	}
 });
 
+test("authored purge erases archives of its artifact whatever their project or provenance", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		db.exec(`INSERT INTO agents(id,created_at,updated_at) VALUES('writer','now','now');
+			INSERT INTO org_jobs(id,kind,status,params_json,created_at) VALUES('authored-job','agent_purge','running','{"agentId":"writer","runtimeId":"owned-runtime"}','now');`);
+		for (const agent of ["writer", "neighbor"]) {
+			db.prepare(
+				"INSERT INTO memory_artifacts(agent_id,source_path,source_sha256,source_kind,session_id,session_token,captured_at,content,updated_at,project) VALUES(?,?,'hash','summary','sess','token','now','evidence','now','alpha')",
+			).run(agent, `${agent}/note.md`);
+			db.prepare(
+				"INSERT INTO memories_cold(archive_id,memory_id,content,agent_id,project,cold_source_id,original_created_at,archived_at,archived_reason,original_row_json,provenance_resolved) VALUES(?,?,'archived',?,'beta',?,'now','now','fixture','{}',0)",
+			).run(agent, agent, agent, "writer/note.md");
+		}
+		db.exec("UPDATE agents SET archived_at='now' WHERE id='writer'");
+		const page = domainCall(handle, "memory.purgeAuthoredPage", {
+			...header("writer", null),
+			input: {
+				authorUserId: null,
+				classificationId: null,
+				jobId: "authored-job",
+				runtimeId: "owned-runtime",
+				page: { limit: 50, cursor: null },
+			},
+		});
+		expect(page).toMatchObject({ counts: { memoryArtifacts: 1 }, progress: { complete: true } });
+		for (const table of ["memory_artifacts", "memories_cold"])
+			expect(db.prepare(`SELECT agent_id FROM ${table}`).all()).toEqual([{ agent_id: "neighbor" }]);
+	} finally {
+		handle.close();
+	}
+});
+
 test("legacy deletion removes private cold projections of the admitted evidence", () => {
 	const handle = open(":memory:", { networkFilesystem: false, now });
 	try {
@@ -1144,6 +1177,8 @@ test("hard purge removes only the exact memory and its hot and cold projections"
 				"INSERT INTO memories_cold(archive_id,memory_id,content,agent_id,project,original_created_at,archived_at,archived_reason,original_row_json,provenance_resolved) VALUES(?,?,?,?,?,?,?,'fixture','{}',1)",
 			).run(agent, id, "cold evidence", agent, "alpha", now, now);
 		}
+		db.exec(`INSERT INTO memories_cold(archive_id,memory_id,content,agent_id,project,author_user_id,original_created_at,archived_at,archived_reason,original_row_json,provenance_resolved)
+			VALUES('earlier','writer-note','earlier copy','writer','beta','bob','now','now','fixture','{"visibility":"private","version":7}',0)`);
 		const purge = (agent: string, project = "alpha", version = 1) =>
 			db
 				.transaction(() => domainParentCall(db, "memory.purge", header(agent, project), { id: "writer-note", version }))

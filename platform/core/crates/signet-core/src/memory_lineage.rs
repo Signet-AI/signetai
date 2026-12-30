@@ -205,6 +205,42 @@ fn purge_cold_archive(tx: &mut Tx<'_>, permit: &Permit, archive_id: &str) -> Res
     })
 }
 
+fn purge_cold_evidence(tx: &mut Tx<'_>, permit: &Permit, source: &str) -> Result<()> {
+    let scope = permit.scope()?;
+    let actor = permit.principal().ok_or(Error::AuthorityChanged)?;
+    let archives = tx.query(
+        "SELECT archive_id,memory_id FROM memories_cold WHERE agent_id=?1 AND (source_id=?2 OR cold_source_id=?2)
+         AND (?3 IS NULL OR project IN (SELECT value FROM json_each(?3))) AND compartment_id IS ?4 LIMIT 257",
+        Params::Positional(&[
+            scope.agent_id.as_str().into(),
+            source.into(),
+            project_grant(actor)?,
+            scope.compartment_id.into(),
+        ]),
+    )?;
+    if archives.len() > 256 {
+        return Err(Error::LimitExceeded(
+            "Too many evidence archives to purge atomically".into(),
+        ));
+    }
+    for index in 0..archives.len() {
+        let archive = archives
+            .value(index, "archive_id")
+            .and_then(Value::as_str)
+            .ok_or(Error::AuthorityChanged)?;
+        let memory = archives
+            .value(index, "memory_id")
+            .and_then(Value::as_str)
+            .ok_or(Error::AuthorityChanged)?;
+        tx.execute(
+            "DELETE FROM memories_cold WHERE archive_id=? AND agent_id=?",
+            Params::Positional(&[archive.into(), scope.agent_id.as_str().into()]),
+        )?;
+        purge_orphaned_memory(tx, permit, memory)?;
+    }
+    Ok(())
+}
+
 fn purge_orphaned_memory(tx: &mut Tx<'_>, permit: &Permit, id: &str) -> Result<()> {
     let agent = permit.scope()?.agent_id.as_str();
     let siblings = tx.query("SELECT agent_id FROM memories WHERE id=?1 UNION SELECT agent_id FROM memories_cold WHERE memory_id=?1", Params::Positional(&[id.into()]))?;
@@ -269,7 +305,10 @@ fn erase_memory_at_depth(
             purge_dependents(tx, permit, "attribute", attribute, depth + 1)?;
         }
     }
-    erase_cold_rows(tx, permit, input)?;
+    tx.execute(
+        "DELETE FROM memories_cold WHERE memory_id=? AND agent_id=? AND compartment_id IS ?",
+        Params::Positional(&[id.into(), agent.into(), scope.compartment_id.into()]),
+    )?;
     let sibling = tx.query(
         "SELECT 1 FROM memories_cold WHERE memory_id=?1 AND agent_id<>?2 LIMIT 1",
         Params::Positional(&[id.into(), agent.into()]),
@@ -503,29 +542,7 @@ fn purge_summary(tx: &mut Tx<'_>, permit: &Permit, input: &SummaryDeletion) -> R
             return Err(Error::AuthorityChanged);
         }
         purge_dependents(tx, permit, "summary", id, 0)?;
-        let cold = tx.query("SELECT archive_id,memory_id FROM memories_cold WHERE (source_id=?1 OR cold_source_id=?1) AND agent_id=?2 AND (?3 IS NULL OR project IN (SELECT value FROM json_each(?3))) AND compartment_id IS ?4 AND provenance_resolved=1
-        AND (COALESCE(json_extract(original_row_json,'$.visibility'),'global') IN ('global','project') OR ?5 OR author_user_id=?6) LIMIT 257",
-        Params::Positional(&[id.into(),agent.into(),project_grant(actor)?,scope.compartment_id.into(),i64::from(actor.uses_agent_audience()).into(),actor.user_id().into()]))?;
-        if cold.len() > 256 {
-            return Err(Error::LimitExceeded(
-                "Too many summary archives to purge atomically".into(),
-            ));
-        }
-        for i in 0..cold.len() {
-            let archive_id = cold
-                .value(i, "archive_id")
-                .and_then(Value::as_str)
-                .ok_or(Error::AuthorityChanged)?;
-            let memory_id = cold
-                .value(i, "memory_id")
-                .and_then(Value::as_str)
-                .ok_or(Error::AuthorityChanged)?;
-            tx.execute(
-                "DELETE FROM memories_cold WHERE archive_id=? AND agent_id=?",
-                Params::Positional(&[archive_id.into(), agent.into()]),
-            )?;
-            purge_orphaned_memory(tx, permit, memory_id)?;
-        }
+        purge_cold_evidence(tx, permit, id)?;
     }
     for sql in [
         "DELETE FROM session_summary_children WHERE parent_id=?1 OR child_id=?1",
@@ -1306,7 +1323,6 @@ fn cleanup_transcript_projections(
     tx: &mut Tx<'_>,
     permit: &Permit,
     session: &str,
-    owns_private: bool,
     limit: u32,
 ) -> Result<(u32, u32)> {
     let scope = permit.scope()?;
@@ -1315,11 +1331,10 @@ fn cleanup_transcript_projections(
         scope.agent_id.as_str().into(),
         session.into(),
         project_grant(actor)?,
-        i64::from(owns_private).into(),
+        i64::from(limit).into(),
         scope.compartment_id.into(),
         i64::from(actor.audience_user().is_none()).into(),
         actor.audience_user().flatten().into(),
-        i64::from(limit).into(),
     ];
     let audience = "AND (?6 OR NOT EXISTS(SELECT 1 FROM compartment_members m WHERE m.compartment_id=t.compartment_id
                  AND NOT EXISTS(SELECT 1 FROM classification_audience a WHERE a.classification_id=m.classification_id
@@ -1328,8 +1343,7 @@ fn cleanup_transcript_projections(
     let partition = "t.agent_id=?1 AND (?3 IS NULL OR t.project IN (SELECT value FROM json_each(?3))) AND (?5 IS NULL OR t.compartment_id IS ?5)";
     let cold = tx.query(&format!("SELECT t.archive_id,t.memory_id,t.project,t.compartment_id FROM memories_cold t
         WHERE {partition} AND (t.source_id IN (?2,'session:'||?2) OR t.cold_source_id IN (?2,'session:'||?2))
-          AND (?4 OR (t.provenance_resolved=1 AND (COALESCE(json_extract(t.original_row_json,'$.visibility'),'global') IN ('global','project') OR t.author_user_id=?7)))
-        {audience} ORDER BY t.archive_id LIMIT ?8"),Params::Positional(&args))?;
+        {audience} ORDER BY t.archive_id LIMIT ?4"),Params::Positional(&args))?;
     for i in 0..cold.len() {
         let archive = cold
             .value(i, "archive_id")
@@ -1371,11 +1385,11 @@ fn cleanup_transcript_projections(
         return Ok((archived, 0));
     }
     let mut args = args;
-    args[7] = i64::from(limit - archived).into();
+    args[3] = i64::from(limit - archived).into();
     let summaries = tx.query(
         &format!(
             "SELECT t.id,t.project,t.compartment_id FROM session_summaries t WHERE {partition}
-        AND t.session_key IN (?2,'session:'||?2) {audience} ORDER BY t.id LIMIT ?8"
+        AND t.session_key IN (?2,'session:'||?2) {audience} ORDER BY t.id LIMIT ?4"
         ),
         Params::Positional(&args),
     )?;
@@ -1514,7 +1528,7 @@ fn detach_transcript(
     );
     if input.cleanup == Some(true) {
         let (archived, summaries) =
-            cleanup_transcript_projections(tx, permit, session, owns_private, input.page.limit)?;
+            cleanup_transcript_projections(tx, permit, session, input.page.limit)?;
         if archived != 0 {
             *counts.entry("coldMemories".into()).or_default() += u64::from(archived);
         }
