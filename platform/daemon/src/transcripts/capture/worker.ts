@@ -504,7 +504,7 @@ async function resolveJobTranscript(
 	const stored = await sessionTranscript(dbAccessor, job);
 	if (job.transcriptPath) {
 		const upload = job.transcriptPath.startsWith("signet-upload:")
-			? await readHookUploadTranscript(job.agentId, job.id, job.transcriptPath.slice("signet-upload:".length))
+			? await readHookUploadTranscript(job.agentId, job.id, job.transcriptPath.slice("signet-upload:".length), signal)
 			: null;
 		const source = upload
 			? {
