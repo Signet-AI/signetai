@@ -5,7 +5,7 @@ import { copyFile, mkdtemp, rename, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { closeDbAccessor, initDbAccessor, initDbAccessorReadOnly } from "./accessor";
+import { closeDbAccessor, initDbAccessor, initDbAccessorLite } from "./accessor";
 import { registerDbAccessorCloseParticipant } from "./accessor-lifecycle";
 import { createDbOwnerClient, isDbOwnerUnavailable } from "./client";
 import {
@@ -213,9 +213,15 @@ for (const accessor of [false, true]) {
 		});
 		try {
 			if (accessor) {
-				initDbAccessor(dbPath, { agentsDir: directory });
-				await closeDbAccessor();
-				initDbAccessorReadOnly(dbPath, "builtin:sqlite-vec");
+				const previous = createDbOwnerClient({ dbPath });
+				await previous.initialize(directory);
+				initDbAccessorLite(
+					dbPath,
+					"builtin:sqlite-vec",
+					() => previous.health(),
+					() => {},
+				);
+				await previous.close();
 			}
 			await registerDbOwnerClient(dbPath, owner);
 			const replacing = startDbOwnerWithRole(dbPath, "generic");

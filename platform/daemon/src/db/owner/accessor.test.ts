@@ -39,7 +39,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
 import {
 	backfillVecEmbeddings,
@@ -52,7 +52,6 @@ import {
 	DbSpacePreflightError,
 	DbWriteQueueFullError,
 	getDbAccessor,
-	hasPendingMigrationBackup,
 	initDbAccessor,
 	initDbAccessorAsync,
 	initDbAccessorLite,
@@ -60,8 +59,7 @@ import {
 	MAX_READ_CONNECTIONS,
 	MAX_WRITE_QUEUE,
 	MIGRATION_BACKUP_CHUNK_BYTES,
-	MigrationBackupAdmissionError,
-	pruneMigrationBackupsAfterIntegrity,
+	releaseMigrationBackups,
 	readVecEmbeddingDimensions,
 	resolveSqliteAgentsDir,
 	runWriteTxAsync,
@@ -754,7 +752,7 @@ describe("DbAccessor", () => {
 			ownerConnection.close(true);
 		}
 	});
-	test("defers migration when a retained rollback backup is unverified", () => {
+	test("migrates past an unverified rollback backup and keeps it", () => {
 		const dbPath = tmpDbPath();
 		cleanupDirs.push(join(dbPath, ".."));
 
@@ -766,9 +764,6 @@ describe("DbAccessor", () => {
 			db.exec("DELETE FROM schema_migrations WHERE version = 128");
 			db.exec("DROP INDEX IF EXISTS idx_memory_jobs_diagnostics_status_created_at");
 			db.exec("DROP INDEX IF EXISTS idx_memory_jobs_diagnostics_error_updated_at");
-			db.exec("ALTER TABLE memory_jobs RENAME TO memory_jobs_original");
-			db.exec("CREATE TABLE memory_jobs (id TEXT PRIMARY KEY)");
-			db.exec("DROP TABLE memory_jobs_original");
 		} finally {
 			db.close(true);
 		}
@@ -778,11 +773,11 @@ describe("DbAccessor", () => {
 		const backupNames = readdirSync(join(dbPath, "..")).filter(
 			(name) => name.includes(".bak-v") && !name.endsWith(".cursor.json"),
 		);
-		expect(backupNames).toHaveLength(1);
-		expect(existsSync(join(dbPath, "..", backupNames[0]))).toBe(true);
+		expect(backupNames).toHaveLength(2);
+		expect(backupNames.every((name) => existsSync(join(dbPath, "..", name)))).toBe(true);
 	});
 
-	test("defers migration when a matching rollback cursor is still at byte zero", async () => {
+	test("replaces a half-written rollback copy", async () => {
 		const dbPath = tmpDbPath();
 		cleanupDirs.push(join(dbPath, ".."));
 
@@ -798,9 +793,6 @@ describe("DbAccessor", () => {
 			db.exec("DELETE FROM schema_migrations WHERE version = 128");
 			db.exec("DROP INDEX IF EXISTS idx_memory_jobs_diagnostics_status_created_at");
 			db.exec("DROP INDEX IF EXISTS idx_memory_jobs_diagnostics_error_updated_at");
-			db.exec("ALTER TABLE memory_jobs RENAME TO memory_jobs_original");
-			db.exec("CREATE TABLE memory_jobs (id TEXT PRIMARY KEY)");
-			db.exec("DROP TABLE memory_jobs_original");
 		} finally {
 			db.close(true);
 		}
@@ -813,14 +805,18 @@ describe("DbAccessor", () => {
 			JSON.stringify({
 				sourcePath: dbPath,
 				sourceSize: source.size,
-				sourceMtimeMs: source.mtimeMs,
+				sourceMtimeMs: source.mtimeMs - 1,
 				destination: backupPath,
 				offset: 0,
 			}),
 		);
 
-		const result = await initDbAccessorAsync(dbPath);
-		expect(result.deferredMigrationVerification).toBe(true);
+		await initDbAccessorAsync(dbPath);
+		expect(existsSync(backupPath)).toBe(false);
+		expect(existsSync(`${backupPath}.cursor.json`)).toBe(false);
+		const copies = readdirSync(join(dbPath, "..")).filter((name) => /\.bak-v\d+-\d+$/.test(name));
+		expect(copies).toHaveLength(1);
+		expect(statSync(join(dbPath, "..", copies[0] ?? "")).size).toBeGreaterThan(0);
 	});
 
 	test("withWriteTx provides working write access", () => {
@@ -913,7 +909,7 @@ describe("DbAccessor", () => {
 					state.latched = getEventLoopLiveness(5_000);
 					db.prepare("SELECT 1").get();
 				},
-				{ siteToken: "db/owner/accessor.test.ts:908" },
+				{ siteToken: "db/owner/accessor.test.ts:904" },
 			);
 		} finally {
 			Date.now = realNow;
@@ -946,7 +942,7 @@ describe("DbAccessor", () => {
 				recordEventLoopHeartbeat(5_000, 2_000);
 				state.latched = getEventLoopLiveness(5_000);
 				db.prepare("SELECT 1").get();
-			}, "db/owner/accessor.test.ts:943");
+			}, "db/owner/accessor.test.ts:939");
 		} finally {
 			Date.now = realNow;
 		}
@@ -980,7 +976,7 @@ describe("DbAccessor", () => {
 					state.latched = getEventLoopLiveness(5_000);
 					db.prepare("SELECT 1").get();
 				},
-				{ siteToken: "db/owner/accessor.test.ts:975" },
+				{ siteToken: "db/owner/accessor.test.ts:971" },
 			);
 		} finally {
 			Date.now = realNow;
@@ -1318,25 +1314,31 @@ describe("DbAccessor", () => {
 		mkdirSync(directoryBackupPath);
 		writeFileSync(operatorBackupPath, "operator backup");
 
-		pruneMigrationBackupsAfterIntegrity(dbPath);
+		releaseMigrationBackups(dbPath, regularBackupPath);
 
-		expect(existsSync(regularBackupPath)).toBe(true);
+		expect(existsSync(regularBackupPath)).toBe(false);
 		expect(existsSync(directoryBackupPath)).toBe(true);
 		expect(existsSync(operatorBackupPath)).toBe(true);
 	});
 
-	test("protects a cursorless legacy backup until its verification pass", () => {
+	test("a pass releases every generated copy, whatever path its cursor names", () => {
 		const dbPath = tmpDbPath();
 		cleanupDirs.push(join(dbPath, ".."));
 		writeFileSync(dbPath, "database");
-		const legacyBackupPath = `${dbPath}.bak-v89-1000`;
-		writeFileSync(legacyBackupPath, "legacy rollback");
+		const paths = ["bak-v89-1000", "bak-v90-2000", "bak-v91-3000", "bak-mine"].map((name) => `${dbPath}.${name}`);
+		for (const path of paths) writeFileSync(path, "rollback");
+		const [legacy = "", older = "", moved = "", own = ""] = paths;
+		const cursor = { sourceSize: 8, sourceMtimeMs: 1, offset: 8 };
+		writeFileSync(`${older}.cursor.json`, JSON.stringify({ ...cursor, sourcePath: dbPath, destination: older }));
+		writeFileSync(
+			`${moved}.cursor.json`,
+			JSON.stringify({ ...cursor, sourcePath: "/elsewhere/test.db", destination: "/elsewhere/copy" }),
+		);
 
-		pruneMigrationBackupsAfterIntegrity(dbPath);
-		expect(existsSync(legacyBackupPath)).toBe(true);
-
-		pruneMigrationBackupsAfterIntegrity(dbPath, undefined, legacyBackupPath);
-		expect(existsSync(legacyBackupPath)).toBe(false);
+		const released = releaseMigrationBackups(dbPath, legacy);
+		expect(released.at(-1)).toBe(basename(legacy));
+		expect([...released].sort()).toEqual([legacy, older, moved].map((path) => basename(path)).sort());
+		expect(readdirSync(join(dbPath, "..")).sort()).toEqual([basename(dbPath), basename(own)].sort());
 	});
 
 	test("shares the exact generated backup-name predicate", () => {
@@ -1428,42 +1430,41 @@ describe("DbAccessor", () => {
 		});
 
 		expect(operations.slice(0, 3)).toEqual([
-			`unlink:${staleName}`,
 			`unlink:${staleName}.verdict.json`,
+			`unlink:${staleName}`,
 			`unlink:${staleName}.cursor.json`,
 		]);
 		expect(operations[3]).toContain("copy:test.db.bak-v62-6000");
 	});
 
-	test("preserves and refuses a stale rollback point with a failed checkpoint", () => {
+	test("names the unchecked copies when there is no room for a new one", () => {
 		const dbPath = tmpDbPath();
 		cleanupDirs.push(join(dbPath, ".."));
-		const dbDir = join(dbPath, "..");
 		writeFileSync(dbPath, "database");
-		const staleName = "test.db.bak-v61-4000";
-		const stalePath = join(dbDir, staleName);
-		writeFileSync(stalePath, "rollback");
-		writeFileSync(
-			`${stalePath}.cursor.json`,
-			JSON.stringify({ sourcePath: dbPath, sourceSize: 7, sourceMtimeMs: 100, destination: stalePath, offset: 7 }),
-		);
-		const operations: string[] = [];
-
-		expect(() =>
-			backupBeforeMigration({ exec: () => {} }, dbPath, 62, {
-				copyFileSync: () => operations.push("copy"),
-				readdirSync: () => [staleName],
-				statSync: (path) => (String(path).endsWith("test.db") ? { mtimeMs: 200, size: 8 } : { mtimeMs: 4000, size: 8 }),
-				statfsSync: () => ({ bavail: MIGRATION_BACKUP_CHUNK_BYTES * 4, bsize: 1 }),
-				unlinkSync: (path) => operations.push(`unlink:${path}`),
-				now: () => 6000,
-				log: () => {},
-				readVerificationCheckpoint: () => "failed:integrity-unverified",
-			}),
-		).toThrow(MigrationBackupAdmissionError);
-		expect(operations).toEqual([]);
-		expect(existsSync(stalePath)).toBe(true);
-		expect(existsSync(`${stalePath}.cursor.json`)).toBe(true);
+		const older = `${dbPath}.bak-v61-4000`;
+		writeFileSync(older, "rollback copy");
+		const deps = {
+			copyFileSync: () => {
+				throw new Error("The copy must not start");
+			},
+			readdirSync: (path: string) => readdirSync(path),
+			statSync,
+			statfsSync: () => ({ bavail: 4, bsize: 1 }),
+			unlinkSync,
+			now: () => 6000,
+			log: () => {},
+		};
+		let refusal: unknown;
+		try {
+			backupBeforeMigration({ exec: () => {} }, dbPath, 62, deps);
+		} catch (error) {
+			refusal = error;
+		}
+		expect(refusal).toBeInstanceOf(DbSpacePreflightError);
+		expect(String(refusal)).toContain("insufficient disk space");
+		expect(String(refusal)).toContain("test.db.bak-v61-4000 (13 bytes)");
+		expect(String(refusal)).toContain("`signet repair migration-verify`");
+		expect(existsSync(older)).toBe(true);
 	});
 
 	test.each(["cursorless", "zero offset", "source mismatch"])(
@@ -1677,6 +1678,7 @@ describe("DbAccessor", () => {
 			},
 			readdirSync: () => ["test.db.bak-v59-2000", ...Array.from(files.keys())],
 			statSync: (path) => {
+				if (path === dbPath) return { mtimeMs: 1, size: 8 };
 				const name = String(path).slice(dbDir.length + 1);
 				const mtime = files.get(name);
 				if (mtime === undefined) throw missing;
@@ -1963,8 +1965,7 @@ describe("DbAccessor", () => {
 
 		expect(backupPath).not.toBe(staleBackupPath);
 		expect(readFileSync(backupPath)).toEqual(source);
-		expect(existsSync(staleBackupPath)).toBe(false);
-		expect(existsSync(`${staleBackupPath}.cursor.json`)).toBe(false);
+		expect(readFileSync(staleBackupPath)).toEqual(source);
 	});
 
 	test("rejects a cursor whose destination is a symlink without truncating its target", async () => {
@@ -2088,7 +2089,6 @@ describe("DbAccessor", () => {
 				offset: source.length,
 			}),
 		);
-		writeFileSync(`${oldBackupPath}.verdict.json`, JSON.stringify({ status: "complete" }));
 		const resumablePath = `${dbPath}.bak-v71-8000`;
 		mkdirSync(resumablePath);
 		const offset = 4;
@@ -2103,7 +2103,8 @@ describe("DbAccessor", () => {
 			}),
 		);
 
-		const backupPath = await backupBeforeMigrationAsync({ exec: () => {} }, dbPath, 71);
+		const checked = { exec: () => {}, prepare: () => ({ get: () => ({ status: "complete" }) }) };
+		const backupPath = await backupBeforeMigrationAsync(checked, dbPath, 71);
 		expect(backupPath).not.toBe(resumablePath);
 		expect(readFileSync(backupPath)).toEqual(source);
 		expect(existsSync(oldBackupPath)).toBe(false);
@@ -2126,7 +2127,6 @@ describe("DbAccessor", () => {
 				offset: source.length,
 			}),
 		);
-		writeFileSync(`${oldBackupPath}.verdict.json`, JSON.stringify({ status: "complete" }));
 		const deps = {
 			copyFileSync,
 			readdirSync: (path: string) => readdirSync(path).sort(),
@@ -2139,6 +2139,7 @@ describe("DbAccessor", () => {
 			unlinkSync,
 			now: () => 9000,
 			log: () => {},
+			readVerificationCheckpoint: () => "complete",
 		};
 
 		const backupPath = await backupBeforeMigrationAsync({ exec: () => {} }, dbPath, 71, deps);
@@ -2146,21 +2147,6 @@ describe("DbAccessor", () => {
 		expect(existsSync(backupPath)).toBe(true);
 		expect(existsSync(oldBackupPath)).toBe(false);
 	});
-	test("prunes the retained migration backup only after integrity passes", () => {
-		const dbPath = tmpDbPath();
-		cleanupDirs.push(join(dbPath, ".."));
-		writeFileSync(dbPath, "database");
-		const backupPath = `${dbPath}.bak-v72-9000`;
-		writeFileSync(backupPath, "database");
-		writeFileSync(`${backupPath}.cursor.json`, "stale cursor");
-
-		expect(hasPendingMigrationBackup(dbPath)).toBe(true);
-		pruneMigrationBackupsAfterIntegrity(dbPath);
-		expect(hasPendingMigrationBackup(dbPath)).toBe(false);
-		expect(existsSync(backupPath)).toBe(false);
-		expect(existsSync(`${backupPath}.cursor.json`)).toBe(false);
-	});
-
 	test("propagates a failed rollback backup deletion after integrity passes", () => {
 		const dbPath = "/tmp/migration-prune-failure/test.db";
 		const deps = {
@@ -2176,7 +2162,7 @@ describe("DbAccessor", () => {
 			readVerificationCheckpoint: () => "complete",
 		};
 
-		expect(() => pruneMigrationBackupsAfterIntegrity(dbPath, deps)).toThrow("unlink denied");
+		expect(() => releaseMigrationBackups(dbPath, `${dbPath}.bak-v72-9000`, deps)).toThrow("unlink denied");
 	});
 });
 

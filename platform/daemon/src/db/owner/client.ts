@@ -124,7 +124,6 @@ export interface DbOwnerInitializationResult {
 	readonly initialized: true;
 	readonly pendingVecBackfill: boolean;
 	readonly extensionPath?: string | null;
-	readonly deferredMigrationVerification?: boolean;
 }
 
 export interface DbOwnerClient {

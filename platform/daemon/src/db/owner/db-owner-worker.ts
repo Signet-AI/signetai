@@ -1489,7 +1489,6 @@ export function runDbOwnerWorker(): void {
 			initialized: true,
 			pendingVecBackfill: initialization.pendingVecBackfill,
 			...(initialization.extensionPath !== undefined ? { extensionPath: initialization.extensionPath } : {}),
-			...(initialization.deferredMigrationVerification ? { deferredMigrationVerification: true } : {}),
 		};
 	}
 

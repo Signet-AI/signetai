@@ -8,6 +8,9 @@ export const MIGRATION_VERIFY_REQUEST_TIMEOUT_MS = 16 * 60_000;
 interface MigrationVerifyResponse {
 	readonly status?: unknown;
 	readonly backup?: unknown;
+	readonly releasedBackups?: unknown;
+	readonly keptBackups?: unknown;
+	readonly resultStored?: unknown;
 	readonly migrationBackupPending?: unknown;
 	readonly ftsStartupRecovery?: unknown;
 	readonly outcome?: unknown;
@@ -20,21 +23,34 @@ function summarize(
 	nextStep: "Restart" | "Start" = "Restart",
 ): string {
 	const backup = typeof data.backup === "string" ? data.backup : "the rollback backup";
+	const names = (value: unknown): string => (Array.isArray(value) ? value.join(", ") : "");
 	if (completed) {
-		const passed = `Migration verification passed; ${backup} was pruned.`;
+		const released = names(data.releasedBackups);
+		const kept = names(data.keptBackups);
+		if (kept !== "")
+			return chalk.yellow(
+				`The database passed the check. ${released === "" ? "No rollback backup was deleted." : `Deleted: ${released}.`} Kept: ${kept}. Signet has no record that the upgrade they were made for has finished, so they may be the only way back to the earlier release. ${nextStep} the daemon. If it reports too little disk space, free other space or move the kept backups, with the .json files next to them, to another disk.`,
+			);
+		const passed = released.includes(", ")
+			? `Migration verification passed; these rollback backups were deleted: ${released}.`
+			: `Migration verification passed; ${backup} was pruned.`;
 		if (data.migrationBackupPending === true)
 			return chalk.yellow(`${passed} Another migration backup is pending; FTS startup recovery remains blocked.`);
 		if (data.ftsStartupRecovery === "next_start")
 			return chalk.green(`${passed} ${nextStep} the daemon to run FTS startup recovery.`);
 		return chalk.green(passed);
 	}
+	if (data.status === "failed" && data.resultStored === false)
+		return chalk.red(
+			`Migration verification found integrity problems, but the result could not be saved. Do not start the daemon: it would not know about the damage and could migrate the database. ${backup} is retained. Free disk space, run this command again, and restore the database from a verified backup.`,
+		);
 	if (data.status === "failed")
 		return chalk.red(
 			`Migration verification found integrity problems; ${backup} is retained. Restore it from a verified backup.`,
 		);
 	if (data.status === "incomplete")
 		return chalk.yellow(
-			"Migration verification did not finish; the checkpoint stays parked. Run the command again later.",
+			"Migration verification did not finish; the rollback backups are kept and nothing else changed. Run the command again later.",
 		);
 	return chalk.red(typeof data.error === "string" ? data.error : "Migration verification request failed");
 }

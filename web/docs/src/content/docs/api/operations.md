@@ -938,13 +938,13 @@ The check can take up to 15 minutes on a large database, and other database
 work waits for it.
 
 **Response**:
-`{ status, checkpointKey, checkpointStatus, backup, messages, elapsedMs,
+`{ status, checkpointKey, checkpointStatus, backup, releasedBackups, resultStored, messages, elapsedMs,
 attemptDeadlineMs, auditId, migrationBackupPending, ftsStartupRecovery,
 outcome, success }`. Refusals give `error`, `reason`, `outcome`, and `success: false`.
 
 | Status | Meaning |
 |---|---|
-| `200` | `status: "pass"`. The database is verified and that backup is deleted. `migrationBackupPending: true` means another backup still needs verification. |
+| `200` | `status: "pass"`. The database is verified and the backups named in `releasedBackups` are deleted. `migrationBackupPending: true` means another backup still needs verification. |
 | `422` | `status: "failed"`. The check found corruption. Writes are blocked and the backup is kept. Restore the database from a verified backup. |
 | `503` | `status: "incomplete"` or `reason: "unavailable"`. The check did not finish or could not start; try again. |
 | `404` | `reason: "no_backup"`. No rollback backup is waiting for verification. |
