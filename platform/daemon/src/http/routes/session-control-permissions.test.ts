@@ -7,7 +7,7 @@ import { join } from "node:path";
 import type { Hono } from "hono";
 import type { Permission, TokenRole, TokenScope } from "../../auth";
 import { bindPrincipalAccess } from "../../auth/agent-access";
-import { legacyPrincipal, localPrincipal } from "../../auth/principal";
+import { legacyAuthor, legacyPrincipal, localPrincipal } from "../../auth/principal";
 import { localTestReadScope } from "../../recall/scope/test-support/local-read-scope";
 
 let transcriptTextSql: typeof import("../../transcripts/store/transcript-reader").transcriptTextSql;
@@ -1493,11 +1493,18 @@ describe("session control permissions in team mode", () => {
 			defaultReadAgentId: "agent-a",
 			agents: [{ id: "agent-a", kind: "legacy", owner_user_id: null, owner_group_id: null, archived_at: null }],
 		});
+		await getDbAccessor().withWriteTxAsync((db) =>
+			db
+				.prepare(
+					"INSERT INTO api_keys(id,prefix,name,key_hash,created_at,legacy,agent_id,role) VALUES(?1,?1,?1,'hash','2026-01-01T00:00:00.000Z',1,'agent-a','agent')",
+				)
+				.run(principal.credential.id),
+		);
 		const app = new appFactory();
 		app.use("*", async (c, next) => {
 			c.set("principal", principal);
 			c.set("organization", true);
-			c.set("author", { userId: null, credential: "system" });
+			c.set("author", legacyAuthor(principal));
 			c.set("auth", { authenticated: true, claims });
 			await next();
 		});
