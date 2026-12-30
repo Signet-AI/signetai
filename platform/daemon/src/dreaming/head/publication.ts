@@ -2,7 +2,7 @@ import type { HeadPublicationPlan } from "@signet/core-binding";
 import { coreCall } from "@signet/core-binding";
 import { redactCredentials } from "@signet/core";
 import { randomUUID } from "node:crypto";
-import { closeSync, constants, fstatSync, fsyncSync, openSync, readSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, fsyncSync, openSync, readSync, realpathSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { constants as osConstants } from "node:os";
 import type { WriteDb } from "../../db/owner/accessor";
@@ -73,7 +73,7 @@ export function writeProjection(db: WriteDb, root: string, { agentId, revision, 
 	if (!["linux", "darwin"].includes(process.platform) || !constants.O_NOFOLLOW || !constants.O_DIRECTORY)
 		throw new Error("No-follow MEMORY.md publication is unavailable on this platform");
 	const fs = (filesystem ??= loadFilesystem());
-	const held = [openSync(root, directory)];
+	const held = [openSync(realpathSync(root), directory)];
 	const names = agentId === "default" ? [] : ["agents", agentId];
 	try {
 		let dir = held[0];

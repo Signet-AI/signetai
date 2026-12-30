@@ -16,7 +16,13 @@ import { publishMemoryHead } from "./owner";
 
 const now = "2026-12-27T00:00:00.000Z";
 
-test.each(["dangling target", "symlinked parent", "authored legacy marker", "missing completed projection"])(
+test.each([
+	"dangling target",
+	"symlinked parent",
+	"symlinked workspace",
+	"authored legacy marker",
+	"missing completed projection",
+])(
 	"head publication handles %s without losing bytes",
 	(kind) => {
 		const root = mkdtempSync(join(tmpdir(), "head-publish-"));
@@ -55,6 +61,13 @@ test.each(["dangling target", "symlinked parent", "authored legacy marker", "mis
 					},
 				}),
 			).toMatchObject({ ok: true, revision: 1 });
+			if (kind === "symlinked workspace") {
+				const alias = join(root, "alias");
+				symlinkSync(workspace, alias, process.platform === "win32" ? "junction" : "dir");
+				expect(publishMemoryHead(db, handle, alias, "writer")).toMatchObject({ ok: true, publication: "completed" });
+				expect(readFileSync(target, "utf8")).toContain("- Meeting is Tuesday.");
+				return;
+			}
 			const publish = () => publishMemoryHead(db, handle, workspace, "writer");
 			const authored = "<!-- generated 2026-01-01 by my script -->\nHand-maintained notes\n";
 			if (kind === "missing completed projection") {
