@@ -9,7 +9,7 @@ import {
 	closeDbAccessor,
 	getDbAccessor,
 	initDbAccessor,
-	initDbAccessorReadOnly,
+	initDbAccessorLite,
 } from "../../db/owner/accessor";
 import { createDbOwnerClient, type DbOwnerClient, type DbOwnerHealth } from "../../db/owner/client";
 import type { QueueHealth } from "../../telemetry/diagnostics/diagnostics";
@@ -159,10 +159,15 @@ describe("GET /health owner diagnostics", () => {
 
 	test("health answers without waiting for active maintenance", async () => {
 		await closeDbAccessor();
-		initDbAccessorReadOnly(join(dir, "memory", "memories.db"), "builtin:sqlite-vec");
 		const owner = createDbOwnerClient({ dbPath: join(dir, "memory", "memories.db") });
 		await owner.start();
 		await owner.initialize(dir);
+		initDbAccessorLite(
+			join(dir, "memory", "memories.db"),
+			"builtin:sqlite-vec",
+			() => owner.health(),
+			() => {},
+		);
 		registerDbOwnerMaintenance(createDbOwnerMaintenance({ dbPath: join(dir, "memory", "memories.db"), owner }));
 		expect(
 			await owner.submit({ kind: "database_probe" }, { operation: "health.probe-test", lane: "read", deadlineMs: 1000 })

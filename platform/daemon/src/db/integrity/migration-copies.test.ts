@@ -1,0 +1,392 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { spawn } from "node:child_process";
+import {
+	copyFileSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
+import { LATEST_SCHEMA_VERSION, migrate, openConnection } from "@signet/core-binding";
+import { reservePort } from "../../../../../tests/support/reserve-port";
+import { pendingMigrationBackupPath, releaseMigrationBackups } from "../owner/accessor";
+import { createDbOwnerClient, type DbOwnerClient } from "../owner/client";
+import { markMigrationVerifyTerminal } from "./incremental";
+import { migrationVerifyCheckpointKey, runMigrationIntegrityVerifyGate } from "./migration-verify";
+
+const cleanups: (() => void)[] = [];
+afterEach(() => {
+	for (const cleanup of cleanups.splice(0).reverse()) cleanup();
+});
+
+function writeCopy(database: string, version: number, stamp: number): string {
+	const copy = `${database}.bak-v${version}-${stamp}`;
+	copyFileSync(database, copy);
+	writeFileSync(
+		`${copy}.cursor.json`,
+		JSON.stringify({ sourcePath: database, sourceSize: 1, sourceMtimeMs: 1, destination: copy, offset: 1 }),
+	);
+	return copy;
+}
+
+function workspaceAt(version: number): {
+	readonly workspace: string;
+	readonly database: string;
+	readonly copy: string;
+} {
+	const root = mkdtempSync(join(tmpdir(), "migration-copies-"));
+	cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+	const workspace = join(root, "ws");
+	mkdirSync(join(workspace, "data"), { recursive: true });
+	writeFileSync(join(workspace, "workspace-layout.json"), '{"version":2}');
+	const database = join(workspace, "data", "signet.db");
+	const now = new Date().toISOString();
+	migrate(database, { networkFilesystem: false, now, targetVersion: version });
+	change(
+		database,
+		"INSERT INTO memories(id,content,type,created_at,updated_at,updated_by) VALUES('kept','the harbor crane is yellow','fact','2026-01-01','2026-01-01','test')",
+	);
+	return { workspace, database, copy: writeCopy(database, version - 1, 1_700_000_000_000) };
+}
+
+function change(database: string, sql: string): void {
+	const db = openConnection(database, {
+		networkFilesystem: false,
+		now: new Date().toISOString(),
+		deferMigrations: true,
+	});
+	try {
+		db.exec(sql);
+	} finally {
+		db.close();
+	}
+}
+
+function read(database: string): unknown {
+	const db = openConnection(database, { networkFilesystem: false, now: new Date().toISOString(), readonly: true });
+	try {
+		return db
+			.prepare("SELECT (SELECT MAX(version) FROM schema_migrations) version,(SELECT content FROM memories) content")
+			.get();
+	} finally {
+		db.close();
+	}
+}
+
+const copies = (database: string): string[] =>
+	readdirSync(dirname(database))
+		.filter((name) => /\.bak-v\d+-\d+$/.test(name))
+		.sort();
+
+const boundaries = (database: string): (string | undefined)[] =>
+	copies(database).map((name) => /\.bak-v(\d+)-/.exec(name)?.[1]);
+
+async function start<Result>(
+	database: string,
+	use?: (owner: DbOwnerClient) => Promise<Result>,
+): Promise<string | null> {
+	const owner = createDbOwnerClient({ dbPath: database });
+	try {
+		await owner.initialize(dirname(dirname(database)));
+		await use?.(owner);
+		return null;
+	} catch (error) {
+		return String(error);
+	} finally {
+		await owner.close();
+	}
+}
+
+async function check(database: string, owner: DbOwnerClient): Promise<string> {
+	const backupPath = pendingMigrationBackupPath(database);
+	if (backupPath === null) throw new Error("No copy waits for a check");
+	const { phase } = await runMigrationIntegrityVerifyGate({
+		owner,
+		backupPath,
+		pruneBackup: () => releaseMigrationBackups(database, backupPath),
+	});
+	return phase;
+}
+
+const kept = { version: LATEST_SCHEMA_VERSION, content: "the harbor crane is yellow" };
+
+describe("an earlier rollback copy that was not checked (#2783)", () => {
+	test.each([171, 203])(
+		"does not stop an update from schema %d, and a pass releases all copies",
+		async (version) => {
+			const { database, copy } = workspaceAt(version);
+			let phase = "";
+			expect(await start(database)).toBeNull();
+			expect(read(database)).toEqual(kept);
+			expect(boundaries(database)).toEqual([String(version - 1), String(version)]);
+			expect(existsSync(copy)).toBe(true);
+
+			await start(database, async (owner) => {
+				phase = await check(database, owner);
+			});
+			expect(phase).toBe("pass");
+			expect(readdirSync(dirname(database)).filter((name) => name.includes(".bak-"))).toEqual([]);
+			expect(read(database)).toEqual(kept);
+		},
+		60_000,
+	);
+
+	test("a third quick update keeps the copies of the first two until one check releases all three", async () => {
+		const { database, copy } = workspaceAt(203);
+		const first = writeCopy(database, 201, 1_600_000_000_000);
+		expect(await start(database)).toBeNull();
+		expect(boundaries(database)).toEqual(["201", "202", "203"]);
+		expect(existsSync(first) && existsSync(copy)).toBe(true);
+		expect(await start(database, (owner) => check(database, owner))).toBeNull();
+		expect(copies(database)).toEqual([]);
+	}, 60_000);
+
+	test("a migration that fails again and again leaves one copy for its schema version", async () => {
+		const { database, copy } = workspaceAt(203);
+		change(database, "CREATE VIEW org_job_events AS SELECT 1 AS seq, 'x' AS job_id");
+		const older = basename(copy);
+		expect(await start(database)).toContain("204");
+		const [, first = ""] = copies(database);
+		for (let attempt = 0; attempt < 3; attempt++) {
+			expect(await start(database)).toContain("204");
+			expect(boundaries(database)).toEqual(["202", "203"]);
+		}
+		expect(copies(database)[0]).toBe(older);
+		const killed = `${database}.bak-v203-1700000000001`;
+		writeFileSync(killed, "half");
+		writeFileSync(
+			`${killed}.cursor.json`,
+			JSON.stringify({ sourcePath: database, sourceSize: 9, sourceMtimeMs: 1, destination: killed, offset: 4 }),
+		);
+		writeFileSync(`${database}.bak-v203-1700000000002.cursor.json`, "{}");
+		change(database, "UPDATE memories SET importance=0.9");
+		expect(await start(database)).toContain("204");
+		expect(copies(database)).not.toContain(first);
+		expect(readdirSync(dirname(database)).filter((name) => name.endsWith(".cursor.json"))).toHaveLength(2);
+		expect(boundaries(database)).toEqual(["202", "203"]);
+		change(database, "DROP VIEW org_job_events");
+		expect(await start(database)).toBeNull();
+		expect(read(database)).toEqual(kept);
+		expect(boundaries(database)).toEqual(["202", "203"]);
+	}, 60_000);
+
+	test("a check that passed before a crash is finished by the next one", async () => {
+		const { database } = workspaceAt(203);
+		await start(database);
+		const newest = pendingMigrationBackupPath(database);
+		if (newest === null) throw new Error("The update made no copy");
+		expect(
+			await start(database, (owner) =>
+				markMigrationVerifyTerminal(owner, "complete", migrationVerifyCheckpointKey(newest)),
+			),
+		).toBeNull();
+		expect(copies(database)).toHaveLength(2);
+		expect(await start(database, (owner) => check(database, owner))).toBeNull();
+		expect(copies(database)).toEqual([]);
+	}, 60_000);
+
+	test("damage found later belongs to the newest copy and refuses every further start alike", async () => {
+		const { database, copy } = workspaceAt(203);
+		await start(database);
+		change(
+			database,
+			"CREATE INDEX wrong ON memories(content); PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql='CREATE INDEX wrong ON memories(type)' WHERE name='wrong'; PRAGMA writable_schema=RESET",
+		);
+		let phase = "";
+		await start(database, async (owner) => {
+			phase = await check(database, owner);
+		});
+		expect(phase).toBe("failed");
+		expect(existsSync(`${copy}.verdict.json`)).toBe(false);
+		const before = readdirSync(dirname(database)).filter((name) => name.includes(".bak-"));
+		const first = await start(database);
+		expect(first).toContain("the database failed integrity verification after an earlier upgrade");
+		expect(first).toContain("First: ");
+		for (const name of copies(database)) expect(first).toContain(name);
+		expect(first).toContain("restore the database from a backup that you know is good");
+		expect(await start(database)).toBe(first);
+		expect(readdirSync(dirname(database)).filter((name) => name.includes(".bak-"))).toEqual(before);
+	}, 60_000);
+
+	test.each(["symlink", "renamed directory"])(
+		"a failed check still refuses the start through a %s",
+		async (kind) => {
+			const { workspace, database, copy } = workspaceAt(203);
+			writeFileSync(`${copy}.verdict.json`, JSON.stringify({ status: "failed:integrity-unverified" }));
+			const other = join(dirname(workspace), "other");
+			if (kind === "symlink") symlinkSync(workspace, other);
+			else renameSync(workspace, other);
+			const reached = join(other, "data", basename(database));
+			expect(await start(reached)).toContain("failed integrity verification");
+			expect(read(reached)).toMatchObject({ version: 203 });
+			expect(boundaries(reached)).toEqual(["202"]);
+		},
+		60_000,
+	);
+
+	test("a moved workspace cleans up a half-written copy and releases the others after a check", async () => {
+		const { workspace, database } = workspaceAt(203);
+		const half = `${database}.bak-v203-1700000000001`;
+		writeFileSync(half, "half");
+		writeFileSync(
+			`${half}.cursor.json`,
+			JSON.stringify({ sourcePath: database, sourceSize: 9, sourceMtimeMs: 1, destination: half, offset: 4 }),
+		);
+		const moved = join(dirname(workspace), "moved");
+		renameSync(workspace, moved);
+		const reached = join(moved, "data", basename(database));
+		expect(await start(reached)).toBeNull();
+		expect(copies(reached)).toHaveLength(2);
+		expect(copies(reached)).not.toContain(basename(half));
+		expect(await start(reached, (owner) => check(reached, owner))).toBeNull();
+		expect(copies(reached)).toEqual([]);
+	}, 60_000);
+
+	test("only a finished migration is recorded in the cursor files", async () => {
+		const { database } = workspaceAt(203);
+		const finished = (): unknown[] =>
+			copies(database).map(
+				(name) => JSON.parse(readFileSync(join(dirname(database), `${name}.cursor.json`), "utf8")).upgradeFinished,
+			);
+		change(database, "CREATE VIEW org_job_events AS SELECT 1 AS seq, 'x' AS job_id");
+		expect(await start(database)).toContain("204");
+		expect(finished()).toEqual([undefined, undefined]);
+		change(database, "DROP VIEW org_job_events");
+		expect(await start(database)).toBeNull();
+		expect(finished()).toEqual([true, true]);
+	}, 60_000);
+
+	test.each(["{", '{"status":""}', '{"status":"complete"}'])(
+		"a stored result that cannot be read refuses with the reason: %s",
+		async (content) => {
+			const { database, copy } = workspaceAt(203);
+			writeFileSync(`${copy}.verdict.json`, content);
+			expect(await start(database)).toContain(`${copy}.verdict.json is damaged`);
+			expect(read(database)).toMatchObject({ version: 203 });
+			rmSync(`${copy}.verdict.json`);
+			expect(await start(database)).toBeNull();
+		},
+		60_000,
+	);
+});
+
+async function runDaemon(
+	workspace: string,
+	port: number,
+): Promise<{ readonly output: () => string; readonly exited: Promise<number | null>; readonly pid: number }> {
+	const env: NodeJS.ProcessEnv = {
+		...process.env,
+		HOME: join(workspace, "..", "home"),
+		SIGNET_PATH: workspace,
+		SIGNET_WORKSPACE: workspace,
+		SIGNET_PORT: String(port),
+		SIGNET_HOST: "127.0.0.1",
+		SIGNET_BIND: "127.0.0.1",
+		SIGNET_DAEMON_ENTRYPOINT: "1",
+		SIGNET_TELEMETRY_OPTOUT: "1",
+	};
+	for (const name of ["HERMES_HOME", "CODEX_HOME", "SIGNET_LOG_FILE", "SIGNET_LOG_DIR"]) delete env[name];
+	let output = "";
+	const child = spawn(process.execPath, [join(import.meta.dir, "..", "..", "daemon.ts")], {
+		env,
+		detached: true,
+		stdio: ["ignore", "pipe", "pipe"],
+	});
+	for (const stream of [child.stdout, child.stderr])
+		stream.on("data", (chunk: Buffer) => {
+			output += chunk.toString();
+		});
+	const { pid } = child;
+	if (pid === undefined) throw new Error("The daemon was not started");
+	cleanups.push(() => {
+		try {
+			process.kill(-pid, "SIGKILL");
+		} catch (error) {
+			if (!(error instanceof Error) || !("code" in error) || error.code !== "ESRCH") throw error;
+		}
+	});
+	return { output: () => output, pid, exited: new Promise((resolve) => child.once("close", (code) => resolve(code))) };
+}
+
+const QUIET_CONFIG =
+	"version: 1\nschema: signet/v1\nname: copies\nmemory:\n  pipelineV2:\n    enabled: false\n  dreaming:\n    enabled: false\nembedding:\n  provider: none\nupdates:\n  auto_install: false\nharnesses: []\n";
+
+interface Health {
+	readonly pid: number;
+	readonly databaseIntegrity: { readonly state: string };
+}
+
+async function waitUntilReady(port: number, output: () => string): Promise<Health> {
+	const url = `http://127.0.0.1:${port}/health`;
+	const deadline = Date.now() + 40_000;
+	while (Date.now() < deadline) {
+		const ready = await fetch(`${url}/ready`, { signal: AbortSignal.timeout(2_000) }).then(
+			(response) => response.ok,
+			() => false,
+		);
+		if (ready) return await (await fetch(url)).json();
+		await Bun.sleep(100);
+	}
+	throw new Error(`The daemon did not become ready:\n${output()}`);
+}
+
+test("one daemon start finishes the second update and takes writes at once (#2783)", async () => {
+	const { workspace, database } = workspaceAt(203);
+	writeFileSync(join(workspace, "agent.yaml"), QUIET_CONFIG);
+	const port = await reservePort();
+	const daemon = await runDaemon(workspace, port);
+	const url = `http://127.0.0.1:${port}`;
+	const health = await waitUntilReady(port, daemon.output);
+	const saved = await fetch(`${url}/api/memory/remember`, {
+		method: "POST",
+		headers: { "Content-Type": "application/json" },
+		body: JSON.stringify({ content: "the ferry leaves at noon", type: "fact" }),
+	});
+	expect(saved.status).toBe(200);
+	expect(health.pid).toBe(daemon.pid);
+	expect(boundaries(database)).toEqual(["202", "203"]);
+}, 60_000);
+
+test("a daemon that cannot read the stored check state starts and reports it as unverified", async () => {
+	const { workspace, database } = workspaceAt(203);
+	writeFileSync(join(workspace, "agent.yaml"), QUIET_CONFIG);
+	expect(await start(database)).toBeNull();
+	const newest = pendingMigrationBackupPath(database);
+	if (newest === null) throw new Error("The update made no copy");
+	change(
+		database,
+		`PRAGMA ignore_check_constraints=ON; INSERT INTO db_integrity_checkpoints(checkpoint_key,status,attempt_count,updated_at) VALUES('${migrationVerifyCheckpointKey(newest)}','unknown',0,'2026-01-01')`,
+	);
+	const port = await reservePort();
+	const daemon = await runDaemon(workspace, port);
+	expect((await waitUntilReady(port, daemon.output)).databaseIntegrity.state).toBe("degraded");
+	expect(daemon.output()).toContain("Could not read the stored migration check state");
+}, 60_000);
+
+test("a daemon on a database that failed its check says what to do, twice alike (#2783)", async () => {
+	const { workspace, copy } = workspaceAt(203);
+	writeFileSync(join(workspace, "agent.yaml"), "version: 1\nschema: signet/v1\nname: copies\nharnesses: []\n");
+	writeFileSync(
+		`${copy}.verdict.json`,
+		JSON.stringify({ status: "failed:integrity-unverified", findingsCount: 2, firstFinding: "row 1 missing" }),
+	);
+	const messages: (string | undefined)[] = [];
+	for (let run = 0; run < 2; run++) {
+		const daemon = await runDaemon(workspace, await reservePort());
+		expect(await daemon.exited).toBe(1);
+		expect(daemon.output()).not.toContain("must initialize before serving jobs");
+		expect(daemon.output()).not.toContain("Database has closed");
+		messages.push(/the database failed integrity verification[^\n]*/.exec(daemon.output())?.[0]);
+	}
+	expect(messages[0]).toContain("Problems found: 2. First: row 1 missing.");
+	expect(messages[0]).toContain(basename(copy));
+	expect(messages[1]).toBe(messages[0]);
+	expect(readFileSync(copy).length).toBeGreaterThan(0);
+}, 60_000);

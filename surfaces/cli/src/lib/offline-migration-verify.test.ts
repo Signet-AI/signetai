@@ -17,6 +17,7 @@ import { LATEST_SCHEMA_VERSION, migrate, openConnection } from "@signet/core-bin
 import { migrationVerifyCheckpointKey } from "../../../../platform/daemon/src/db/integrity/migration-verify";
 import { createDbOwnerClient } from "../../../../platform/daemon/src/db/owner/client";
 import { acquireSingleInstanceLock, releaseSingleInstanceLock } from "../../../../tests/support/legacy-startup-lock";
+import { isWorkspaceInUse } from "./offline-core.js";
 import { verifyParkedMigrationOffline } from "./offline-migration-verify.js";
 
 const PARKED = "degraded:integrity-unverified";
@@ -25,17 +26,30 @@ afterEach(() => {
 	for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-function parkedWorkspace(corruptIndex = false, checkpoint: "parked" | "running" | "missing" = "parked") {
+const pendingWorkspace = (version: number, corruptIndex = false, upgradeFinished = true) =>
+	parkedWorkspace(corruptIndex, "missing", version, false, upgradeFinished);
+
+function parkedWorkspace(
+	corruptIndex = false,
+	checkpoint: "parked" | "running" | "missing" = "parked",
+	previousVersion = LATEST_SCHEMA_VERSION - 1,
+	verdict = true,
+	upgradeFinished = true,
+) {
 	const workspace = mkdtempSync(join(tmpdir(), "offline-migration-verify-"));
 	roots.push(workspace);
 	writeFileSync(join(workspace, "workspace-layout.json"), JSON.stringify({ version: 2 }));
 	const { database } = resolveWorkspaceLayout(workspace);
 	mkdirSync(dirname(database), { recursive: true });
 	const now = new Date().toISOString();
-	const previousVersion = LATEST_SCHEMA_VERSION - 1;
 	migrate(database, { targetVersion: previousVersion, networkFilesystem: false, now });
 	const backup = `${database}.bak-v175-1797826404724`;
-	const db = openConnection(database, { repair: true, networkFilesystem: false, lock: "external", now });
+	const ownerTables = previousVersion >= 197;
+	const db = openConnection(database, {
+		networkFilesystem: false,
+		now,
+		...(ownerTables ? { repair: true, lock: "external" as const } : { deferMigrations: true }),
+	});
 	db.exec("CREATE TABLE sentinel(a TEXT,b TEXT); INSERT INTO sentinel VALUES('keep','other')");
 	if (corruptIndex)
 		db.exec(
@@ -56,9 +70,10 @@ function parkedWorkspace(corruptIndex = false, checkpoint: "parked" | "running" 
 			sourceMtimeMs: mtimeMs - 1,
 			destination: backup,
 			offset: size,
+			...(upgradeFinished ? { upgradeFinished } : {}),
 		}),
 	);
-	writeFileSync(`${backup}.verdict.json`, JSON.stringify({ status: PARKED }));
+	if (verdict) writeFileSync(`${backup}.verdict.json`, JSON.stringify({ status: PARKED }));
 	const read = (sql: string) => {
 		const reader = openConnection(database, {
 			repair: true,
@@ -135,7 +150,13 @@ test("checks the backup that startup names, not the newest one", async () => {
 	utimesSync(backup, new Date(1_000), new Date(1_000));
 	expect(String(await startOwner(database, workspace))).toContain(basename(backup));
 	const result = await verifyParkedMigrationOffline(workspace, { actor: "operator", reason: "older blocker" });
-	expect(result).toMatchObject({ status: "pass", backup: basename(backup), migrationBackupPending: true });
+	expect(result).toMatchObject({
+		status: "pass",
+		backup: basename(backup),
+		releasedBackups: [basename(backup)],
+		keptBackups: [basename(newer)],
+		migrationBackupPending: true,
+	});
 	expect(existsSync(backup)).toBe(false);
 	expect(existsSync(newer)).toBe(true);
 	expect(String(await startOwner(database, workspace))).not.toContain("admission refused");
@@ -166,6 +187,120 @@ test("keeps the backup and the refusal when the database is damaged", async () =
 	});
 	expect(existsSync(backup)).toBe(true);
 	expect(String(await startOwner(database, workspace))).toContain("failed integrity verification");
+}, 60_000);
+
+test.each([171, LATEST_SCHEMA_VERSION - 1])(
+	"finishes a pending check on schema %d and releases every copy without writing to the database",
+	async (version) => {
+		const { workspace, database, backup, read } = pendingWorkspace(version);
+		const older = `${database}.bak-v100-1797826400000`;
+		copyFileSync(database, older);
+		copyFileSync(`${backup}.cursor.json`, `${older}.cursor.json`);
+		const before = read("SELECT count(*) AS changes FROM sqlite_schema");
+		const result = await verifyParkedMigrationOffline(workspace, { actor: "operator", reason: "no room" });
+		expect(result).toMatchObject({ success: true, status: "pass", auditId: null, migrationBackupPending: false });
+		expect([...(result.releasedBackups ?? [])].sort()).toEqual([basename(older), basename(backup)].sort());
+		expect(readdirSync(dirname(backup)).filter((name) => name.includes(".bak-"))).toEqual([]);
+		expect(read("SELECT count(*) AS changes FROM sqlite_schema")).toEqual(before);
+		expect(read("SELECT MAX(version) AS version FROM schema_migrations")).toEqual([{ version }]);
+		expect(await startOwner(database, workspace)).toBeNull();
+	},
+	60_000,
+);
+
+function run(database: string, sql: string, ...params: string[]): void {
+	const db = openConnection(database, {
+		deferMigrations: true,
+		networkFilesystem: false,
+		now: new Date().toISOString(),
+	});
+	try {
+		db.prepare(sql).run(...params);
+	} finally {
+		db.close();
+	}
+}
+
+test("keeps the copy from before an upgrade that never finished", async () => {
+	const { workspace, database, backup } = pendingWorkspace(171);
+	for (const suffix of ["", ".cursor.json"]) rmSync(`${backup}${suffix}`);
+	const copies = (): (string | undefined)[] =>
+		readdirSync(dirname(database))
+			.filter((name) => /\.bak-v\d+-\d+$/.test(name))
+			.map((name) => /\.bak-(v\d+)-/.exec(name)?.[1])
+			.sort();
+	run(database, "CREATE VIEW org_job_events AS SELECT 1 AS seq, 'x' AS job_id");
+	expect(String(await startOwner(database, workspace))).toContain("204");
+	expect(String(await startOwner(database, workspace))).toContain("204");
+	expect(copies()).toEqual(["v171", "v203"]);
+	const result = await verifyParkedMigrationOffline(workspace, { actor: "operator", reason: "no room" });
+	expect(copies()).toEqual(["v171", "v203"]);
+	expect(result).toMatchObject({ success: true, status: "pass", releasedBackups: [], migrationBackupPending: true });
+	expect(result.keptBackups).toHaveLength(2);
+	expect(isWorkspaceInUse(workspace)).toBe(false);
+	run(database, "DROP VIEW org_job_events");
+	expect(await startOwner(database, workspace)).toBeNull();
+	expect(copies()).toEqual(["v171", "v203"]);
+}, 60_000);
+
+test("a check attempt by a daemon proves that the upgrade finished", async () => {
+	const { workspace, database, backup } = pendingWorkspace(LATEST_SCHEMA_VERSION - 1, false, false);
+	const older = `${database}.bak-v100-1797826400000`;
+	copyFileSync(database, older);
+	run(
+		database,
+		"INSERT INTO db_integrity_checkpoints(checkpoint_key,status,attempt_count,schema_version,updated_at) VALUES(?,'running',1,(SELECT schema_version FROM pragma_schema_version),?)",
+		migrationVerifyCheckpointKey(backup),
+		new Date().toISOString(),
+	);
+	const result = await verifyParkedMigrationOffline(workspace, { actor: "operator", reason: "no room" });
+	expect(result).toMatchObject({ releasedBackups: [basename(backup)], keptBackups: [basename(older)] });
+	expect(existsSync(older)).toBe(true);
+}, 60_000);
+
+test("says when a failed result could not be stored", async () => {
+	const { workspace, backup } = pendingWorkspace(LATEST_SCHEMA_VERSION - 1, true);
+	mkdirSync(`${backup}.verdict.json.tmp-${process.pid}`);
+	const result = await verifyParkedMigrationOffline(workspace, { actor: "operator", reason: "no room" });
+	expect(result).toMatchObject({ success: false, status: "failed", resultStored: false });
+	expect(existsSync(backup)).toBe(true);
+}, 60_000);
+
+test("a pending check that finds damage keeps the copies and refuses the next start", async () => {
+	const { workspace, database, backup } = pendingWorkspace(LATEST_SCHEMA_VERSION - 1, true);
+	const result = await verifyParkedMigrationOffline(workspace, { actor: "operator", reason: "no room" });
+	expect(result).toMatchObject({ success: false, status: "failed", releasedBackups: [] });
+	expect(existsSync(backup)).toBe(true);
+	expect(String(await startOwner(database, workspace))).toContain("failed integrity verification");
+}, 60_000);
+
+test.each([171, LATEST_SCHEMA_VERSION - 1])(
+	"finds a CHECK violation that a read-only check misses on schema %d and keeps the copies",
+	async (version) => {
+		const { workspace, database, backup } = pendingWorkspace(version);
+		const db = openConnection(database, {
+			deferMigrations: true,
+			networkFilesystem: false,
+			now: new Date().toISOString(),
+		});
+		db.exec(
+			"CREATE TABLE limited(a INTEGER CHECK(a<5)); PRAGMA ignore_check_constraints=ON; INSERT INTO limited VALUES(9); PRAGMA ignore_check_constraints=OFF",
+		);
+		db.close();
+		const result = await verifyParkedMigrationOffline(workspace, { actor: "operator", reason: "no room" });
+		expect(result).toMatchObject({ success: false, status: "failed", releasedBackups: [] });
+		expect(existsSync(backup)).toBe(true);
+	},
+	60_000,
+);
+
+test("repeats a parked check on a schema without owner tables", async () => {
+	const { workspace, database, backup } = pendingWorkspace(171);
+	writeFileSync(`${backup}.verdict.json`, JSON.stringify({ status: PARKED }));
+	expect(String(await startOwner(database, workspace))).toContain("run `signet repair migration-verify`");
+	const result = await verifyParkedMigrationOffline(workspace, { actor: "operator", reason: "old schema" });
+	expect(result).toMatchObject({ success: true, releasedBackups: [basename(backup)] });
+	expect(await startOwner(database, workspace)).toBeNull();
 }, 60_000);
 
 test("refuses while a daemon owns the workspace", async () => {

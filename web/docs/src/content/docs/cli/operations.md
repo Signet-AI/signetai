@@ -217,7 +217,7 @@ signet repair background-sessions --apply
 
 ## `signet repair migration-verify`
 
-After an upgrade migrates the database, the daemon keeps a rollback backup until a full integrity check passes. If the automatic checks cannot finish, `/health` reports `degraded:integrity-unverified`, and the backup and the next migration wait. Run this command to repeat the check.
+After an upgrade migrates the database, the daemon keeps a rollback backup until a full integrity check passes. A further upgrade does not wait for that check: it adds its own backup, and one passed check by the daemon releases all of them. If the automatic checks give up, `/health` reports `degraded:integrity-unverified`, and the backups and the next migration wait. Run this command to repeat the check. With the daemon stopped, it also runs a check that is still pending, for example when the disk has no room for another backup.
 
 If an update needs a migration while such a backup is waiting, the daemon refuses to start. Leave it stopped, run this command, then run `signet daemon start`.
 
@@ -226,9 +226,11 @@ If an update needs a migration while such a backup is waiting, the daemon refuse
 | `--reason <text>` | `manual migration verification` | Reason recorded in the audit log. |
 | `--json` | off | Print the result as JSON. |
 
-- If the check passes, the backup is deleted and the degraded state clears.
-- If it finds corruption, writes are blocked and the backup is kept. Restore from a verified backup.
-- If it cannot finish, run the command again later.
+- If the check passes, the degraded state clears. A running daemon deletes all rollback backups that lie next to the database. Files with another name stay.
+- With the daemon stopped, the command deletes only backups whose upgrade is known to have finished, and names the ones it keeps. A kept backup may be the only way back to the earlier release. This includes backups of releases that did not record it. If you need the space, move the kept backups, with the `.json` files next to them, to another disk.
+- If it finds corruption, writes are blocked and the backups are kept. Restore from a verified backup. If the command says that the result could not be saved, do not start the daemon.
+- If the check cannot finish, nothing changes. Run the command again later.
+- If you interrupt the command while the daemon is running, the daemon may still finish the check and delete the backups. Run the command again to see the result.
 
 Other database work waits while the check runs, up to 15 minutes on a large database. With the daemon stopped, do not start it or run other `signet` commands until the check finishes.
 

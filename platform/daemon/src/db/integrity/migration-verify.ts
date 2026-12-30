@@ -72,24 +72,28 @@ export function readMigrationVerifySidecarStatus(backupPath: string): string | u
 function writeMigrationVerifyTerminalVerdict(
 	backupPath: string,
 	status: typeof MIGRATION_VERIFY_PARKED_STATUS | typeof MIGRATION_VERIFY_FAILED_STATUS,
-	findingsCount: number,
+	messages: readonly string[],
 	log?: (message: string, details?: Record<string, unknown>) => void,
-): void {
+): boolean {
 	const verdictPath = migrationVerifyVerdictPath(backupPath);
 	const tempPath = `${verdictPath}.tmp-${process.pid}`;
+	const verdict = {
+		status,
+		classifiedAt: new Date().toISOString(),
+		findingsCount: messages.length,
+		firstFinding: messages[0] === undefined ? undefined : cutAtBytes(messages[0].replace(/\s+/g, " ").trim(), 300),
+	};
 	try {
-		writeFileSync(
-			tempPath,
-			`${JSON.stringify({ status, classifiedAt: new Date().toISOString(), findingsCount })}\n`,
-			"utf8",
-		);
+		writeFileSync(tempPath, `${JSON.stringify(verdict)}\n`, "utf8");
 		renameSync(tempPath, verdictPath);
+		return true;
 	} catch (error) {
 		log?.("Migration integrity terminal verdict sidecar write failed", {
 			status,
 			verdictPath,
 			error: error instanceof Error ? error.message : String(error),
 		});
+		return false;
 	}
 }
 
@@ -148,12 +152,25 @@ function isCorruptionError(error: unknown): boolean {
 	);
 }
 
+async function integrityAttempt(
+	check: () => Promise<IntegrityCheckResponse>,
+): Promise<Pick<MigrationVerifyResult, "phase" | "messages">> {
+	try {
+		const { phase, ok, messages } = await check();
+		return { phase: phase !== "complete" ? "incomplete" : ok ? "pass" : "failed", messages };
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
+		const isDeadline = message.includes("exceeded its deadline") || message.includes("DB_OWNER_DEADLINE");
+		return { phase: isDeadline || !isCorruptionError(error) ? "incomplete" : "failed", messages: [message] };
+	}
+}
+
 export async function runMigrationIntegrityVerify(options: MigrationVerifyOptions): Promise<MigrationVerifyResult> {
 	const attemptDeadlineMs = options.attemptDeadlineMs ?? MIGRATION_VERIFY_ATTEMPT_DEADLINE_MS;
 	const startedAt = Date.now();
 	let admitted = true;
-	try {
-		const checked = await runOwnerJob<IntegrityCheckResponse>(
+	const attempt = await integrityAttempt(() =>
+		runOwnerJob<IntegrityCheckResponse>(
 			options.owner,
 			maintenanceOwnerRequest({
 				op: "integrity.check",
@@ -171,30 +188,16 @@ export async function runMigrationIntegrityVerify(options: MigrationVerifyOption
 					options.onAdmissionFailure?.(error);
 				},
 			},
-		);
-		const messages = checked.messages;
-		const result: MigrationVerifyResult = {
-			phase: checked.phase !== "complete" ? "incomplete" : checked.ok ? "pass" : "failed",
-			admitted,
-			messages,
-			elapsedMs: Date.now() - startedAt,
-			attemptDeadlineMs,
-		};
-		await options.onProgress?.(result);
-		return result;
-	} catch (error) {
-		const message = error instanceof Error ? error.message : String(error);
-		const isDeadline = message.includes("exceeded its deadline") || message.includes("DB_OWNER_DEADLINE");
-		const result: MigrationVerifyResult = {
-			phase: isDeadline || !isCorruptionError(error) ? "incomplete" : "failed",
-			admitted,
-			messages: [message],
-			elapsedMs: Date.now() - startedAt,
-			attemptDeadlineMs,
-		};
-		await options.onProgress?.(result);
-		return result;
-	}
+		),
+	);
+	const result: MigrationVerifyResult = {
+		...attempt,
+		admitted,
+		elapsedMs: Date.now() - startedAt,
+		attemptDeadlineMs,
+	};
+	await options.onProgress?.(result);
+	return result;
 }
 
 export interface MigrationVerifyCheckpointStore {
@@ -211,7 +214,7 @@ export interface MigrationVerifyGateOptions {
 	readonly databaseSizeBytes?: number;
 	readonly checkpointStore?: MigrationVerifyCheckpointStore;
 	readonly runAttempt?: () => Promise<MigrationVerifyResult>;
-	readonly pruneBackup: () => void | Promise<void>;
+	readonly pruneBackup: () => unknown;
 	readonly scheduleNextAttempt?: (callback: () => void, delayMs: number) => void;
 	readonly onProgress?: (result: MigrationVerifyResult) => void | Promise<void>;
 	readonly onWorkerSettled?: () => void | Promise<void>;
@@ -344,6 +347,15 @@ async function verifyMigrationIntegrity(options: MigrationVerifyGateOptions): Pr
 		});
 		return { phase: "terminal", attemptCount: checkpoint.attemptCount, admitted: false, scheduled: false };
 	}
+	if (checkpoint.status === "complete") {
+		await completeMigrationVerifyPass(
+			options,
+			async () => {},
+			{ phase: "pass", admitted: false, messages: [], elapsedMs: 0, attemptDeadlineMs: 0 },
+			sweepBefore(checkpoint),
+		);
+		return { phase: "pass", attemptCount: checkpoint.attemptCount, admitted: false, scheduled: false };
+	}
 
 	options.publishStatus?.("degraded", ["degraded:integrity-unverified"]);
 	const attemptDeadlineMs = migrationVerifyAttemptDeadlineMs(options.databaseSizeBytes ?? 0);
@@ -379,7 +391,7 @@ async function verifyMigrationIntegrity(options: MigrationVerifyGateOptions): Pr
 		writeMigrationVerifyTerminalVerdict(
 			options.backupPath,
 			MIGRATION_VERIFY_PARKED_STATUS,
-			result.messages.length,
+			result.messages,
 			options.log,
 		);
 		await store.markTerminal(MIGRATION_VERIFY_PARKED_STATUS);
@@ -422,6 +434,9 @@ type MigrationVerifyOutcomeEffects = Pick<
 	"backupPath" | "pruneBackup" | "publishStatus" | "armWriteBlock" | "resetGlobalLatch" | "log"
 >;
 
+const sweepBefore = ({ updatedAt }: MigrationVerifyCheckpoint): DatabaseIntegrityProgress | null =>
+	updatedAt === undefined ? null : integritySweepBefore(Date.parse(updatedAt));
+
 async function completeMigrationVerifyPass(
 	effects: MigrationVerifyOutcomeEffects,
 	recordComplete: () => Promise<unknown>,
@@ -448,12 +463,12 @@ async function recordMigrationVerifyFailure(
 	effects: MigrationVerifyOutcomeEffects,
 	recordFailed: () => Promise<unknown>,
 	result: MigrationVerifyResult,
-): Promise<void> {
+): Promise<boolean> {
 	effects.publishStatus?.("corrupt", result.messages);
-	writeMigrationVerifyTerminalVerdict(
+	const stored = writeMigrationVerifyTerminalVerdict(
 		effects.backupPath,
 		MIGRATION_VERIFY_FAILED_STATUS,
-		result.messages.length,
+		result.messages,
 		effects.log,
 	);
 	effects.armWriteBlock?.();
@@ -472,6 +487,7 @@ async function recordMigrationVerifyFailure(
 		messages: result.messages,
 		elapsedMs: result.elapsedMs,
 	});
+	return stored;
 }
 
 export type ParkedMigrationReverifyRefusal =
@@ -512,9 +528,10 @@ export interface ParkedMigrationVerification {
 		key: string,
 		resolution: ParkedMigrationResolution,
 	) => Promise<IntegrityCheckpointResolveParkedResponse>;
+	readonly checkPending?: (deadlineMs: number) => Promise<IntegrityCheckResponse>;
 	readonly pendingBackupPath: () => string | null;
 	readonly databaseSizeBytes: () => Promise<number>;
-	readonly pruneBackup: (backupPath: string) => void | Promise<void>;
+	readonly pruneBackup: (backupPath: string) => readonly string[];
 	readonly publishStatus?: MigrationVerifyGateOptions["publishStatus"];
 	readonly armWriteBlock?: () => void;
 	readonly resetGlobalLatch?: () => void;
@@ -525,7 +542,7 @@ export interface ParkedMigrationVerification {
 }
 
 export interface ParkedMigrationReverifyRuntime
-	extends Omit<ParkedMigrationVerification, "readCheckpoint" | "resolveParked"> {
+	extends Omit<ParkedMigrationVerification, "readCheckpoint" | "resolveParked" | "checkPending"> {
 	readonly owner: DbOwnerClient;
 }
 
@@ -539,6 +556,8 @@ export interface ParkedMigrationReverifyResult {
 	readonly checkpointKey: string;
 	readonly checkpointStatus: string;
 	readonly backup: string;
+	readonly releasedBackups: readonly string[];
+	readonly resultStored: boolean;
 	readonly messages: readonly string[];
 	readonly elapsedMs: number;
 	readonly attemptDeadlineMs: number;
@@ -696,7 +715,9 @@ export async function verifyParkedMigration(
 			"failed_terminal",
 			"Migration verification found corruption; this state is terminal. Restore the database from a verified backup.",
 		);
-	if (checkpoint.status !== MIGRATION_VERIFY_PARKED_STATUS && checkpoint.status !== "complete")
+	const { checkPending } = runtime;
+	const checksPending = checkpoint.status === "running" && checkPending !== undefined;
+	if (!checksPending && checkpoint.status !== MIGRATION_VERIFY_PARKED_STATUS && checkpoint.status !== "complete")
 		throw new ParkedMigrationReverifyRefused(
 			"not_parked",
 			checkpoint.status === "running"
@@ -706,9 +727,12 @@ export async function verifyParkedMigration(
 	const actor = manualActor(request.actor);
 	const reason = request.reason.trim() || "manual migration verification";
 	const requestId = randomUUID();
+	let releasedBackups: readonly string[] = [];
 	const effects: MigrationVerifyOutcomeEffects = {
 		backupPath,
-		pruneBackup: () => runtime.pruneBackup(backupPath),
+		pruneBackup: () => {
+			releasedBackups = runtime.pruneBackup(backupPath);
+		},
 		publishStatus: runtime.publishStatus,
 		armWriteBlock: runtime.armWriteBlock,
 		resetGlobalLatch: runtime.resetGlobalLatch,
@@ -719,10 +743,14 @@ export async function verifyParkedMigration(
 	let messages: readonly string[] = [];
 	let status: string = checkpoint.status;
 	let auditId: string | null = null;
-	let previousSweep =
-		checkpoint.status === "complete" && checkpoint.updatedAt !== undefined
-			? integritySweepBefore(Date.parse(checkpoint.updatedAt))
-			: null;
+	let previousSweep = checkpoint.status === "complete" ? sweepBefore(checkpoint) : null;
+	if (checksPending) {
+		attemptDeadlineMs = DB_OWNER_MAX_MAINTENANCE_DEADLINE_MS;
+		const attempt = await integrityAttempt(() => checkPending(attemptDeadlineMs));
+		messages = attempt.messages;
+		if (attempt.phase === "pass") status = "complete";
+		if (attempt.phase === "failed") status = MIGRATION_VERIFY_FAILED_STATUS;
+	}
 	if (checkpoint.status === MIGRATION_VERIFY_PARKED_STATUS) {
 		runtime.onStart?.();
 		try {
@@ -754,8 +782,10 @@ export async function verifyParkedMigration(
 		elapsedMs: Date.now() - startedAt,
 		attemptDeadlineMs,
 	};
+	let resultStored = true;
 	if (result.phase === "pass") await completeMigrationVerifyPass(effects, async () => {}, result, previousSweep);
-	else if (result.phase === "failed") await recordMigrationVerifyFailure(effects, async () => {}, result);
+	else if (result.phase === "failed")
+		resultStored = (await recordMigrationVerifyFailure(effects, async () => {}, result)) || !checksPending;
 	else
 		runtime.log?.("Manual migration verification incomplete; checkpoint stays parked", {
 			messages,
@@ -767,6 +797,8 @@ export async function verifyParkedMigration(
 		checkpointKey: key,
 		checkpointStatus: status,
 		backup: basename(backupPath),
+		releasedBackups,
+		resultStored,
 		messages,
 		elapsedMs: result.elapsedMs,
 		attemptDeadlineMs,

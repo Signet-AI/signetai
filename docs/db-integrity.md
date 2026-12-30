@@ -52,9 +52,23 @@ Traps:
 
 Owner: `platform/core/crates/signet-core/src/integrity_ops.rs`, `platform/daemon/src/db/integrity/incremental.ts`.
 
+## An unchecked rollback copy does not hold back the next migration
+
+A start with pending migrations makes its own rollback copy and migrates, even when copies of earlier upgrades were never checked. There is at most one unchecked copy per schema version. A repeated start replaces it only after the new copy is complete, and it does not compare what the two contain. A failed check, or a check that gave up, releases none and refuses the next migration.
+
+A copy belongs to the database it lies next to. The path stored in its cursor file never decides that, because a moved or symlinked workspace would then lose sight of a failed check.
+
+The running daemon releases all copies after one passed full check: it can only check after its own start has finished every migration. The offline repair can run while an upgrade is unfinished, and then the copy is the only way back to the earlier release. It deletes a copy only with proof that its upgrade finished: `upgradeFinished` in the cursor file, or a stored check status or attempt.
+
+Why: the check takes several times as long as the copy, and it cannot report progress to the start watchdog. Waiting for it, or serving the old schema until it passes, left workspaces that no start could open after two quick updates.
+
+Trap: the offline check needs a writable connection, for the reason given under the sweep above. A read-only host would pass a damaged database and delete its copies.
+
+Owner: `platform/daemon/src/db/owner/accessor.ts`, `surfaces/cli/src/lib/offline-migration-verify.ts`.
+
 ## Only the owner's own check releases a parked backup
 
-A parked migration verification leaves that state only through `integrity.checkpointResolveParked`, which runs the full check, changes the checkpoint, and writes the audit event in one owner job. No caller supplies a verdict, and the verdict file never releases a backup. When the daemon refuses to start because of the parked backup, the CLI runs the same operation through its offline core host under the workspace lock.
+A parked migration verification leaves that state only through `integrity.checkpointResolveParked`, which runs the full check, changes the checkpoint, and writes the audit event in one owner job. No caller supplies a verdict, and the verdict file never releases a backup. When the daemon refuses to start because of the parked backup, the CLI runs the same operation through its offline core host under the workspace lock. A schema from before the owner tables cannot store that result: there the offline command runs the full check itself, writes no audit event, and releases backups by the rule for unfinished upgrades above.
 
 Why: the retained backup is the rollback point for that migration, so a stale or caller-supplied pass must not be able to delete it.
 

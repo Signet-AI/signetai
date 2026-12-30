@@ -19,10 +19,12 @@ import {
 	mkdirSync,
 	readdirSync,
 	readFileSync,
+	renameSync,
 	statfsSync,
 	statSync,
 	truncateSync,
 	unlinkSync,
+	writeFileSync,
 } from "node:fs";
 import {
 	open as openAsync,
@@ -439,7 +441,6 @@ export function getVectorRuntimeStatus(): VectorRuntimeStatus {
 	};
 }
 
-const MAX_MIGRATION_BACKUPS = 1;
 export const MIGRATION_BACKUP_CHUNK_BYTES = 64 * 1024 * 1024;
 const MIGRATION_BACKUP_SPACE_MARGIN_BYTES = MIGRATION_BACKUP_CHUNK_BYTES * 2;
 const MIGRATION_BACKUP_STARTUP_RESERVE_MS = 5_000;
@@ -451,11 +452,6 @@ const MIGRATION_CHECKPOINT_COMPLETE_STATUS = "complete";
 const MIGRATION_CHECKPOINT_PARKED_STATUS = "degraded:integrity-unverified";
 const MIGRATION_CHECKPOINT_FAILED_STATUS = "failed:integrity-unverified";
 const MIGRATION_VERIFY_CHECKPOINT_PREFIX = "database.migration-verify:";
-function terminalMigrationBackupRefusal(label: string, name: string, status: string | undefined): string {
-	return status === MIGRATION_CHECKPOINT_PARKED_STATUS || status === "parked"
-		? `${label} ${name} from an earlier upgrade was never verified (${status}). The database was not changed; startup cannot continue because pending migrations require a verified rollback point. Leave the daemon stopped, run \`${MIGRATION_VERIFY_OPERATOR_COMMAND}\`, then start it again.`
-		: `${label} ${name} failed integrity verification (${status}); restore the database from a verified backup before upgrading`;
-}
 export function isGeneratedMigrationBackupName(base: string, name: string): boolean {
 	const escapedBase = base.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 	return new RegExp(`^${escapedBase}\\.bak-v\\d+-\\d+$`).test(name);
@@ -496,6 +492,7 @@ interface MigrationBackupCursor {
 	readonly sourceMtimeMs: number;
 	readonly destination: string;
 	readonly offset: number;
+	readonly upgradeFinished?: boolean;
 }
 
 export interface MigrationBackupDeps {
@@ -573,22 +570,59 @@ function migrationBackups(
 function backupStamp(name: string): number {
 	return Number(name.slice(name.lastIndexOf("-") + 1));
 }
-export function readMigrationBackupVerdictStatus(backupPath: string): string | undefined {
-	try {
-		const parsed = JSON.parse(readFileSync(`${backupPath}.verdict.json`, "utf8")) as { status?: unknown };
-		return typeof parsed.status === "string" ? parsed.status : undefined;
-	} catch {
-		return undefined;
-	}
+
+function unreadableMigrationVerdict(backupPath: string, reason: string, action: string): MigrationBackupAdmissionError {
+	return new MigrationBackupAdmissionError(
+		"retained-unverified-backup",
+		`the stored integrity result for rollback copy ${basename(backupPath)} cannot be read: ${reason}. The database was not changed. ${action}`,
+	);
 }
 
+function readMigrationBackupVerdict(
+	backupPath: string,
+): { readonly status: string; readonly found: string } | undefined {
+	const path = `${backupPath}.verdict.json`;
+	let content: string;
+	try {
+		content = readFileSync(path, "utf8");
+	} catch (error) {
+		if (isMissingPathError(error)) return undefined;
+		throw unreadableMigrationVerdict(
+			backupPath,
+			readErrorMessage(error),
+			`Make ${path} readable, then start the daemon again.`,
+		);
+	}
+	const parsed: unknown = attempt(() => JSON.parse(content));
+	if (
+		typeof parsed !== "object" ||
+		parsed === null ||
+		!("status" in parsed) ||
+		typeof parsed.status !== "string" ||
+		!isTerminalMigrationBackupStatus(parsed.status)
+	)
+		throw unreadableMigrationVerdict(
+			backupPath,
+			`${path} is damaged`,
+			"Move that file to another directory and start the daemon again; it then checks the database again.",
+		);
+	const count = "findingsCount" in parsed ? ` Problems found: ${String(parsed.findingsCount)}.` : "";
+	const first = "firstFinding" in parsed ? ` First: ${String(parsed.firstFinding)}.` : "";
+	return { status: parsed.status, found: `${count}${first}` };
+}
+
+export function readMigrationBackupVerdictStatus(backupPath: string): string | undefined {
+	return readMigrationBackupVerdict(backupPath)?.status;
+}
+
+const isFailedMigrationBackupStatus = (status: string | undefined): boolean =>
+	status === MIGRATION_CHECKPOINT_FAILED_STATUS || status === "failed";
+
+const isParkedMigrationBackupStatus = (status: string | undefined): boolean =>
+	status === MIGRATION_CHECKPOINT_PARKED_STATUS || status === "parked";
+
 export function isTerminalMigrationBackupStatus(status: string | undefined): boolean {
-	return (
-		status === MIGRATION_CHECKPOINT_FAILED_STATUS ||
-		status === MIGRATION_CHECKPOINT_PARKED_STATUS ||
-		status === "failed" ||
-		status === "parked"
-	);
+	return isFailedMigrationBackupStatus(status) || isParkedMigrationBackupStatus(status);
 }
 
 function readMigrationBackupCheckpointStatus(
@@ -602,24 +636,27 @@ function readMigrationBackupCheckpointStatus(
 	if (overridden !== undefined) return overridden;
 	if (db?.prepare === undefined) return undefined;
 	try {
+		if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(MIGRATION_CHECKPOINT_TABLE))
+			return undefined;
 		const row = db
 			.prepare(`SELECT status FROM ${MIGRATION_CHECKPOINT_TABLE} WHERE checkpoint_key = ?`)
 			.get(`${MIGRATION_VERIFY_CHECKPOINT_PREFIX}${basename(backupPath)}`);
 		return typeof row?.status === "string" ? row.status : undefined;
-	} catch {
-		return undefined;
+	} catch (error) {
+		throw unreadableMigrationVerdict(
+			backupPath,
+			readErrorMessage(error),
+			"Start the daemon again. If this message stays, restore the database from a good backup.",
+		);
 	}
 }
 
 function migrationBackupCursor(
-	dbPath: string,
 	backupPath: string,
-): Pick<MigrationBackupCursor, "sourceSize" | "sourceMtimeMs" | "offset"> | undefined {
+): Pick<MigrationBackupCursor, "sourceSize" | "sourceMtimeMs" | "offset" | "upgradeFinished"> | undefined {
 	try {
 		const parsed = JSON.parse(readFileSync(`${backupPath}.cursor.json`, "utf8")) as Partial<MigrationBackupCursor>;
 		if (
-			parsed.sourcePath !== dbPath ||
-			parsed.destination !== backupPath ||
 			typeof parsed.sourceSize !== "number" ||
 			!Number.isFinite(parsed.sourceSize) ||
 			typeof parsed.sourceMtimeMs !== "number" ||
@@ -630,83 +667,115 @@ function migrationBackupCursor(
 			parsed.offset > parsed.sourceSize
 		)
 			return undefined;
-		return { sourceSize: parsed.sourceSize, sourceMtimeMs: parsed.sourceMtimeMs, offset: parsed.offset };
+		return {
+			sourceSize: parsed.sourceSize,
+			sourceMtimeMs: parsed.sourceMtimeMs,
+			offset: parsed.offset,
+			upgradeFinished: parsed.upgradeFinished === true,
+		};
 	} catch {
 		return undefined;
 	}
 }
-function isCursorlessLegacyMigrationBackup(backupPath: string, cursor: unknown): boolean {
-	return cursor === undefined && !existsSync(`${backupPath}.cursor.json`);
+
+export function isMigrationBackupUpgradeFinished(backupPath: string): boolean {
+	return migrationBackupCursor(backupPath)?.upgradeFinished === true;
 }
-function pruneStaleMigrationBackups(
-	dbPath: string,
-	sourceSize: number,
-	sourceMtimeMs: number,
-	deps: MigrationBackupDeps,
-	db?: MigrationBackupDb,
-): void {
-	for (const backup of migrationBackups(dbPath, deps)) {
-		const backupPath = join(dirname(dbPath), backup.name);
-		const cursor = migrationBackupCursor(dbPath, backupPath);
-		if (isCursorlessLegacyMigrationBackup(backupPath, cursor)) {
-			const legacyStatus = readMigrationBackupCheckpointStatus(backupPath, db, deps);
-			if (legacyStatus !== MIGRATION_CHECKPOINT_COMPLETE_STATUS) {
-				deps.log(`[db-accessor] Preserving unverified legacy rollback point: ${backup.name}`);
-				continue;
-			}
-		}
-		if (cursor === undefined || (cursor.sourceSize === sourceSize && cursor.sourceMtimeMs === sourceMtimeMs)) continue;
-		const checkpointStatus = readMigrationBackupCheckpointStatus(backupPath, db, deps);
-		if (checkpointStatus !== MIGRATION_CHECKPOINT_COMPLETE_STATUS) {
-			deps.log(`[db-accessor] Preserving unverified rollback point: ${backup.name}`);
-			continue;
-		}
+
+function recordFinishedUpgrades(dbPath: string): void {
+	for (const backupPath of migrationBackupPaths(dbPath)) {
+		const cursor = migrationBackupCursor(backupPath);
+		if (cursor === undefined || cursor.upgradeFinished || cursor.offset < cursor.sourceSize) continue;
+		const cursorPath = `${backupPath}.cursor.json`;
+		const tempPath = `${cursorPath}.tmp-${process.pid}`;
+		const finished = { ...cursor, sourcePath: dbPath, destination: backupPath, upgradeFinished: true };
 		try {
-			deps.unlinkSync(backupPath);
+			writeFileSync(tempPath, `${JSON.stringify(finished)}\n`, "utf8");
+			renameSync(tempPath, cursorPath);
 		} catch (error) {
-			if (!isMissingPathError(error)) throw error;
-			continue;
+			migrationBackupDeps.log(
+				`[db-accessor] Could not record the finished upgrade for ${basename(backupPath)}: ${readErrorMessage(error)}`,
+			);
 		}
+	}
+}
+function deleteMigrationBackup(backupPath: string, deps: MigrationBackupDeps): void {
+	for (const path of [`${backupPath}.verdict.json`, backupPath, `${backupPath}.cursor.json`]) {
 		try {
-			deps.unlinkSync(`${backupPath}.verdict.json`);
+			deps.unlinkSync(path);
 		} catch (error) {
 			if (!isMissingPathError(error)) throw error;
 		}
-		try {
-			deps.unlinkSync(`${backupPath}.cursor.json`);
-		} catch (error) {
-			if (!isMissingPathError(error)) throw error;
-		}
-		deps.log(`[db-accessor] Reclaimed stale migration backup: ${backup.name}`);
+	}
+	deps.log(`[db-accessor] Deleted migration backup: ${basename(backupPath)}`);
+}
+
+function discardMigrationBackup(backupPath: string, deps: MigrationBackupDeps): void {
+	try {
+		deleteMigrationBackup(backupPath, deps);
+	} catch (error) {
+		deps.log(`[db-accessor] Could not delete migration backup ${basename(backupPath)}: ${readErrorMessage(error)}`);
 	}
 }
 
-function assertNoRetainedUnverifiedMigrationBackup(
+function sweepOrphanedMigrationBackupCursors(dbPath: string, deps: MigrationBackupDeps): void {
+	const suffix = ".cursor.json";
+	const entries = deps.readdirSync(dirname(dbPath));
+	for (const entry of entries) {
+		const name = entry.slice(0, -suffix.length);
+		if (!entry.endsWith(suffix) || !isGeneratedMigrationBackupName(basename(dbPath), name) || entries.includes(name))
+			continue;
+		discardMigrationBackup(join(dirname(dbPath), name), deps);
+	}
+}
+
+function reclaimMigrationBackups(
 	dbPath: string,
-	sourceSize: number,
-	sourceMtimeMs: number,
 	deps: MigrationBackupDeps,
-	db?: MigrationBackupDb,
+	db: MigrationBackupDb,
+	resumedPath?: string,
 ): void {
-	for (const backup of migrationBackups(dbPath, deps)) {
-		const backupPath = join(dirname(dbPath), backup.name);
-		const cursor = migrationBackupCursor(dbPath, backupPath);
-		if (isCursorlessLegacyMigrationBackup(backupPath, cursor)) {
-			const legacyStatus = readMigrationBackupCheckpointStatus(backupPath, db, deps);
-			if (legacyStatus !== MIGRATION_CHECKPOINT_COMPLETE_STATUS) {
-				throw new MigrationBackupAdmissionError(
-					"retained-unverified-backup",
-					`retained legacy rollback file ${backup.name} is unverified; restore or rename the retained file before retrying`,
-				);
-			}
-		}
-		if (cursor === undefined || (cursor.sourceSize === sourceSize && cursor.sourceMtimeMs === sourceMtimeMs)) continue;
-		const checkpointStatus = readMigrationBackupCheckpointStatus(backupPath, db, deps);
-		if (checkpointStatus === MIGRATION_CHECKPOINT_COMPLETE_STATUS) continue;
-		throw new MigrationBackupAdmissionError(
-			"retained-unverified-backup",
-			`retained rollback file ${backup.name} is unverified; restore or rename the retained file before retrying`,
-		);
+	sweepOrphanedMigrationBackupCursors(dbPath, deps);
+	const source = deps.statSync(dbPath);
+	for (const { name } of migrationBackups(dbPath, deps)) {
+		const backupPath = join(dirname(dbPath), name);
+		const cursor = migrationBackupCursor(backupPath);
+		if (cursor === undefined || backupPath === resumedPath) continue;
+		const partial = cursor.offset < cursor.sourceSize;
+		const outdated = cursor.sourceSize !== source.size || cursor.sourceMtimeMs !== source.mtimeMs;
+		if (
+			partial ||
+			(outdated && readMigrationBackupCheckpointStatus(backupPath, db, deps) === MIGRATION_CHECKPOINT_COMPLETE_STATUS)
+		)
+			discardMigrationBackup(backupPath, deps);
+	}
+}
+
+function describeMigrationBackups(dbPath: string, deps: MigrationBackupDeps): string {
+	return migrationBackups(dbPath, deps)
+		.filter(({ name }) => {
+			const cursor = migrationBackupCursor(join(dirname(dbPath), name));
+			return cursor === undefined || cursor.offset === cursor.sourceSize;
+		})
+		.map(({ name, size }) => `${name} (${size} bytes)`)
+		.join(", ");
+}
+
+function refuseUnsafeMigrationBackups(dbPath: string, db: MigrationBackupDb): void {
+	const pending = hasPendingMigrations(db);
+	for (const { name } of migrationBackups(dbPath, migrationBackupDeps)) {
+		const backupPath = join(dirname(dbPath), name);
+		const status = readMigrationBackupCheckpointStatus(backupPath, db, migrationBackupDeps);
+		if (isFailedMigrationBackupStatus(status))
+			throw new MigrationBackupAdmissionError(
+				"retained-unverified-backup",
+				`the database failed integrity verification after an earlier upgrade.${readMigrationBackupVerdict(backupPath)?.found ?? ""} Signet did not change it. Rollback copies in ${dirname(dbPath)}: ${describeMigrationBackups(dbPath, migrationBackupDeps)}. Leave the daemon stopped and restore the database from a backup that you know is good. The rollback copies were not checked themselves. Then move them and the .json files next to them to another directory and start the daemon again.`,
+			);
+		if (pending && isParkedMigrationBackupStatus(status))
+			throw new MigrationBackupAdmissionError(
+				"retained-unverified-backup",
+				`retained rollback file ${name} from an earlier upgrade was never verified (${status}). The database was not changed; startup cannot continue because pending migrations require a verified rollback point. Leave the daemon stopped, run \`${MIGRATION_VERIFY_OPERATOR_COMMAND}\`, then start it again.`,
+			);
 	}
 }
 function hasPendingMigrations(db: MigrationBackupDb): boolean {
@@ -714,85 +783,25 @@ function hasPendingMigrations(db: MigrationBackupDb): boolean {
 		throw new Error("Pending migration inspection requires a core connection");
 	return db.hasPendingMigrations();
 }
-export function migrationBackupsAwaitingVerdict(
-	dbPath: string,
-	deps: MigrationBackupDeps = migrationBackupDeps,
-): Array<{ readonly name: string; readonly path: string; readonly label: string }> {
-	const source = deps.statSync(dbPath);
-	return migrationBackups(dbPath, deps).flatMap(({ name }) => {
-		const path = join(dirname(dbPath), name);
-		const cursor = migrationBackupCursor(dbPath, path);
-		if (isCursorlessLegacyMigrationBackup(path, cursor))
-			return [{ name, path, label: "retained legacy rollback file" }];
-		if (cursor === undefined) return [];
-		const uncopied = cursor.offset === 0 && (source.size ?? 0) > 0;
-		if (!uncopied && cursor.sourceSize === source.size && cursor.sourceMtimeMs === source.mtimeMs) return [];
-		return [{ name, path, label: "retained rollback file" }];
-	});
-}
-function shouldDeferPendingMigration(dbPath: string, db: MigrationBackupDb, deps: MigrationBackupDeps): boolean {
-	if (!existsSync(dbPath) || !hasPendingMigrations(db)) return false;
-	let deferred = false;
-	for (const backup of migrationBackupsAwaitingVerdict(dbPath, deps)) {
-		const status = readMigrationBackupCheckpointStatus(backup.path, db, deps);
-		if (status === MIGRATION_CHECKPOINT_COMPLETE_STATUS) continue;
-		if (isTerminalMigrationBackupStatus(status))
-			throw new MigrationBackupAdmissionError(
-				"retained-unverified-backup",
-				terminalMigrationBackupRefusal(backup.label, backup.name, status),
-			);
-		deferred = true;
-	}
-	if (deferred) deps.log("[db-accessor] migration deferred pending prior-generation verification");
-	return deferred;
+export function migrationBackupPaths(dbPath: string): readonly string[] {
+	return migrationBackups(dbPath, migrationBackupDeps).map(({ name }) => join(dirname(dbPath), name));
 }
 
-function pruneMigrationBackups(
+function retireReplacedMigrationBackups(
 	dbPath: string,
-	keep: number,
+	replacementPath: string,
+	schemaVersion: number,
 	deps: MigrationBackupDeps,
-	keepName?: string,
-	strict = false,
-	db?: MigrationBackupDb,
-	verifiedBackupPath?: string,
+	db: MigrationBackupDb,
 ): void {
-	const dir = dirname(dbPath);
-	for (const old of migrationBackups(dbPath, deps)
-		.filter((backup) => backup.name !== keepName)
-		.slice(Math.max(0, keep))) {
-		try {
-			const backupPath = join(dir, old.name);
-			const cursor = migrationBackupCursor(dbPath, backupPath);
-			const legacyUnverified =
-				isCursorlessLegacyMigrationBackup(backupPath, cursor) && backupPath !== verifiedBackupPath;
-			if (
-				(legacyUnverified || cursor !== undefined) &&
-				backupPath !== verifiedBackupPath &&
-				readMigrationBackupCheckpointStatus(backupPath, db, deps) !== MIGRATION_CHECKPOINT_COMPLETE_STATUS
-			) {
-				deps.log(
-					`[db-accessor] Preserving ${legacyUnverified ? "unverified legacy " : "unverified "}rollback point: ${old.name}`,
-				);
-				continue;
-			}
-			try {
-				deps.unlinkSync(backupPath);
-			} catch (err) {
-				if (!isMissingPathError(err)) throw err;
-			}
-			if (migrationBackups(dbPath, deps).some((backup) => backup.name === old.name)) {
-				throw new Error(`Migration backup still exists after unlink: ${backupPath}`);
-			}
-			try {
-				deps.unlinkSync(`${backupPath}.cursor.json`);
-			} catch {}
-			try {
-				deps.unlinkSync(`${backupPath}.verdict.json`);
-			} catch {}
-			deps.log(`[db-accessor] Pruned old backup: ${old.name}`);
-		} catch (error) {
-			if (strict) throw error;
-		}
+	for (const { name } of migrationBackups(dbPath, deps)) {
+		const backupPath = join(dirname(dbPath), name);
+		if (backupPath === replacementPath) continue;
+		const replaced =
+			name.startsWith(`${basename(dbPath)}.bak-v${schemaVersion}-`) && existsSync(`${backupPath}.cursor.json`);
+		if (replaced || readMigrationBackupCheckpointStatus(backupPath, db, deps) === MIGRATION_CHECKPOINT_COMPLETE_STATUS)
+			discardMigrationBackup(backupPath, deps);
+		else deps.log(`[db-accessor] Preserving unverified rollback point: ${name}`);
 	}
 }
 
@@ -859,11 +868,36 @@ function migrationBackupSpaceError(
 	const freeBytes = availableBytes(dirname(dbPath), deps) ?? metrics.freeBytes;
 	return new DbSpacePreflightError("migration_backup", { ...metrics, freeBytes }, err);
 }
+function nameRetainedMigrationBackups(error: unknown, dbPath: string, deps: MigrationBackupDeps): unknown {
+	if (
+		!(error instanceof DbSpacePreflightError) &&
+		!(error instanceof MigrationBackupAdmissionError && error.reason === "space")
+	)
+		return error;
+	const retained = describeMigrationBackups(dbPath, deps);
+	if (retained !== "")
+		error.message += ` Rollback copies of earlier upgrades are kept here until a check passes: ${retained}. With the daemon stopped, \`${MIGRATION_VERIFY_OPERATOR_COMMAND}\` checks the database and deletes the copies whose upgrade is known to have finished. If it deletes too little, free other space or move the copies, with the .json files next to them, to another disk.`;
+	return error;
+}
+
 export function backupBeforeMigration(
-	db: { exec(sql: string): unknown },
+	db: MigrationBackupDb,
 	dbPath: string,
 	schemaVersion: number,
 	deps: MigrationBackupDeps = migrationBackupDeps,
+): string {
+	try {
+		return copyMigrationBackup(db, dbPath, schemaVersion, deps);
+	} catch (error) {
+		throw nameRetainedMigrationBackups(error, dbPath, deps);
+	}
+}
+
+function copyMigrationBackup(
+	db: MigrationBackupDb,
+	dbPath: string,
+	schemaVersion: number,
+	deps: MigrationBackupDeps,
 ): string {
 	const space = prepareMigrationBackup(db, dbPath, deps);
 	const backupDest = migrationBackupDestination(dbPath, schemaVersion, deps);
@@ -877,39 +911,28 @@ export function backupBeforeMigration(
 		throw migrationBackupError(backupDest, err);
 	}
 	finishMigrationBackup(dbPath, backupDest, deps);
-	pruneMigrationBackups(dbPath, MAX_MIGRATION_BACKUPS, deps, undefined, false, db);
+	retireReplacedMigrationBackups(dbPath, backupDest, schemaVersion, deps, db);
 	return backupDest;
 }
 
 export async function backupBeforeMigrationAsync(
-	db: { exec(sql: string): unknown },
+	db: MigrationBackupDb,
 	dbPath: string,
 	schemaVersion: number,
 	deps: MigrationBackupDeps = migrationBackupDeps,
 	deadlineAt = Number.POSITIVE_INFINITY,
 	onProgress?: (copiedBytes: number) => void,
 ): Promise<string> {
-	if (deps !== migrationBackupDeps) {
-		const space = prepareMigrationBackup(db, dbPath, deps);
-		const backupDest = migrationBackupDestination(dbPath, schemaVersion, deps);
-		try {
-			deps.copyFileSync(dbPath, backupDest);
-		} catch (err) {
-			await cleanupPartialMigrationBackupAsync(backupDest, deps);
-			if (isDbFullError(err) && space !== null) {
-				throw migrationBackupSpaceError(dbPath, space, deps, err);
-			}
-			throw migrationBackupError(backupDest, err);
-		}
-		finishMigrationBackup(dbPath, backupDest, deps);
-		pruneMigrationBackups(dbPath, MAX_MIGRATION_BACKUPS, deps, undefined, false, db);
-		return backupDest;
+	if (deps !== migrationBackupDeps) return backupBeforeMigration(db, dbPath, schemaVersion, deps);
+	try {
+		return await streamedMigrationBackup(db, dbPath, schemaVersion, deadlineAt, onProgress);
+	} catch (error) {
+		throw nameRetainedMigrationBackups(error, dbPath, deps);
 	}
-	return await streamedMigrationBackup(db, dbPath, schemaVersion, deadlineAt, onProgress);
 }
 
 async function streamedMigrationBackup(
-	db: { exec(sql: string): unknown },
+	db: MigrationBackupDb,
 	dbPath: string,
 	schemaVersion: number,
 	deadlineAt: number,
@@ -948,7 +971,7 @@ async function streamedMigrationBackup(
 			onProgress,
 		);
 	} else {
-		pruneStaleMigrationBackups(dbPath, sourceSize, sourceMtimeMs, migrationBackupDeps, db);
+		reclaimMigrationBackups(dbPath, migrationBackupDeps, db, backupDest);
 		preflightResumedMigrationBackupSpace(dbPath, sourceSize, offset, migrationBackupDeps);
 		await probeMigrationBackupThroughput(dbPath, sourceSize, backupDest, sourceMode, offset, deadlineAt);
 		await copyMigrationBackupChunks(
@@ -964,7 +987,7 @@ async function streamedMigrationBackup(
 		);
 	}
 	finishMigrationBackup(dbPath, backupDest, migrationBackupDeps);
-	pruneMigrationBackups(dbPath, MAX_MIGRATION_BACKUPS, migrationBackupDeps, undefined, false, db);
+	retireReplacedMigrationBackups(dbPath, backupDest, schemaVersion, migrationBackupDeps, db);
 	return backupDest;
 }
 
@@ -982,22 +1005,15 @@ async function readMigrationBackupCursor(
 		const cursorPath = join(dir, name);
 		try {
 			const parsed = JSON.parse(await readFileAsync(cursorPath, "utf8")) as Partial<MigrationBackupCursor>;
-			const cursorMatchesSource =
-				parsed.sourcePath === dbPath && parsed.sourceSize === sourceSize && parsed.sourceMtimeMs === sourceMtimeMs;
-			const destination = typeof parsed.destination === "string" ? parsed.destination : undefined;
-			const safeDestination =
-				destination !== undefined &&
-				destination === join(dir, basename(destination)) &&
-				basename(destination).startsWith(`${base}.bak-v`);
+			const destination = cursorPath.slice(0, -".cursor.json".length);
+			const cursorMatchesSource = parsed.sourceSize === sourceSize && parsed.sourceMtimeMs === sourceMtimeMs;
 			let destinationStat: ReturnType<typeof lstatSync> | undefined;
 			let destinationExists = false;
-			if (destination !== undefined) {
-				try {
-					destinationStat = lstatSync(destination);
-					destinationExists = true;
-				} catch (error) {
-					if (!isMissingPathError(error)) throw error;
-				}
+			try {
+				destinationStat = lstatSync(destination);
+				destinationExists = true;
+			} catch (error) {
+				if (!isMissingPathError(error)) throw error;
 			}
 			const regularDestinationStat = destinationStat?.isFile() === true ? destinationStat : undefined;
 			const destinationIsRegularFile = regularDestinationStat !== undefined;
@@ -1012,13 +1028,7 @@ async function readMigrationBackupCursor(
 				destinationSize !== undefined &&
 				cursorOffsetValid &&
 				destinationSize >= parsed.offset;
-			if (
-				cursorMatchesSource &&
-				safeDestination &&
-				cursorOffsetValid &&
-				destinationExists &&
-				!destinationIsRegularFile
-			) {
+			if (cursorMatchesSource && cursorOffsetValid && destinationExists && !destinationIsRegularFile) {
 				try {
 					unlinkSync(destination);
 				} catch (error) {
@@ -1032,10 +1042,9 @@ async function readMigrationBackupCursor(
 					if (!isMissingPathError(error)) throw error;
 				}
 			}
-			if (!cursorMatchesSource || !safeDestination || !cursorOffsetValid || !destinationSizeValid) {
+			if (!cursorMatchesSource || !cursorOffsetValid || !destinationSizeValid) {
 				if (
 					cursorMatchesSource &&
-					safeDestination &&
 					cursorOffsetValid &&
 					destinationIsRegularFile &&
 					destinationSize !== undefined &&
@@ -1143,9 +1152,6 @@ export async function copyMigrationBackupChunks(
 	const source = await openAsync(dbPath, "r");
 	let destination: Awaited<ReturnType<typeof openAsync>> | undefined;
 	try {
-		destination = await openAsync(backupDest, offset === 0 ? "w" : "r+", sourceMode);
-		if (destination === undefined) throw new Error("Migration backup destination did not open");
-		await destination.truncate(offset);
 		if (offset === 0) {
 			await writeMigrationBackupCursor({
 				sourcePath: dbPath,
@@ -1155,6 +1161,9 @@ export async function copyMigrationBackupChunks(
 				offset: 0,
 			});
 		}
+		destination = await openAsync(backupDest, offset === 0 ? "w" : "r+", sourceMode);
+		if (destination === undefined) throw new Error("Migration backup destination did not open");
+		await destination.truncate(offset);
 		const buffer = Buffer.allocUnsafe(Math.min(MIGRATION_BACKUP_CHUNK_BYTES, Math.max(1, sourceSize)));
 		while (offset < sourceSize) {
 			if (Date.now() >= deadlineAt - MIGRATION_BACKUP_STARTUP_RESERVE_MS) {
@@ -1246,15 +1255,7 @@ function prepareMigrationBackup(
 		db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
 	} catch {}
 
-	try {
-		const source = deps.statSync(dbPath);
-		if (typeof source.size === "number" && Number.isFinite(source.size)) {
-			assertNoRetainedUnverifiedMigrationBackup(dbPath, source.size, source.mtimeMs, deps, db);
-			pruneStaleMigrationBackups(dbPath, source.size, source.mtimeMs, deps, db);
-		}
-	} catch (error) {
-		if (error instanceof MigrationBackupAdmissionError) throw error;
-	}
+	reclaimMigrationBackups(dbPath, deps, db);
 	sweepStaleMigrationBackupProbes(dbPath, deps);
 	return preflightMigrationBackupSpace(dbPath, deps);
 }
@@ -1291,13 +1292,6 @@ function cleanupPartialMigrationBackup(backupDest: string, deps: MigrationBackup
 	} catch {}
 }
 
-async function cleanupPartialMigrationBackupAsync(backupDest: string, deps: MigrationBackupDeps): Promise<void> {
-	try {
-		if (deps === migrationBackupDeps) await unlinkAsync(backupDest);
-		else deps.unlinkSync(backupDest);
-	} catch {}
-}
-
 function migrationBackupError(backupDest: string, err: unknown): Error {
 	return new Error(
 		`Failed to create pre-migration backup at ${backupDest}. ` +
@@ -1308,57 +1302,37 @@ function migrationBackupError(backupDest: string, err: unknown): Error {
 function finishMigrationBackup(_dbPath: string, backupDest: string, deps: MigrationBackupDeps): void {
 	deps.log(`[db-accessor] Pre-migration backup: ${backupDest}`);
 }
-export function hasPendingMigrationBackup(dbPath: string): boolean {
-	return migrationBackups(dbPath, migrationBackupDeps).length > 0;
-}
 export function pendingMigrationBackupPath(dbPath: string): string | null {
-	const pending = migrationBackups(dbPath, migrationBackupDeps)[0];
-	return pending === undefined ? null : join(dirname(dbPath), pending.name);
+	return migrationBackupPaths(dbPath)[0] ?? null;
 }
-export function pendingMigrationBackupSizeBytes(dbPath: string): number | null {
-	const pending = migrationBackups(dbPath, migrationBackupDeps)[0];
-	return pending?.size ?? null;
-}
-export function pruneMigrationBackupsAfterIntegrity(
+export function releaseMigrationBackups(
 	dbPath: string,
+	verifiedBackupPath: string,
 	deps: MigrationBackupDeps = migrationBackupDeps,
-	verifiedBackupPath?: string,
-): void {
-	pruneMigrationBackups(dbPath, 0, deps, undefined, true, undefined, verifiedBackupPath);
-	const dir = dirname(dbPath);
-	const base = basename(dbPath);
-	for (const name of deps
-		.readdirSync(dir)
-		.filter(
-			(entry) =>
-				entry.endsWith(".cursor.json") && isGeneratedMigrationBackupName(base, entry.slice(0, -".cursor.json".length)),
-		)) {
-		const backupName = name.slice(0, -".cursor.json".length);
-		if (migrationBackups(dbPath, deps).some((backup) => backup.name === backupName)) continue;
-		try {
-			deps.unlinkSync(join(dir, name));
-		} catch {}
-	}
+	mayRelease: (backupPath: string) => boolean = () => true,
+): readonly string[] {
+	const verified = basename(verifiedBackupPath);
+	const names = migrationBackups(dbPath, deps)
+		.map(({ name }) => name)
+		.filter((name) => mayRelease(join(dirname(dbPath), name)));
+	const released = names.filter((name) => name !== verified);
+	if (names.includes(verified)) released.push(verified);
+	for (const name of released) deleteMigrationBackup(join(dirname(dbPath), name), deps);
+	sweepOrphanedMigrationBackupCursors(dbPath, deps);
+	return released;
 }
 function verifyMigrationArtifacts(connection: Connection): void {
 	if (connection.hasPendingMigrations()) throw new Error("Migration artifact verification failed");
 }
 export function initDbAccessor(path: string, opts?: { readonly agentsDir?: string }): void {
 	const writeConn = openDbAccessorConnection(path, opts);
-	const deferMigrations = shouldDeferPendingMigration(path, writeConn, migrationBackupDeps);
-	if (deferMigrations) {
-		writeConn.close();
-		initDbAccessorReadOnly(path, "builtin:sqlite-vec", opts);
-		return;
-	}
-	const migrationBackup = deferMigrations ? null : backupBeforePendingMigrations(writeConn, path);
-	finishDbAccessorInit(writeConn, opts, migrationBackup, undefined, deferMigrations);
+	refuseUnsafeMigrationBackups(path, writeConn);
+	finishDbAccessorInit(writeConn, opts, backupBeforePendingMigrations(writeConn, path));
 }
 
 export interface DbAccessorInitializationResult {
 	readonly pendingVecBackfill: boolean;
 	readonly extensionPath?: string | null;
-	readonly deferredMigrationVerification: boolean;
 }
 
 interface DbAccessorInitializationOptions {
@@ -1374,25 +1348,18 @@ export async function initDbAccessorAsync(
 	opts?: DbAccessorInitializationOptions,
 ): Promise<DbAccessorInitializationResult> {
 	const writeConn = openDbAccessorConnection(path, opts);
-	const deferMigrations = shouldDeferPendingMigration(path, writeConn, migrationBackupDeps);
-	if (deferMigrations) {
-		writeConn.close();
-		initDbAccessorReadOnly(path, "builtin:sqlite-vec", opts);
-		return {
-			pendingVecBackfill: false,
-			extensionPath: "builtin:sqlite-vec",
-			deferredMigrationVerification: true,
-		};
-	}
-	const migrationBackup = deferMigrations
-		? null
-		: await backupBeforePendingMigrationsAsync(writeConn, path, opts?.deadlineAt, opts?.onMigrationProgress);
+	refuseUnsafeMigrationBackups(path, writeConn);
+	const migrationBackup = await backupBeforePendingMigrationsAsync(
+		writeConn,
+		path,
+		opts?.deadlineAt,
+		opts?.onMigrationProgress,
+	);
 	return finishDbAccessorInit(
 		writeConn,
 		opts,
 		migrationBackup,
 		opts?.onMigrationProgress ? Number.POSITIVE_INFINITY : opts?.deadlineAt,
-		false,
 	);
 }
 
@@ -1469,18 +1436,16 @@ function finishDbAccessorInit(
 	opts?: DbAccessorInitializationOptions,
 	migrationBackup?: string | null,
 	deadlineAt?: number,
-	skipMigrations = false,
 ): DbAccessorInitializationResult {
 	configureEvidencePurgeConnection(writeConn);
-	if (!skipMigrations) {
-		assertMigrationStartupBudget(deadlineAt, "migrations");
-		writeConn.migrate({ now: new Date().toISOString() }, opts?.onMigrationProgress);
-		deadlineAt = opts?.onMigrationsComplete?.() ?? deadlineAt;
-	}
-	if (!skipMigrations && migrationBackup !== null && migrationBackup !== undefined) {
+	assertMigrationStartupBudget(deadlineAt, "migrations");
+	writeConn.migrate({ now: new Date().toISOString() }, opts?.onMigrationProgress);
+	deadlineAt = opts?.onMigrationsComplete?.() ?? deadlineAt;
+	if (migrationBackup !== null && migrationBackup !== undefined) {
 		assertMigrationStartupBudget(deadlineAt, "migration artifact verification");
 		verifyMigrationArtifacts(writeConn);
 	}
+	if (dbPath !== null) recordFinishedUpgrades(dbPath);
 	assertMigrationStartupBudget(deadlineAt, "vacuum conversion state");
 	ensureVacuumConversionState(toMigrationDb(writeConn));
 	assertMigrationStartupBudget(deadlineAt, "FTS setup");
@@ -1502,7 +1467,7 @@ function finishDbAccessorInit(
 	ensureVecTable(writeConn, vecDimensions);
 	const pendingVecBackfill = hasMissingVecEmbeddings(writeConn, vecDimensions);
 	accessor = createAccessor(writeConn, { sharedWriter: opts?.connection === writeConn });
-	return { pendingVecBackfill, extensionPath: "builtin:sqlite-vec", deferredMigrationVerification: false };
+	return { pendingVecBackfill, extensionPath: "builtin:sqlite-vec" };
 }
 
 export function initDbAccessorLite(
@@ -1545,23 +1510,6 @@ export function initDbAccessorLite(
 		openJoinedWriter,
 		retireWrites,
 	);
-}
-export function initDbAccessorReadOnly(
-	dbPathParam: string,
-	_vecExtensionPath: string,
-	opts?: { readonly agentsDir?: string },
-): void {
-	if (accessor !== null) throw new Error("DbAccessor already initialised");
-
-	dbPath = dbPathParam;
-	const readConn = ownSqliteStatements(
-		openConnection(dbPathParam, {
-			networkFilesystem: false,
-			now: new Date().toISOString(),
-			readonly: true,
-		}),
-	);
-	accessor = createAccessor(readConn, { readonly: true });
 }
 export function ensureFtsTable(db: SqliteDatabase, options: { readonly deferBackfill?: boolean } = {}): void {
 	const sql = readMemoriesFtsSql(db);
@@ -1919,14 +1867,14 @@ function yieldToEventLoop(): Promise<void> {
 
 function createAccessor(
 	rawWriteConn: SqliteDatabase,
-	{ readonly = false, sharedWriter = false }: { readonly readonly?: boolean; readonly sharedWriter?: boolean } = {},
+	{ sharedWriter = false }: { readonly sharedWriter?: boolean } = {},
 	ownerEpoch?: () => number | undefined,
 	rejoin?: () => Connection,
 	retireWrites?: () => void,
 ): RuntimeDbAccessor {
 	coreStatus = rawWriteConn.status();
 	let owner = statementOwner(rawWriteConn);
-	let writeConn = readonly ? rawWriteConn : withFtsAdmissionWrites(rawWriteConn, owner);
+	let writeConn = withFtsAdmissionWrites(rawWriteConn, owner);
 	let joinedEpoch = ownerEpoch?.();
 	let writerAvailable = true;
 	function refreshJoinedWriter(): void {
