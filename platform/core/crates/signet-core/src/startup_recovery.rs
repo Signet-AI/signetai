@@ -92,13 +92,25 @@ fn apply_row(tx: &mut Tx<'_>, request: &RecoveryStartupStepRequest, id: &str) ->
             "DELETE FROM memory_jobs WHERE id=? AND status='dead' AND created_at<?",
             Params::Positional(&[identity,cutoff]),
         )?,
-        RecoveryPhase::StagingDuplicates => tx.execute(
-            "DELETE FROM embeddings_staging WHERE id=? AND EXISTS (
-             SELECT 1 FROM embeddings e WHERE e.content_hash=embeddings_staging.content_hash
-             AND e.source_type=embeddings_staging.source_type AND e.source_id=embeddings_staging.source_id
-             AND e.agent_id IS embeddings_staging.agent_id AND e.compartment_id IS embeddings_staging.compartment_id)",
-            Params::Positional(&[identity]),
-        )?,
+        RecoveryPhase::StagingDuplicates => {
+            let removed = tx.execute(
+                "DELETE FROM embeddings_staging WHERE id=? AND EXISTS (
+                 SELECT 1 FROM embeddings e WHERE e.content_hash=embeddings_staging.content_hash
+                 AND e.source_type=embeddings_staging.source_type AND e.source_id=embeddings_staging.source_id
+                 AND e.agent_id IS embeddings_staging.agent_id AND e.compartment_id IS embeddings_staging.compartment_id)",
+                Params::Positional(&[identity]),
+            )?;
+            if removed.changes != 0 {
+                let projection = crate::isolation_index_profile::active_index_in_tx(tx)?
+                    .bound_projection(&MaintenanceVectorStore::EmbeddingsStaging);
+                crate::isolation_shards::delete_projection_vectors_in_tx(
+                    tx,
+                    &[id.to_owned()],
+                    &projection,
+                )?;
+            }
+            removed
+        }
         RecoveryPhase::DreamingPasses => tx.execute(
             "UPDATE dreaming_passes SET status='failed',completed_at=datetime(?),
              error='Orphaned by daemon restart (startup recovery)'
