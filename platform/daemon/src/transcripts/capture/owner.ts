@@ -512,10 +512,10 @@ export function planLiveTurnInDb(
 	}>(
 		db,
 		`SELECT id, status, attempts, max_attempts, captured_at, raw_transcript FROM transcript_capture_jobs
-		 WHERE agent_id = ? AND session_key IS ? AND project IS ? AND compartment_id IS ? AND ${LIVE_TURNS_RANGE_SQL} AND id <> ? AND status <> 'dropped'
+		 WHERE agent_id = ? AND session_key IS ? AND compartment_id IS ? AND ${LIVE_TURNS_RANGE_SQL} AND id <> ? AND status <> 'dropped'
 		   AND (created_at < ? OR (created_at = ? AND id < ?))
 		 ORDER BY created_at ASC, id ASC LIMIT 64`,
-	).all(agentId, sessionKey, project, compartmentId, jobId, self.created_at, self.created_at, jobId);
+	).all(agentId, sessionKey, compartmentId, jobId, self.created_at, self.created_at, jobId);
 	const progressing = (row: (typeof earlier)[number]) =>
 		row.status === "processing" ||
 		row.status === "deferred" ||

@@ -351,18 +351,18 @@ describe("transcript capture worker", () => {
 			).length;
 		return { count, turnAdmissions, restore: () => submit.mockRestore() };
 	};
-	const recordPrompt = (sessionKey: string, userMessage: string) =>
+	const recordPrompt = (sessionKey: string, userMessage: string, project = "/repo") =>
 		enqueueLivePromptCapture({
 			author: { userId: null, credential: "local" },
 			basePath: dir,
 			agentId: "agent-a",
 			harness: "codex",
 			sessionKey,
-			project: "/repo",
+			project,
 			userMessage,
 		});
-	const prompt = async (sessionKey: string, userMessage: string) =>
-		(await recordPrompt(sessionKey, userMessage))?.id ?? null;
+	const prompt = async (sessionKey: string, userMessage: string, project?: string) =>
+		(await recordPrompt(sessionKey, userMessage, project))?.id ?? null;
 	const waitFor = async (done: () => boolean, ms: number) => {
 		const until = Date.now() + ms;
 		while (!done() && Date.now() < until) await Bun.sleep(10);
@@ -1714,6 +1714,20 @@ describe("transcript capture worker", () => {
 		) as { rows: number } | null;
 		expect(intents).toEqual({ rows: 0 });
 	}, 20_000);
+
+	it("a quarantined prompt leaves its gap when the session has moved to another project", async () => {
+		const held = await prompt("moved-gap", "HELD question.");
+		if (!held) throw new Error("Prompt evidence was not admitted");
+		getDbAccessor().withWriteTx((db) => {
+			db.prepare("UPDATE transcript_capture_jobs SET status = 'quarantined' WHERE id = ?").run(held);
+		});
+		expect(await prompt("moved-gap", "Later question.", "/moved")).toBeTruthy();
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		expect(promptThenReply("moved-gap")).toEqual([
+			["user", `[signet: turn not captured (capture ${held})]`],
+			["user", "Later question."],
+		]);
+	});
 
 	it("a quarantined prompt releases its session barrier and keeps its place for an operator retry", async () => {
 		expect(await prompt("held-turn", "Opening question.")).toBeTruthy();
