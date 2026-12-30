@@ -1320,6 +1320,30 @@ impl Tx<'_> {
         synchronize(self, None, &mut RepairTurn::rows(PAGE), None)
     }
 
+    pub(crate) fn fts_reconcile_removed_rows(&mut self, base: &str, rows: &Rows) -> Result<()> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let base = base_name(base)?;
+        let has_journal = !query(
+            &mut *self.conn,
+            "SELECT 1 FROM temp.sqlite_schema WHERE type='table' AND name='fts_admission_turn_dirty'",
+            &[],
+        )?
+        .is_empty();
+        for rowid in integers(rows, "rowid", "invalid_removed_fts_rowid")? {
+            synchronize_row(self, base, rowid)?;
+            if has_journal {
+                run(
+                    &mut *self.conn,
+                    "DELETE FROM fts_admission_turn_dirty WHERE base=? AND rowid=?",
+                    &[base.into(), rowid.into()],
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn fts_purge_agent(&mut self, agent: &str) -> Result<usize> {
         let mut partitions = 0;
         while let Some(dropped) = purge_agent_page(self, agent, PAGE)? {

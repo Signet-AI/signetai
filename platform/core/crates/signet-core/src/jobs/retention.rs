@@ -143,10 +143,20 @@ pub(super) fn retain_memory_page(
         }
     }
     tx.execute("DELETE FROM temporal_edges WHERE subject_type='memory' AND subject_id IN (SELECT value FROM json_each(?))", params)?;
-    tx.execute(
-        "DELETE FROM memories WHERE id IN (SELECT value FROM json_each(?))",
+    loop {
+        let hints = tx.query("DELETE FROM memory_hints WHERE rowid IN (
+            SELECT rowid FROM memory_hints WHERE memory_id IN (SELECT value FROM json_each(?)) LIMIT 128
+        ) RETURNING rowid", params)?;
+        if hints.is_empty() {
+            break;
+        }
+        tx.fts_reconcile_removed_rows("memory_hints_fts", &hints)?;
+    }
+    let removed = tx.query(
+        "DELETE FROM memories WHERE id IN (SELECT value FROM json_each(?)) RETURNING rowid",
         params,
     )?;
+    tx.fts_reconcile_removed_rows("memories_fts", &removed)?;
     Ok(output)
 }
 
