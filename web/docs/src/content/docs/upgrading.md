@@ -77,7 +77,7 @@ signet update enable --interval 21600
 signet update disable
 ```
 
-The interval is in seconds. The default is 21600 (6 hours).
+The interval is in seconds, from 300 to 604800. The default is 21600 (6 hours).
 
 On Linux, an automatic update can leave Signet stopped ([#2567](https://github.com/Signet-AI/signetai/issues/2567)). Run `signet daemon start` if that happens, or leave automatic installation off.
 
@@ -112,7 +112,7 @@ After 1.0.1, Signet reads only `agent.yaml`. If your workspace has an `AGENT.yam
 
 ## Retired inference settings
 
-On first start, the daemon also moves older model settings in `agent.yaml` to `inference`. It removes settings it cannot convert and keeps the original file as a `.bak` copy. In `signet route list`, check that `extraction` has a target. `signet route doctor` finds targets that no longer work; see [Retired executors](/configuration/inference-routing/#retired-executors).
+On first start, the daemon also moves older model settings in `agent.yaml` to `inference`. It removes settings it cannot convert and keeps the original file as a `.bak` copy. In `signet route list`, check that `extraction` has a target. `extraction=-` means extraction uses the default route, if one is set. `signet route doctor` finds targets that no longer work; see [Retired executors](/configuration/inference-routing/#retired-executors).
 
 ## Network binding outside team mode
 

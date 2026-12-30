@@ -68,7 +68,7 @@ Owner: `platform/daemon/src/dreaming/passes/policies.ts`, `platform/daemon/src/d
 
 ## `MEMORY.md` is a projection
 
-`MEMORY.md` is derived and rebuildable from the database; it is not canonical history. If a process dies between replacing the file and committing the transaction, the database wins, and delivery never trusts the file as committed state. Projection replaces an existing file only when it recognizes it as its own unedited output. Any other file is treated as user-authored: projection refuses to overwrite it and reports the conflict.
+`MEMORY.md` is derived and rebuildable from the database; it is not canonical history. If a process dies between replacing the file and committing the transaction, the database wins, and delivery never trusts the file as committed state. Projection replaces an existing file only when it recognizes it as its own output. Any other file is treated as user-authored: projection refuses to overwrite it and reports the conflict.
 
 Owner: `platform/daemon/src/dreaming/head/owner.ts`.
 

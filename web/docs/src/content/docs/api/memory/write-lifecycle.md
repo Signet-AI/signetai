@@ -252,9 +252,9 @@ are memories superseded by one the caller can read.
 | `offset` | integer | 0 | Pagination offset |
 | `type` | string | — | Exact memory type |
 | `agentId` | string | resolved agent | Agent whose read scope applies, or `all` |
-| `author` | string | — | Author user ID (organization mode) |
-| `team` | string | — | Owning team ID of the memory's agent (organization mode) |
-| `classification` | string | — | Classification ID (organization mode) |
+| `author` | string | — | Author user ID, 1–200 characters (organization mode) |
+| `team` | string | — | Owning team ID of the memory's agent, 1–200 characters (organization mode) |
+| `classification` | string | — | Classification ID, 1–200 characters (organization mode) |
 
 **Response**
 
@@ -411,7 +411,7 @@ Activity summary for the dashboard. Requires `recall` permission. Accepts
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
-| `tzOffset` | integer | 0 | Minutes behind UTC, as returned by JavaScript `Date.getTimezoneOffset()` (for example `420` for UTC−7). |
+| `tzOffset` | integer | 0 | Minutes behind UTC, as returned by JavaScript `Date.getTimezoneOffset()` (for example `420` for UTC−7). Clamped to −840..840. |
 | `agentId` | string | resolved agent | Agent whose read scope applies, or `all` |
 
 **Response**

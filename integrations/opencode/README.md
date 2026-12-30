@@ -21,6 +21,8 @@ The npm installer runs the same connector. It does not include the Signet CLI, s
 npx -y @signetai/connector-opencode install
 ```
 
+For a remote daemon, add `--url <url>` to this command.
+
 See the [OpenCode guide](https://docs.signetai.sh/harnesses/opencode/) for configuration and troubleshooting.
 
 ## Uninstallation

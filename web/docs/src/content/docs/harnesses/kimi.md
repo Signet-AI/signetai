@@ -22,10 +22,10 @@ signet connect kimi
 
 Kimi Code uses `~/.kimi-code`, or [`KIMI_CODE_HOME`](https://www.kimi.com/code/docs/en/kimi-code-cli/configuration/env-vars.html). The older Kimi CLI uses `~/.kimi`, or [`KIMI_SHARE_DIR`](https://moonshotai.github.io/kimi-cli/en/configuration/env-vars.html). Signet uses the variable when one is set (`KIMI_SHARE_DIR` wins over `KIMI_CODE_HOME`), otherwise the folder that exists. If neither folder exists, it uses `~/.kimi-code`.
 
-If both folders exist, `signet connect kimi` and `signet disconnect kimi` might ask which client you mean. To choose without the prompt, set the variable for that command:
+If both folders exist, `signet connect kimi` and `signet disconnect kimi` might ask which client you mean. To choose without the prompt, set the variable for that command. For Kimi Code, also leave `KIMI_SHARE_DIR` unset:
 
 ```bash
-KIMI_CODE_HOME="$HOME/.kimi-code" signet connect kimi
+env -u KIMI_SHARE_DIR KIMI_CODE_HOME="$HOME/.kimi-code" signet connect kimi
 ```
 
 To connect both clients, run the command once for each, with its variable. They share one saved connection, so after you disconnect one, connect the other again.

@@ -142,8 +142,8 @@ oldest. `latest` is `null` when there are no scores.
 
 ### GET /api/analytics/continuity/latest
 
-The newest continuity score for each project, newest first. Takes the same `agent_id`
-parameter as [`GET /api/analytics/continuity`](#get-apianalyticscontinuity).
+The newest continuity score for each project, newest first, up to 500 projects.
+Takes the same `agent_id` parameter as [`GET /api/analytics/continuity`](#get-apianalyticscontinuity).
 Available in an organization.
 
 **Response**
@@ -491,6 +491,12 @@ except `offset`. Each record has the item shape shown there.
 
 If the export fails after the response has started, the last record is
 `{ "kind": "error", "error": "<code>" }` and the export is incomplete.
+
+| `error` | When |
+|---|---|
+| `export_deadline` | The export ran for two minutes. |
+| `export_row_too_large` | A single record is too large, about 4 MiB. |
+| `export_failed` | Reading or encoding a record failed. |
 
 Errors before the stream starts use the statuses listed for
 `GET /api/telemetry/memory-search`.
