@@ -125,16 +125,28 @@ const startupHealth = z.object({
 		})
 		.nullable(),
 });
-for (const stalled of [false, true]) {
+for (const scenario of [
+	"progresses past 60 seconds before readiness",
+	"completes a single long statement",
+	"stalls once with a typed failure",
+]) {
+	const stalled = scenario.startsWith("stalls");
+	const singleStatement = scenario.includes("single");
 	test(
-		`real daemon migration ${stalled ? "stalls once with a typed failure" : "progresses past 60 seconds before readiness"}`,
+		`real daemon migration ${scenario}`,
 		async () => {
-			const root = mkdtempSync(join(tmpdir(), stalled ? "signet-stalled-" : "signet-progressing-"));
+			const root = mkdtempSync(
+				join(
+					tmpdir(),
+					stalled ? "signet-stalled-" : singleStatement ? "signet-single-statement-" : "signet-progressing-",
+				),
+			);
 			const fixture = await launchFixture(root, "migration-startup-daemon.ts", stalled ? 80000 : 150000);
-			const started = Date.now();
+
 			let ready = false;
 			let statusChecked = false;
-			let progressedAfterStartupBudget = false;
+			let migrationStarted: number | undefined;
+			let lastProgress = 0;
 			const operations = new Set<number>();
 			const ownerPids = new Set<number>();
 			try {
@@ -163,7 +175,8 @@ for (const stalled of [false, true]) {
 						if (operation !== undefined) operations.add(operation);
 						const pid = health.dbOwner?.pid;
 						if (pid !== null && pid !== undefined) ownerPids.add(pid);
-						if (Date.now() - started > 60000) progressedAfterStartupBudget = true;
+						migrationStarted ??= performance.now();
+						lastProgress = performance.now();
 						if (!statusChecked) {
 							const status = startupHealth.parse(await (await fetch(`${fixture.endpoint}/api/status`)).json());
 							expect(status.status).toBe("migrating");
@@ -190,7 +203,7 @@ for (const stalled of [false, true]) {
 					expect(ready).toBe(false);
 				} else {
 					expect(ready, fixture.output()).toBe(true);
-					expect(progressedAfterStartupBudget).toBe(true);
+					expect(lastProgress - (migrationStarted ?? lastProgress)).toBeGreaterThan(singleStatement ? 30000 : 60000);
 					expect(operations.size).toBeGreaterThan(10);
 					fixture.child.kill("SIGTERM");
 					expect(await fixture.exit, fixture.output()).toBe(0);
