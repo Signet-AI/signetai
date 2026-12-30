@@ -196,6 +196,39 @@ test("project token records and rates only its project before transcript capture
 	}
 });
 
+test("legacy token rates recorded private memories without author matching", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		db.exec(`INSERT INTO memories(id,agent_id,project,content,type,visibility,author_user_id,created_at,updated_at) VALUES
+			('hit','writer','alpha','private note','fact','private',NULL,'now','now'),
+			('attributed','writer','alpha','attributed note','fact','private','actor-u1','now','now'),
+			('peer','neighbor','alpha','other agent','fact','private',NULL,'now','now');`);
+		const request = { ...header("writer", "alpha", "shared"), actor: legacy("agent", ["recall"]) };
+		const reader = reading(request.actor, null);
+		expect(
+			domainCall(handle, "lineage.trackFts", {
+				...request,
+				requestId: "hits",
+				input: { memoryIds: ["hit", "attributed", "peer"], reader },
+			}),
+		).toEqual({ changed: 2 });
+		const input = { feedback: { hit: 1, attributed: 0.5, peer: 1 }, reader };
+		expect(domainCall(handle, "lineage.sessionFeedback", { ...request, requestId: "rating", input })).toEqual({
+			changed: 2,
+		});
+		expect(
+			[...db.transaction(() => domainParentCall(db, "lineage.sessionFeedback", request, input)).immediate()].sort(),
+		).toEqual(["attributed", "hit"]);
+		expect(db.prepare("SELECT memory_id,agent_feedback_count FROM session_memories ORDER BY memory_id").all()).toEqual([
+			{ memory_id: "attributed", agent_feedback_count: 2 },
+			{ memory_id: "hit", agent_feedback_count: 2 },
+		]);
+	} finally {
+		handle.close();
+	}
+});
+
 test.each([
 	[true, null],
 	[false, null],

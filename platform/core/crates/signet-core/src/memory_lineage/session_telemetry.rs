@@ -126,7 +126,7 @@ fn write(
         input.into(),
         auxiliary,
         authority.user_id().into(),
-        i64::from(authority.local()).into(),
+        i64::from(authority.uses_agent_audience()).into(),
     ];
     args.extend(params);
     tx.query(&format!("WITH available AS (
@@ -250,7 +250,7 @@ fn feedback_rows(
         args.extend([
             scope.project.as_deref().into(),
             authority.user_id().into(),
-            i64::from(authority.local()).into(),
+            i64::from(authority.uses_agent_audience()).into(),
         ]);
         args.extend(params);
         format!(
