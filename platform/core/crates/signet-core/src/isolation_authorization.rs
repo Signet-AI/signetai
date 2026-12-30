@@ -289,17 +289,14 @@ fn legacy_authority(
     let id = identifier(&credential.id)?;
     let organization_agent_id = organization_agent_in_tx(tx)?;
     let mut legacy_author_user_id = None;
+    let mut bound_agent_id = bound_agent_id.map(str::to_owned);
     let (role, allowed_projects, stored_permissions) = match credential.kind {
         IsolationCredentialKind::ApiKey => {
             let key = api_key(tx, id, now)?;
             if key.first("user_id").is_some_and(|v| *v != Value::Null) {
                 return Err(unauthorized());
             }
-            if let Some(agent) = text(&key, "agent_id")
-                && bound_agent_id != Some(agent.as_str())
-            {
-                return Err(unauthorized());
-            }
+            bound_agent_id = stored_binding(text(&key, "agent_id"), bound_agent_id.as_deref())?;
             if organization_agent_id.is_some() {
                 if key.first("legacy").and_then(Value::as_i64) != Some(1) {
                     return Err(unauthorized());
@@ -347,7 +344,7 @@ fn legacy_authority(
             .collect(),
         compliance: false,
         group_ids: Vec::new(),
-        bound_agent_id: bound_agent_id.map(str::to_owned),
+        bound_agent_id,
         allowed_projects,
         organization_agent_id,
         job_id: None,

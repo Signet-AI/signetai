@@ -400,6 +400,17 @@ describe("a legacy API key's stored row outside an organization", () => {
 		expect(code(() => read(db, own(principal, "agent-a")))).toBe("ok");
 		expect(code(() => writeAs(handle, principal, "agent-b"))).toBe("agent_binding_conflict");
 	});
+	test("an omitted agent claim narrows to the stored agent", () => {
+		const { db, handle, exec } = workspace(false);
+		exec("UPDATE api_keys SET agent_id='agent-a' WHERE id='k-legacy'");
+		expect(code(() => writeAs(handle, legacy("k-legacy"), "agent-a"))).toBe("ok");
+		expect(code(() => read(db, own(legacy("k-legacy"), "agent-a")))).toBe("ok");
+		expect(code(() => writeAs(handle, legacy("k-legacy"), "agent-b"))).toBe("agent_binding_conflict");
+		expect(code(() => read(db, own(legacy("k-legacy"), "agent-b")))).toBe("agent_binding_conflict");
+		expect(code(() => writeAs(handle, legacy("k-legacy", { boundAgentId: "agent-b" }), "agent-b"))).toBe(
+			"unauthorized",
+		);
+	});
 });
 
 describe("principal fields are validated", () => {
