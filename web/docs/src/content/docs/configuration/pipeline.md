@@ -31,7 +31,7 @@ memory:
 |---|---|---|
 | `enabled` | `true` | When `false`, Dreaming and the maintenance, document, synthesis, and hints workers do not run. Retention, the embedding tracker, reflections, and skill reconciliation still run. |
 | `paused` | `false` | When `true`, all pipeline workers except retention stay stopped. Change it with `signet daemon pause` and `signet daemon resume`. |
-| `mutationsFrozen` | `false` | Kill switch for most memory writes. Requests that save, change, or delete memories return `503`, and Dreaming passes do not run. |
+| `mutationsFrozen` | `false` | Kill switch for most memory writes. Blocked requests return `503`, and Dreaming passes do not run. |
 | `shadowMode` | `false` | With `enabled: false`, keeps session checkpoint extraction and graph feedback running. |
 
 `signet setup` writes `enabled: false` when you choose no extraction provider and leave Dreaming off.

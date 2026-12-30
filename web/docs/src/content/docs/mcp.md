@@ -540,6 +540,9 @@ For ACP, the message's `deliveryState` is `pending`, `in_flight`,
 outcome is unknown. Signet does not resend on its own; use
 [`agent_message_retry`](#agent_message_retry).
 
+If a send times out, check [`agent_message_inbox`](#agent_message_inbox) with
+`include_sent` before sending again.
+
 For the underlying route, see [Cross-agent message delivery](/api/sessions-hooks/#cross-agent-message-delivery).
 
 ### agent_message_retry
@@ -750,7 +753,7 @@ accepted, not when it finishes; poll `signet_org_job` for the result.
 | Tool | Parameters | Purpose | Who can call |
 |------|------------|---------|--------------|
 | `signet_org_settings` | `action: "get"`, or `action: "set"` with any of `name`, `passwordLogin`, `requireSso` (booleans), `sessionTtlSeconds`, `connectorKeyTtlSeconds`, `auditRetentionDays` | Read or change the name, sign-in policy, session lifetimes, and audit retention | Admin, for both read and change |
-| `signet_org_sso_set` | `issuer` (URL) and `clientId`, both required; `clientSecretRef` (Secrets reference; omit to keep the current one for the same issuer); `allowedDomains` (email domains allowed to use SSO; omit to keep the current list) | Set up SSO | Unrestricted admin session |
+| `signet_org_sso_set` | `issuer` (URL) and `clientId`, both required; `clientSecretRef` (Secrets reference; omit to keep the current one for the same issuer); `allowedDomains` (email domains allowed to use SSO; a new person with a verified address in one can join on first sign-in without an invitation; an empty list admits only linked accounts and invited people; omit to keep the current list) | Set up SSO | Unrestricted admin session |
 | `signet_org_email_status` | none | Whether email is set up, and how many messages are queued or failed | Admin |
 | `signet_org_invite_link` | `inviteId` (required) | A newly generated copyable link for a pending invitation | Admin |
 | `signet_org_invite_resend` | `inviteId` (required) | Queue a new invitation email and return a separately generated copyable link. Needs configured email and a public URL | Admin |

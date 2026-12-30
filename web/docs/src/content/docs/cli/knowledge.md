@@ -80,7 +80,7 @@ These commands apply a change right away. Each accepts the shared options below.
 | `signet ontology claim set <entity> <aspect> <group> <claim> --value <text> [--kind <k>]` | Set a claim's current value. |
 | `signet ontology claim archive --attribute-id <id>` | Archive a claim value. |
 | `signet ontology claim restore --attribute-id <id>` | Restore a claim version. |
-| `signet ontology link create <source> <type> <target> --confidence <0..1>` | Create a link. Accepts `--source-type`, `--target-type`, `--strength`. |
+| `signet ontology link create <source> <type> <target> [--confidence <0..1>]` | Create a link. Accepts `--source-type`, `--target-type`, `--strength`. |
 | `signet ontology link update <id>` | Change `--type`, `--strength`, or `--confidence`. |
 | `signet ontology link archive <id>` | Archive a link. |
 | `signet ontology stream apply <path>` | Apply a JSONL file of operations, one JSON object per line. Use `-` for stdin. |
@@ -205,10 +205,10 @@ signet context compile --profile review --max-chars 1500 --dry-run
 |---|---|---|
 | `--profile <name>` | `coding` | Profile name. |
 | `--output <path>` | `context-profiles/<profile>/AGENTS.md` | Output path inside the workspace. |
-| `--max-chars <n>` | `2200` | Longest output. |
+| `--max-chars <n>` | `2200` | Longest output, at most `20000`. |
 | `--sources <paths>` | `AGENTS.md,USER.md,IDENTITY.md,SOUL.md` | Comma-separated source files. |
 | `--agent <agent>`, `--policy <policy>`, `--target <targetRef>` | | Inference routing. See [`signet route`](/cli/operations/#signet-route). |
-| `--timeout <ms>` | `120000` | Inference timeout. |
+| `--timeout <ms>` | `120000` | Inference timeout, at most `600000`. |
 | `--dry-run` | off | Print the prompt without writing it. |
 | `--json` | off | Print metadata as JSON. |
 

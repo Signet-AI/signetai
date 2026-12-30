@@ -426,7 +426,7 @@ Add or update a single public web page as a source.
 
 | Field | Type | Required | Notes |
 |-------|------|----------|-------|
-| `url` | string | yes | Public `http` or `https` URL without credentials. |
+| `url` | string | yes | Public `http` or `https` URL without credentials, at most 2048 characters. |
 | `name` | string | no | Defaults to the URL's hostname. |
 
 Hosts that are not public, such as `localhost`, return `400`.
@@ -586,9 +586,10 @@ can partly succeed. Requires `documents` and an authenticated author.
 | `files` | Repeated file parts. |
 | `paths` | Repeated local file paths, instead of or alongside `files`. Read on the daemon host only for a loopback request with `admin` permission. Remote clients must upload bytes through `files`. |
 | `duplicateMode` | `skip` (default), `replace`, or `reimport`. |
-| `classificationId` | Optional. |
+| `classificationId` | Optional, 1 to 200 characters. |
 
-**Headers**: `Idempotency-Key` (optional). The key applies per file name.
+**Headers**: `Idempotency-Key` (optional), 1 to 256 characters of `A-Z`, `a-z`,
+`0-9`, `.`, `_`, `:`, `-`. The key applies per file name.
 Replaying it for the same file with different content fails that file.
 
 **Formats**
@@ -724,7 +725,7 @@ Create a transcript import job in state `staging`.
 | `files` | `{ name }[]` | yes | 1 to 25 entries. `name` is nonempty, at most 1024 characters. |
 | `schemaId` | string | no | Must be `signet-export` (the default). |
 | `duplicateMode` | string | no | `skip` (default), `replace`, or `reimport`. Other values return `400`. |
-| `classificationId` | string | no | |
+| `classificationId` | string | no | 1 to 200 characters. |
 
 **Response**: `201`
 
@@ -917,10 +918,10 @@ over the import size limits are still exported, but an import rejects them.
 
 | Parameter | Default | Notes |
 |-----------|---------|-------|
-| `harness` | all | Repeatable. |
+| `harness` | all | Repeatable, at most 25 values. |
 | `since` | none | Lower bound on the conversation time. |
 | `until` | none | Upper bound. A `YYYY-MM-DD` value includes that whole day. |
-| `limit` | unlimited | |
+| `limit` | unlimited | Integer, 0 or more. |
 | `offset` | `0` | 0 to 10000. |
 | `messagesOnly` | `false` | `true` keeps only `user` and `assistant` messages. |
 | `json` | `false` | `true` returns a JSON array (`application/json`); otherwise NDJSON (`application/x-ndjson`). |

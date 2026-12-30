@@ -10,7 +10,7 @@ signet connect pi
 
 For a remote daemon, run `signet login --url <url>` first.
 
-To install only the Pi integration on a machine, use the npm installer. For a remote daemon it still needs the Signet CLI:
+To install only the Pi integration on a machine, use the npm installer. For a remote daemon, add `--url <url>`; that path needs the Signet CLI:
 
 ```bash
 npx -y @signetai/connector-pi install

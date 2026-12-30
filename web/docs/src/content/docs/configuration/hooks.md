@@ -108,7 +108,7 @@ Each `files` entry is either a path string or an object:
 | `header` | Section heading |
 | `enabled` | `false` skips the entry |
 
-Paths must stay inside the workspace. An entry without a budget is read in full. Invalid entries and missing files are skipped.
+Paths must stay inside the workspace and cannot contain `..`, dot-prefixed segments, or private workspace directories. An entry without a budget is read in full. Invalid entries and missing files are skipped.
 
 ## signet context compile
 

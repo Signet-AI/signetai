@@ -79,7 +79,7 @@ Aggregate options:
 | Option | Default | Meaning |
 |---|---|---|
 | `--aggregate` | off | Write one answer from the recalled memories. |
-| `--aggregate-budget <budget>` | `small` | `small`, `medium`, or `large`. |
+| `--aggregate-budget <budget>` | `small` | `small`, `medium`, or `large`. `medium` and `large` also turn on `--aggregate`. |
 | `--no-save-aggregate` | | Do not save the answer as a memory. Saving needs remember permission. |
 
 Session options, used by harness integrations:

@@ -22,7 +22,7 @@ Memories, documents, connected sources, and [captured or imported transcripts](/
 
 Dreaming curates a short working-memory summary that Signet can add to an agent's context at session start. `MEMORY.md` is the local copy for you to read, written with credentials redacted.
 
-The daemon does not overwrite a `MEMORY.md` that you wrote or edited. To let Signet generate the file, move yours away.
+The daemon does not overwrite a `MEMORY.md` that it does not recognize as its own. To let Signet generate the file, move yours away.
 
 ## Background workers
 

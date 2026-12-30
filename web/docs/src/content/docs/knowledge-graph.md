@@ -71,7 +71,7 @@ Pins and [aliases](/api/knowledge-ontology/#entity-aliases) have their own API r
 - Apply: change the graph and record an `applied` proposal.
 - Propose: record a `pending` proposal and change nothing else.
 
-A batch applies as a unit: one failure rolls back the whole batch.
+A `POST /api/ontology/operations/batch` request applies as a unit: one failure rolls back the whole batch.
 
 ### Claim values
 

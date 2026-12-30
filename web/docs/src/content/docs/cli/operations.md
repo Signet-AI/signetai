@@ -234,7 +234,7 @@ signet repair migration-verify
 | `signet update install` | Install the latest version through the daemon, then sync skills and hooks. |
 | `signet update status` | Show auto-update settings, the channel, and any version waiting for a restart. |
 | `signet update channel [stable\|nightly]` | Show or set the update channel. `latest` means `stable`, `next` means `nightly`. |
-| `signet update enable [-i, --interval <seconds>]` | Install updates in the background. The interval defaults to 21600 (6 hours). |
+| `signet update enable [-i, --interval <seconds>]` | Install updates in the background. The interval is 300 to 604800 and defaults to 21600 (6 hours). |
 | `signet update disable` | Stop background installs. |
 
 After an install, run `signet daemon restart` to use the new version.
