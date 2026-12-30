@@ -1,3 +1,4 @@
+import { isAgentWriteFenceError, isAgentWriteFenced } from "../../agents/identity/removal";
 import type {
 	DomainTarget,
 	DomainWriteHeader,
@@ -2509,6 +2510,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		const scope = { agentId, project: session.project ?? null, readScope: await resolveHookReadScope(c, agentId) };
 		const cfg = loadMemoryConfig(AGENTS_DIR).pipelineV2.feedback;
 		try {
+			if (await isAgentWriteFenced(agentId)) return c.json({ error: "agent_write_fenced" }, 409);
 			const result = await recordPathFeedback(getDbAccessor(), {
 				author: requireWriteAuthor(c.get("author")),
 				sessionKey,
@@ -2530,6 +2532,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				acceptanceRule: "accepted means the memory id was recorded for this session and agent",
 			});
 		} catch (error) {
+			if (isAgentWriteFenceError(error)) return c.json({ error: "agent_write_fenced" }, 409);
 			const recorded = await recordAgentFeedback(sessionKey, parsed, scope);
 			logger.warn("daemon", "Path feedback failed", {
 				error: error instanceof Error ? error.message : String(error),
