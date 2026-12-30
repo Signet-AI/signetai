@@ -192,6 +192,31 @@ test("purging a reply removes its evidence but preserves the peer's thread and p
 	}
 });
 
+test("purging an agent erases shared recall records without erasing the peer's memory or recall records", () => {
+	const core = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = core.connection();
+		const peer = "shared-peer";
+		for (const agent of [scope.agentId, peer]) {
+			db.prepare("INSERT INTO agents(id,name,created_at,updated_at) VALUES (?1,?1,?2,?2)").run(agent, now);
+			db.prepare("INSERT INTO memories(id,agent_id,content,created_at,updated_at) VALUES (?1,?1,'fixture',?2,?2)").run(
+				agent,
+				now,
+			);
+			db.prepare(
+				"INSERT INTO session_memories(id,session_key,agent_id,memory_id,source,final_score,rank,was_injected,created_at) VALUES (?1,'same-session',?1,?2,'fts',1,1,1,?3)",
+			).run(agent, peer, now);
+		}
+		purgeToCompletion(core);
+		expect(db.prepare("SELECT id FROM memories WHERE id IN (?,?)").all(scope.agentId, peer)).toEqual([{ id: peer }]);
+		expect(
+			db.prepare("SELECT agent_id,memory_id FROM session_memories WHERE session_key='same-session'").all(),
+		).toEqual([{ agent_id: peer, memory_id: peer }]);
+	} finally {
+		core.close();
+	}
+});
+
 test("purging an agent retires its staged upload without requiring a transcript row", () => {
 	const core = open(":memory:", { now, networkFilesystem: false });
 	try {

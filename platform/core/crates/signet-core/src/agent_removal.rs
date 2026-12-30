@@ -1227,6 +1227,7 @@ fn purge_scoped_reference_page(
         "session_context_epochs",
         "session_checkpoints",
         "session_recall_events",
+        "session_memories",
         "session_scores",
         "path_feedback_events",
         "path_feedback_sessions",
