@@ -2497,18 +2497,22 @@ function writeDreamingTranscriptManifestInTx(
 }
 export function finalizeDreamingPassInDb(db: WriteDb, input: DbOwnerDreamingPassFinalize): void {
 	const partition = dreamingPassPartition(db, input.passId, input.agentId);
-	for (const scope of input.scopes) dreamingPassPartition(db, input.passId, scope);
+	for (const scope of input.scopes) {
+		if (scope !== input.agentId) dreamingPassPartition(db, input.passId, scope);
+	}
 	const peerHeldEvidence = evidenceLeasedByOtherPassesInScopes(db, input.passId, input.scopes);
-	withContentPassWrites(db, input.passId, () =>
-		writeDreamingTranscriptManifestInTx(db, {
-			passId: input.passId,
-			entries: input.transcriptManifestEntries as Array<{
-				scope: string;
-				source: EpisodicSourceRecord;
-				content: string;
-			}>,
-		}),
-	);
+	if (input.transcriptManifestEntries.length > 0) {
+		withContentPassWrites(db, input.passId, () =>
+			writeDreamingTranscriptManifestInTx(db, {
+				passId: input.passId,
+				entries: input.transcriptManifestEntries as Array<{
+					scope: string;
+					source: EpisodicSourceRecord;
+					content: string;
+				}>,
+			}),
+		);
+	}
 	if (input.mode === "incremental-content") {
 		const commitInput = input.memoryHeadCommitInput;
 		if (commitInput === null)
