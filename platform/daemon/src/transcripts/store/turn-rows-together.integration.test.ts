@@ -517,34 +517,30 @@ const importText = (commit: ReturnType<typeof commitOf>) =>
 		{ operation: "test.import", lane: "write", deadlineMs: 30_000 },
 	).result;
 
-test("an import into a converted session replaces its text, and the source purge removes it", async () => {
+test("an import leaves a converted session as it is, and the source purge removes it", async () => {
 	await importJob(4);
-	const first = commitOf(0, ["old", "answer"]);
+	const said = Array.from({ length: 40 }, (_, i) => `${i} ${filler.repeat(100)}`.trimEnd());
+	const first = commitOf(0, said);
 	const target = session(first.canonicalKey);
 	expect(await importText(first)).toMatchObject([{ outcome: "imported" }]);
 	await rows.run("UPDATE session_transcripts SET turn_storage=2");
 	await rows.run("DELETE FROM session_transcript_turns WHERE agent_id='agent-a'");
 	await rows.run("DELETE FROM session_transcripts WHERE agent_id='agent-a'");
-	await seed(target, JSON.stringify(first.messages));
+	const stored = JSON.stringify(first.messages);
+	await seed(target, stored);
 	await rows.run("UPDATE session_transcripts SET source_id='source'");
 	expect(await convert()).toBe("converted");
-	expect(await importText(commitOf(1, ["old", "answer"]))).toMatchObject([{ outcome: "duplicate" }]);
-	expect(await rows.text(target)).toBe(JSON.stringify(first.messages));
-	const label = "in text\nAssistant: is no turn";
-	expect(await importText(commitOf(2, [label, "answer"]))).toMatchObject([{ outcome: "imported" }]);
-	expect(await rows.text(target)).toBe(`User: ${label}\nAssistant: answer`);
-	expect(await rows.all("SELECT turn_count AS n FROM session_transcripts")).toEqual([{ n: 2 }]);
-	const large = Array.from({ length: 40 }, (_, i) => `${i} ${filler.repeat(100)}`.trimEnd());
-	expect(await importText(commitOf(3, large))).toMatchObject([{ outcome: "imported" }]);
-	expect(
-		(await rows.text(target)) === large.map((text, i) => `${i % 2 ? "Assistant" : "User"}: ${text}`).join("\n"),
-	).toBe(true);
+	expect(await importText(commitOf(1, said))).toMatchObject([{ outcome: "duplicate" }]);
+	const changed = [["other", "answer"], said.map((text) => `${text} changed`)];
+	for (const [at, texts] of changed.entries())
+		expect(await importText(commitOf(at + 2, texts))).toMatchObject([{ outcome: "conversation_identity_conflict" }]);
 	await rows.clean();
+	expect((await rows.text(target)) === stored).toBe(true);
 	expect(
 		await rows.all(
-			"SELECT turn_storage,turn_count,(SELECT count(*) FROM session_transcript_turns WHERE part=0) AS n FROM session_transcripts",
+			"SELECT turn_storage,(SELECT count(DISTINCT revision) FROM session_transcript_turns) AS n FROM session_transcripts",
 		),
-	).toEqual([{ turn_storage: 1, turn_count: 40, n: 40 }]);
+	).toEqual([{ turn_storage: 1, n: 1 }]);
 	await rows.run("UPDATE source_import_jobs SET state='completed'");
 	await indexed();
 	const left = await indexOf(target);
