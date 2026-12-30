@@ -63,6 +63,7 @@ import {
 	registerDaemonLifecycle,
 	requestDaemonLifecycle,
 } from "./runtime/shutdown/lifecycle";
+import { currentSystemdService, isTransientDaemonUnit } from "./runtime/service/systemd";
 import {
 	closeDbOwnerDuringShutdown,
 	createShutdownRequestGate,
@@ -2746,7 +2747,7 @@ async function main() {
 			});
 	registerDaemonLifecycle({
 		agentsDir: AGENTS_DIR,
-		planRestart: (supervised) =>
+		planRestart: async (supervised) =>
 			planDaemonRestart({
 				env: process.env,
 				execPath: process.execPath,
@@ -2755,6 +2756,7 @@ async function main() {
 				pid: process.pid,
 				overrides: { SIGNET_PORT: String(PORT), SIGNET_HOST: startupNetwork.host, SIGNET_PATH: AGENTS_DIR },
 				supervised,
+				transientUnit: isTransientDaemonUnit(await currentSystemdService()),
 			}),
 		run: async (plan, reason) => {
 			if (plan.mode === "replacement") {
@@ -2762,8 +2764,9 @@ async function main() {
 				logger.info("daemon", "Starting a replacement daemon that waits for this process to exit", {
 					reason,
 					command: plan.command,
+					unit: plan.unit?.name,
 				});
-				await launchReplacementDaemon(plan);
+				await launchReplacementDaemon(plan, join(LOG_DIR, "startup.log"));
 			} else {
 				logger.info("daemon", "Daemon lifecycle request accepted", { reason, mode: plan.mode });
 			}

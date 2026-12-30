@@ -283,6 +283,7 @@ describe("buildSystemdDaemonStartArgs", () => {
 
 		expect(args).toContain("--user");
 		expect(args).toContain("--collect");
+		expect(args).toContain("--property=Type=exec");
 		expect(args).toContain("--quiet");
 		expect(args).toContain("--setenv=SIGNET_PORT=3850");
 		expect(args).toContain("--setenv=SIGNET_HOST=127.0.0.1");
@@ -1282,6 +1283,41 @@ describe("stopDaemon", () => {
 				expect(alive(targetPid)).toBe(true);
 			},
 		);
+	});
+
+	it("also stops a replacement that starts while the old daemon ends", async () => {
+		if (process.platform !== "linux") return;
+		const root = mkdtempSync(join(tmpdir(), "signet-stop-replacement-"));
+		const record = join(root, "replacement");
+		const program = `
+			process.on("SIGTERM", () => {
+				const child = require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+					detached: true,
+					stdio: "ignore",
+				});
+				child.once("spawn", () => {
+					require("node:fs").writeFileSync(${JSON.stringify(record)}, String(child.pid));
+					process.exit(0);
+				});
+			});
+			setInterval(() => {}, 1000);
+			require("node:fs").writeFileSync(${JSON.stringify(join(root, "ready"))}, "");
+		`;
+		const old = spawn(process.execPath, ["-e", program], {
+			detached: true,
+			stdio: "ignore",
+			env: { ...process.env, SIGNET_DAEMON_ENTRYPOINT: "1", SIGNET_PATH: root },
+		});
+		try {
+			for (let i = 0; i < 400 && !existsSync(join(root, "ready")); i += 1) await Bun.sleep(25);
+			const target = { url: `http://127.0.0.1:${await reserveClosedPort()}`, named: false };
+			expect((await stopDaemon(root, target)).status).toBe("stopped");
+			expect(alive(Number(readFileSync(record, "utf8")))).toBe(false);
+		} finally {
+			for (const pid of [old.pid, existsSync(record) ? Number(readFileSync(record, "utf8")) : undefined])
+				if (pid && alive(pid)) process.kill(pid, "SIGKILL");
+			rmSync(root, { recursive: true, force: true });
+		}
 	});
 
 	it("stops the daemon in its PID file when a foreign responder reports the same pid", async () => {

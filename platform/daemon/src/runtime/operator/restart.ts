@@ -1,4 +1,3 @@
-import { readFile } from "node:fs/promises";
 import { promisify } from "node:util";
 import { attemptAsync, execFileHidden, launchdDaemonLabel, launchdDaemonPlistPath } from "@signet/core";
 import { z } from "zod";
@@ -12,6 +11,7 @@ import {
 } from "../../auth/organization-admin";
 import { operatorActor, operatorRequest } from "./jobs";
 import { logger } from "../logging/logger";
+import { currentSystemdService } from "../service/systemd";
 import { DaemonRestartRefusedError, releaseDaemonRestart, requestDaemonLifecycle } from "../shutdown/lifecycle";
 const execute = promisify(execFileHidden);
 const RESTART_HOLD_MS = 5 * 60_000;
@@ -37,16 +37,10 @@ export function operatorRestartCapabilities() {
 export async function initializeOperatorRestart(agentsDir: string, shutdown: () => void) {
 	supervisor = null;
 	if (process.platform === "linux") {
-		const cgroup = await attemptAsync(() =>
-			readFile("/proc/self/cgroup", { encoding: "utf8", signal: AbortSignal.timeout(2000) }),
-		);
-		const path = cgroup
-			?.split("\n")
-			.find((line) => line.startsWith("0::"))
-			?.slice(3);
-		const unit = path?.split("/").at(-1);
-		if (unit && path && /^[a-zA-Z0-9_.@\\-]{1,200}\.service$/.test(unit) && !unit.startsWith("user@")) {
-			const args = path.startsWith("/user.slice/") ? ["--user"] : [];
+		const service = await currentSystemdService();
+		if (service) {
+			const { name: unit, cgroup: path } = service;
+			const args = service.user ? ["--user"] : [];
 			const verify = async () => {
 				const text = await command("systemctl", [...args, "show", unit, "--property=MainPID,ControlGroup,ActiveState"]);
 				const properties = Object.fromEntries(

@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { LAUNCHD_DAEMON_LABEL, launchdDaemonLegacyPlistPath, launchdDaemonPlistPath } from "@signet/core";
+import { isTransientDaemonUnit } from "../service/systemd";
 import { installFakeLaunchctl } from "../../../../../tests/support/fake-launchctl";
 import {
 	awaitReplacedDaemon,
@@ -13,6 +14,7 @@ import {
 	REPLACED_DAEMON_PID_ENV,
 	requestDaemonLifecycle,
 	isPidAlive,
+	launchReplacementDaemon,
 } from "./lifecycle";
 
 const nextDaemon = (answer: unknown): DaemonRestartPlan["command"] => [
@@ -31,6 +33,7 @@ const input = {
 	pid: 42,
 	overrides: { SIGNET_PORT: "4000" },
 	supervised: false,
+	transientUnit: false,
 };
 
 describe("daemon restart plan (#1797)", () => {
@@ -46,6 +49,7 @@ describe("daemon restart plan (#1797)", () => {
 	it("spawns a replacement that waits for this pid before taking the lock", async () => {
 		const plan = planDaemonRestart({ ...input, env: { SIGNET_PORT: "1", SIGNET_VERSION: "1.0.0" } });
 		expect(plan.mode).toBe("replacement");
+		expect(plan.unit).toBeUndefined();
 		expect(plan.env[REPLACED_DAEMON_PID_ENV]).toBe("42");
 		expect(plan.env.SIGNET_PORT).toBe("4000");
 		expect(plan.env).not.toHaveProperty("SIGNET_VERSION");
@@ -71,10 +75,66 @@ describe("daemon restart plan (#1797)", () => {
 		expect(refusal).toBeUndefined();
 	});
 
+	it("starts the installed executable in its own unit when the daemon runs in a transient one (#2567)", () => {
+		const plan = planDaemonRestart({
+			...input,
+			env: {
+				HOME: "/home/user",
+				SIGNET_BIND: "0.0.0.0",
+				SIGNET_DAEMON_RUNTIME: "compiled",
+				SIGNET_DAEMON_UNIT: "signet-daemon-7",
+				SIGNET_VERSION: "1.0.0",
+				API_KEY: "kept out of the unit",
+			},
+			installedExecutable: "/new/signet",
+			transientUnit: true,
+		});
+		expect(plan.command).toEqual(["/new/signet", "/app/daemon.js"]);
+		expect(plan.unit).toEqual({
+			name: "signet-daemon-42",
+			environment: {
+				HOME: "/home/user",
+				SIGNET_BIND: "0.0.0.0",
+				SIGNET_DAEMON_RUNTIME: "compiled",
+				BUN_INSPECT: "",
+				SIGNET_PORT: "4000",
+				SIGNET_DAEMON_ENTRYPOINT: "1",
+				[REPLACED_DAEMON_PID_ENV]: "42",
+				SIGNET_DAEMON_UNIT: "signet-daemon-42",
+			},
+		});
+	});
+
 	it("keeps Bun for a JavaScript daemon after an update", () => {
-		const env = { SIGNET_DAEMON_RUNTIME: "bun-js" };
-		const plan = planDaemonRestart({ ...input, env, installedExecutable: "/new/signet" });
+		const env = { SIGNET_DAEMON_RUNTIME: "bun-js", NODE_PATH: "/app/vendor" };
+		const plan = planDaemonRestart({ ...input, env, installedExecutable: "/new/signet", transientUnit: true });
 		expect(plan.command).toEqual(["/app/bun", "/app/daemon.js"]);
+		expect(plan.unit?.environment.NODE_PATH).toBe("/app/vendor");
+	});
+
+	it.skipIf(process.platform === "win32")("reports a failed unit without the settings it carries", async () => {
+		const bin = mkdtempSync(join(tmpdir(), "signet-systemd-run-"));
+		const path = process.env.PATH;
+		writeFileSync(join(bin, "systemd-run"), "#!/bin/sh\necho 'Job failed. See status.' >&2\nexit 1\n", { mode: 0o755 });
+		process.env.PATH = `${bin}:${path}`;
+		try {
+			const env = { SIGNET_DOWNLOAD_BASE: "https://user:secret@mirror" };
+			const launch = launchReplacementDaemon(planDaemonRestart({ ...input, env, transientUnit: true }), "/unused.log");
+			const message = await launch.catch((error: Error) => error.message);
+			expect(message).toContain("left alone, because systemd could not start a new one. Job failed. See status.");
+			expect(message).not.toContain("secret");
+		} finally {
+			process.env.PATH = path;
+			rmSync(bin, { recursive: true, force: true });
+		}
+	});
+
+	it("tells its own transient units from other services", () => {
+		const service = { name: "signet-daemon-42.service", cgroup: "/user.slice/x", user: true };
+		expect(isTransientDaemonUnit(service)).toBe(true);
+		expect(isTransientDaemonUnit({ ...service, name: "signet-daemon-prod.service" })).toBe(false);
+		expect(isTransientDaemonUnit({ ...service, user: false })).toBe(false);
+		expect(isTransientDaemonUnit(null)).toBe(false);
 	});
 });
 
