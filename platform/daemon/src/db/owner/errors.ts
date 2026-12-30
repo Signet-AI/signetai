@@ -31,3 +31,15 @@ export class DbOwnerEpochRetiredError extends DbOwnerError {
 		super("STALE_EPOCH", "another owner took over this workspace");
 	}
 }
+
+const OWNER_RETIRING_CODES: ReadonlySet<unknown> = new Set([
+	"TRANSACTION_ROLLBACK_FAILED",
+	"ROLLBACK_FAILED",
+	"OWNER_ORPHANED",
+	"DB_OWNER_RETIRING",
+	"STALE_EPOCH",
+]);
+
+export function retiresDbOwner(error: unknown): boolean {
+	return error instanceof Error && "code" in error && OWNER_RETIRING_CODES.has(error.code);
+}

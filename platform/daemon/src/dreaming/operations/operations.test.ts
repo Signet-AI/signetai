@@ -9,8 +9,11 @@ import { join } from "node:path";
 import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { getDbOwnerForAccessor } from "../../db/owner/runtime";
 import { DbOwnerDiedError } from "../../db/owner/client";
+import { DbOwnerEpochRetiredError, DbOwnerError } from "../../db/owner/errors";
+import { TransactionRollbackError } from "@signet/core";
+import { dreamingReadScope } from "../../recall/scope/read-scope";
 import { applyOntologyProposal, getOntologyProposal, rejectOntologyProposal } from "../../ontology/proposals/proposals";
-import { applyDreamingOperations, type DreamingOperationRequest } from "./operations";
+import { applyDreamingOperations, type DreamingOperationRequest, runDreamingOperationsStep } from "./operations";
 import { enqueueDreamingAttentionInTx } from "../passes/attention";
 
 describe("dreaming operations", () => {
@@ -703,6 +706,39 @@ describe("dreaming operations", () => {
 		expect(result).toMatchObject({ ok: true, items: [{ index: 0, ok: true, proposal: proposals[0] }] });
 		expect(result.retryable).toBeUndefined();
 		expect(result.outcomeUnknown).toBeUndefined();
+	});
+
+	it("lets the owner see a write failure that must retire it", async () => {
+		const accessor = getDbAccessor();
+		const readScope = accessor.withReadDb((db) => dreamingReadScope(db, "agent-a", null));
+		const request = {
+			agentId: "agent-a",
+			actor: "dreaming",
+			operations: [{ operation: "create_entity", payload: { name: "Refused entity", type: "project" } }],
+		};
+		const failWith = (error: Error): Promise<unknown> =>
+			runDreamingOperationsStep(
+				accessor,
+				{
+					kind: "write",
+					request,
+					scope: { readScope, compartmentId: null },
+					entry: { index: 0, input: null, attentionId: null },
+					writeId: "refused-write",
+					flagAttentionId: null,
+				},
+				() => Promise.reject(error),
+			);
+
+		for (const error of [
+			new TransactionRollbackError(new Error("write failed"), new Error("rollback failed")),
+			new DbOwnerEpochRetiredError(),
+			new DbOwnerError("ROLLBACK_FAILED", "native rollback failed"),
+			new DbOwnerError("OWNER_ORPHANED", "commit refused"),
+			new DbOwnerError("DB_OWNER_RETIRING", "commit refused"),
+		])
+			await expect(failWith(error)).rejects.toBe(error);
+		expect(await failWith(new Error("constraint failed"))).toEqual({ kind: "not_applied", error: "constraint failed" });
 	});
 
 	it("reports an unknown, non-retryable outcome only when reconciliation also fails", async () => {

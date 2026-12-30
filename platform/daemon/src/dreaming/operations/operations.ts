@@ -21,6 +21,7 @@ import {
 	type OntologyOperationInput,
 } from "../../ontology/proposals/proposals";
 import { readScopeSql, type ReadScope } from "../../recall/scope/read-scope";
+import { retiresDbOwner } from "../../db/owner/errors";
 import { runDbOwnerDomainOperation } from "../../db/owner/runtime";
 import { DbOwnerCancelledError, type DbOwnerJobHandle, type DbOwnerSubmitOptions } from "../../db/owner/client";
 import { findUnresolvedRelativeTime, findUntimedIsoDate } from "../passes/claim-relative-time";
@@ -1512,6 +1513,14 @@ async function runWriteStep<Value>(
 	step: DreamingOperationsStep,
 	inline: (transact: DreamingTransact) => Promise<DreamingWriteOutcome<Value>>,
 ): Promise<DreamingWriteStepResult<Value>> {
+	const settle = async (outcome: Promise<DreamingWriteOutcome<Value>>): Promise<DreamingWriteStepResult<Value>> => {
+		try {
+			return await outcome;
+		} catch (error) {
+			const kind = error instanceof DbOwnerCancelledError && error.notApplied ? "not_applied" : "unknown";
+			return { kind, error: errorMessage(error) };
+		}
+	};
 	return await runDbOwnerDomainOperation<DreamingWriteStepResult<Value>>(accessor, {
 		runWithOwner: async (owner) => {
 			let handle: DbOwnerJobHandle<DreamingWriteOutcome<Value>>;
@@ -1520,16 +1529,9 @@ async function runWriteStep<Value>(
 			} catch (error) {
 				return { kind: "not_applied", error: errorMessage(error) };
 			}
-			try {
-				return await handle.result;
-			} catch (error) {
-				if (error instanceof DbOwnerCancelledError && error.notApplied) {
-					return { kind: "not_applied", error: errorMessage(error) };
-				}
-				return { kind: "unknown", error: errorMessage(error) };
-			}
+			return await settle(handle.result);
 		},
-		runInline: () => inline(inlineTransact(accessor)),
+		runInline: () => settle(inline(inlineTransact(accessor))),
 	});
 }
 
@@ -1696,6 +1698,7 @@ async function writeStep(
 		);
 		return { kind: "committed", value };
 	} catch (error) {
+		if (retiresDbOwner(error)) throw error;
 		return { kind: "not_applied", error: errorMessage(error) };
 	}
 }
