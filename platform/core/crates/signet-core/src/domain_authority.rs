@@ -13,7 +13,8 @@ use crate::isolation_contract::{
     IsolationErrorCode, IsolationPermission, IsolationPrincipal, RequestedReach,
 };
 use crate::isolation_scope::{Compartments, ReadScope, require_reach, resolve_scope_in_tx};
-use crate::{Error, Params, Result, Value};
+use crate::{Error, Params, Result, Rows, Value};
+use std::cell::RefCell;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DomainPolicy {
@@ -47,6 +48,7 @@ enum PermitPrincipal<'a> {
 pub struct Permit<'a> {
     target: DomainTarget,
     memory_objects: Option<MemoryObjects>,
+    admitted_memory: RefCell<Option<Rows>>,
     principal: Option<PermitPrincipal<'a>>,
     continuation: Option<DomainContinuation>,
     now: String,
@@ -105,6 +107,11 @@ impl Permit<'_> {
     pub(crate) fn memory_objects(&self) -> Option<&MemoryObjects> {
         self.memory_objects.as_ref()
     }
+    pub(crate) fn take_admitted_memory(&self, id: &str) -> Option<Rows> {
+        self.admitted_memory
+            .borrow_mut()
+            .take_if(|row| row.first("id").and_then(Value::as_str) == Some(id))
+    }
     pub fn target(&self) -> &DomainTarget {
         &self.target
     }
@@ -117,7 +124,9 @@ impl Permit<'_> {
     pub(crate) fn for_inventory_memory(&self, tx: &mut Tx<'_>, id: &str) -> Result<Option<Self>> {
         let authority = self.principal().ok_or(Error::AuthorityChanged)?;
         let agent_id = &self.scope()?.agent_id;
-        let Some(scope) = resolve_memory_object(tx, authority, id, Some(agent_id), None)? else {
+        let Some((scope, _)) =
+            resolve_memory_object(tx, authority, id, Some(agent_id), None, false)?
+        else {
             return Ok(None);
         };
         require_writable_agent_in_tx(tx, &scope)?;
@@ -339,6 +348,7 @@ fn scoped_permit<'a>(
     Permit {
         target: target.clone(),
         memory_objects: None,
+        admitted_memory: RefCell::new(None),
         now: now.into(),
         principal,
         continuation,
@@ -867,20 +877,27 @@ fn authorize_write(
                 {
                     return Err(invalid("Invalid memory target"));
                 }
-                let resolved = |tx: &mut Tx<'_>, id| {
+                let retain_row = matches!(
+                    op,
+                    DomainOperation::ModifyMemory
+                        | DomainOperation::ForgetMemory
+                        | DomainOperation::RecoverMemory
+                );
+                let resolved = |tx: &mut Tx<'_>, id, full| {
                     resolve_memory_object(
                         tx,
                         &authority,
                         id,
                         agent_id.as_deref(),
                         project.as_deref(),
+                        full,
                     )
                 };
-                let primary =
-                    resolved(tx, id)?.ok_or(Error::Isolation(IsolationErrorCode::NotFound))?;
+                let (primary, row) = resolved(tx, id, retain_row)?
+                    .ok_or(Error::Isolation(IsolationErrorCode::NotFound))?;
                 require_writable_agent_in_tx(tx, &primary)?;
                 let successor = match successor {
-                    Some(id) => resolved(tx, id)?,
+                    Some(id) => resolved(tx, id, false)?.map(|(scope, _)| scope),
                     None => None,
                 };
                 let mut admitted = permit(
@@ -892,6 +909,7 @@ fn authorize_write(
                     None,
                 );
                 admitted.memory_objects = Some(MemoryObjects { primary, successor });
+                *admitted.admitted_memory.get_mut() = retain_row.then_some(row);
                 return Ok(admitted);
             }
             if let Some(scope) = scope {
@@ -945,9 +963,11 @@ fn resolve_memory_object(
     id: &str,
     agent_id: Option<&str>,
     project: Option<&str>,
-) -> Result<Option<DomainScope>> {
-    let Some(scope) =
-        crate::memory_write::resolve_mutation_scope_in_tx(tx, authority, id, agent_id, project)?
+    full: bool,
+) -> Result<Option<(DomainScope, Rows)>> {
+    let Some((scope, row)) = crate::memory_write::resolve_mutation_object_in_tx(
+        tx, authority, id, agent_id, project, full,
+    )?
     else {
         return Ok(None);
     };
@@ -968,7 +988,7 @@ fn resolve_memory_object(
         })
         .and_then(|()| require_audience_in_tx(tx, authority, &scope));
     match checked {
-        Ok(()) => Ok(Some(scope)),
+        Ok(()) => Ok(Some((scope, row))),
         Err(Error::Isolation(_) | Error::ClassifiedDestination) => Ok(None),
         Err(error) => Err(error),
     }

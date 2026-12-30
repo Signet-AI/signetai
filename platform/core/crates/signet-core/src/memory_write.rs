@@ -2063,6 +2063,13 @@ struct MutationFilter<'a> {
     compartment_id: Option<Option<i64>>,
 }
 
+fn admitted_mutation_row(tx: &mut Tx<'_>, permit: &Permit, id: &str) -> Result<crate::Rows> {
+    match permit.take_admitted_memory(id) {
+        Some(row) => Ok(row),
+        None => fetch_mutation_row(tx, permit, id, true),
+    }
+}
+
 pub(crate) fn resolve_mutation_scope_in_tx(
     tx: &mut Tx<'_>,
     authority: &crate::isolation_authorization::Authority,
@@ -2070,6 +2077,20 @@ pub(crate) fn resolve_mutation_scope_in_tx(
     agent_id: Option<&str>,
     project: Option<&str>,
 ) -> Result<Option<DomainScope>> {
+    Ok(
+        resolve_mutation_object_in_tx(tx, authority, id, agent_id, project, false)?
+            .map(|(scope, _)| scope),
+    )
+}
+
+pub(crate) fn resolve_mutation_object_in_tx(
+    tx: &mut Tx<'_>,
+    authority: &crate::isolation_authorization::Authority,
+    id: &str,
+    agent_id: Option<&str>,
+    project: Option<&str>,
+    include_memory: bool,
+) -> Result<Option<(DomainScope, crate::Rows)>> {
     let row = mutation_rows(
         tx,
         Some(authority),
@@ -2079,14 +2100,22 @@ pub(crate) fn resolve_mutation_scope_in_tx(
             project: project.map(Some),
             compartment_id: None,
         },
-        "m.agent_id,m.project,m.compartment_id",
+        if include_memory {
+            "m.*"
+        } else {
+            "m.agent_id,m.project,m.compartment_id"
+        },
     )?;
-    Ok(row_text(&row, "agent_id").map(|agent_id| DomainScope {
+    let Some(agent_id) = row_text(&row, "agent_id") else {
+        return Ok(None);
+    };
+    let scope = DomainScope {
         agent_id: agent_id.into(),
         project: row_text(&row, "project").map(str::to_owned),
         compartment_id: row_int(&row, "compartment_id"),
         session_key: None,
-    }))
+    };
+    Ok(Some((scope, row)))
 }
 
 fn mutation_rows(
@@ -2355,7 +2384,7 @@ fn forget_with_audit(
     audit: Option<&ParentMutationAudit>,
 ) -> Result<MemoryMutationResult> {
     let id = &input.memory.id;
-    let row = fetch_mutation_row(tx, permit, id, true)?;
+    let row = admitted_mutation_row(tx, permit, id)?;
     let mut result = mutation_result(id, &row, "deleted");
     let force = input.force == Some(true);
     if row.is_empty() {
@@ -2422,7 +2451,7 @@ fn recover(
     input: &RecoverMemoryPayload,
 ) -> Result<MemoryMutationResult> {
     let id = &input.memory.id;
-    let row = fetch_mutation_row(tx, permit, id, true)?;
+    let row = admitted_mutation_row(tx, permit, id)?;
     let mut result = mutation_result(id, &row, "recovered");
     let recent = row_text(&row, "deleted_at")
         .and_then(|v| chrono::DateTime::parse_from_rfc3339(v).ok())
@@ -2495,7 +2524,7 @@ fn modify(
     input: &ModifyMemoryPayload,
 ) -> Result<MemoryMutationResult> {
     let id = &input.memory.id;
-    let row = fetch_mutation_row(tx, permit, id, true)?;
+    let row = admitted_mutation_row(tx, permit, id)?;
     let mut result = mutation_result(id, &row, "updated");
     let patch = &input.patch;
     let old_content = row_text(&row, "content");
