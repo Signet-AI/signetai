@@ -195,23 +195,23 @@ impl Permit<'_> {
         project: Option<String>,
         compartment_id: Option<i64>,
     ) -> Result<Permit<'_>> {
-        let unresolved_project = self.scope()?.session_key.is_some()
-            && project.is_none()
-            && self
-                .principal()
-                .is_some_and(|actor| actor.allowed_projects().is_none());
-        self.admit_row(tx, project, compartment_id, unresolved_project)
+        let session_derived = self.scope()?.session_key.is_some()
+            && (project.is_some()
+                || self
+                    .principal()
+                    .is_some_and(|actor| actor.allowed_projects().is_none()));
+        self.admit_row(tx, project, compartment_id, session_derived)
     }
     fn admit_row(
         &self,
         tx: &mut Tx<'_>,
         project: Option<String>,
         compartment_id: Option<i64>,
-        unresolved_project: bool,
+        session_derived: bool,
     ) -> Result<Permit<'_>> {
         let current = self.scope()?;
         let authority = self.principal().ok_or(Error::AuthorityChanged)?;
-        if (!unresolved_project
+        if (!session_derived
             && current
                 .project
                 .as_ref()
