@@ -131,64 +131,71 @@
       "category": "hot-path"
     },
     {
+      "path": "config/migration.ts",
+      "line": 606,
+      "api": "accessSync",
+      "source": "for (const file of [path, realpathSync(path)]) accessSync(dirname(file), constants.W_OK | constants.X_OK);",
+      "category": "hot-path"
+    },
+    {
       "path": "daemon.ts",
-      "line": 1278,
+      "line": 1276,
       "api": "existsSync",
       "source": "if (!existsSync(memoryDir)) {",
       "category": "hot-path"
     },
     {
       "path": "daemon.ts",
-      "line": 2089,
+      "line": 2087,
       "api": "existsSync",
       "source": "if (existsSync(PID_FILE)) {",
       "category": "hot-path"
     },
     {
       "path": "daemon.ts",
-      "line": 2091,
+      "line": 2089,
       "api": "unlinkSync",
       "source": "unlinkSync(PID_FILE);",
       "category": "hot-path"
     },
     {
       "path": "daemon.ts",
-      "line": 2273,
+      "line": 2257,
       "api": "mkdirSync",
       "source": "mkdirSync(LOG_DIR, { recursive: true });",
       "category": "hot-path"
     },
     {
       "path": "daemon.ts",
-      "line": 2274,
+      "line": 2258,
       "api": "mkdirSync",
       "source": "mkdirSync(dirname(MEMORY_DB), { recursive: true });",
       "category": "hot-path"
     },
     {
       "path": "daemon.ts",
-      "line": 2569,
+      "line": 2555,
       "api": "writeFileSync",
       "source": "writeFileSync(PID_FILE, process.pid.toString());",
       "category": "hot-path"
     },
     {
       "path": "daemon.ts",
-      "line": 3242,
+      "line": 3228,
       "api": "existsSync",
       "source": "if (existsSync(healthStampPath)) {",
       "category": "hot-path"
     },
     {
       "path": "daemon.ts",
-      "line": 3243,
+      "line": 3229,
       "api": "readFileSync",
       "source": "const prev = JSON.parse(readFileSync(healthStampPath, \"utf-8\"));",
       "category": "hot-path"
     },
     {
       "path": "daemon.ts",
-      "line": 3246,
+      "line": 3232,
       "api": "writeFileSync",
       "source": "writeFileSync(",
       "category": "hot-path"
@@ -1572,7 +1579,7 @@
     },
     {
       "path": "http/routes/pipeline-routes.ts",
-      "line": 157,
+      "line": 156,
       "api": "withReadDb",
       "source": "return accessor.withReadDb((db: ReadDb) => {",
       "category": "hot-path",
@@ -1580,14 +1587,14 @@
     },
     {
       "path": "http/routes/pipeline-routes.ts",
-      "line": 518,
+      "line": 517,
       "api": "existsSync",
       "source": "memoryDb: existsSync(MEMORY_DB),",
       "category": "hot-path"
     },
     {
       "path": "http/routes/pipeline-routes.ts",
-      "line": 577,
+      "line": 576,
       "api": "readFileSync",
       "source": "soulContent = readFileSync(soulPath, \"utf-8\").slice(0, 500);",
       "category": "hot-path"
@@ -1793,21 +1800,21 @@
     },
     {
       "path": "http/routes/state.ts",
-      "line": 350,
+      "line": 360,
       "api": "existsSync",
       "source": "if (!existsSync(candidate)) continue;",
       "category": "hot-path"
     },
     {
       "path": "http/routes/state.ts",
-      "line": 352,
+      "line": 362,
       "api": "readFileSync",
       "source": "const raw = readFileSync(candidate, \"utf8\");",
       "category": "hot-path"
     },
     {
       "path": "http/routes/state.ts",
-      "line": 419,
+      "line": 429,
       "api": "withReadDb",
       "source": "const report = getDbAccessor().withReadDb(",
       "category": "hot-path",
@@ -2608,84 +2615,84 @@
     },
     {
       "path": "runtime/update/system.ts",
-      "line": 312,
+      "line": 319,
       "api": "readFileSync",
       "source": "return attempt(() => parseUpdateConfig(path === null ? \"\" : readFileSync(path, \"utf-8\"))) ?? parseUpdateConfig(\"\");",
       "category": "hot-path"
     },
     {
       "path": "runtime/update/system.ts",
-      "line": 531,
+      "line": 544,
       "api": "existsSync",
       "source": "existsSync: (path) => existsSync(path),",
       "category": "hot-path"
     },
     {
       "path": "runtime/update/system.ts",
-      "line": 532,
+      "line": 545,
       "api": "readFileSync",
       "source": "readFileSync: (path, encoding) => readFileSync(path, { encoding }),",
       "category": "hot-path"
     },
     {
       "path": "runtime/update/system.ts",
-      "line": 537,
+      "line": 550,
       "api": "existsSync",
       "source": "const launcherExists = deps.existsSync(launcherPath);",
       "category": "hot-path"
     },
     {
       "path": "runtime/update/system.ts",
-      "line": 538,
+      "line": 551,
       "api": "existsSync",
       "source": "const appImageExists = deps.existsSync(appImagePath);",
       "category": "hot-path"
     },
     {
       "path": "runtime/update/system.ts",
-      "line": 561,
+      "line": 574,
       "api": "readFileSync",
       "source": "const launcher = deps.readFileSync(launcherPath, \"utf-8\");",
       "category": "hot-path"
     },
     {
       "path": "runtime/update/system.ts",
-      "line": 592,
+      "line": 605,
       "api": "existsSync",
       "source": "existsSync: deps.existsSync ?? ((path: string) => existsSync(path)),",
       "category": "hot-path"
     },
     {
       "path": "runtime/update/system.ts",
-      "line": 593,
+      "line": 606,
       "api": "readFileSync",
       "source": "readFileSync: deps.readFileSync ?? ((path: string, encoding: BufferEncoding) => readFileSync(path, { encoding })),",
       "category": "hot-path"
     },
     {
       "path": "runtime/update/system.ts",
-      "line": 616,
+      "line": 629,
       "api": "existsSync",
       "source": "if (!fsDeps.existsSync(deps.signetCliPath)) {",
       "category": "hot-path"
     },
     {
       "path": "runtime/update/system.ts",
-      "line": 638,
+      "line": 651,
       "api": "existsSync",
       "source": "if (!fsDeps.existsSync(signetBin)) {",
       "category": "hot-path"
     },
     {
       "path": "runtime/update/system.ts",
-      "line": 1030,
+      "line": 1061,
       "api": "readFileSync",
       "source": "const next = editUpdateConfig(readFileSync(path, \"utf-8\"), patch);",
       "category": "hot-path"
     },
     {
       "path": "runtime/update/system.ts",
-      "line": 1031,
+      "line": 1062,
       "api": "writeFileSync",
       "source": "writeFileSync(path, next.text);",
       "category": "hot-path"

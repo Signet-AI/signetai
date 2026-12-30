@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { workspaceLayoutStartup } from "./workspace/layout-startup";
+import { admitDaemonStart } from "./runtime/shutdown/start-admission";
 import type { ListenPlan } from "@signet/core";
 import { stopProjectionWorkers } from "./embeddings/vectors/projection-worker-client";
 import { stopContentCompute } from "./transcripts/content/client";
@@ -25,13 +26,11 @@ import {
 	buildArchitectureDoc,
 	configuredRoutingTargetRefs,
 	DAEMON_RUNTIME_ENV,
-	formatWorkspacePreflightError,
 	loadSourcesConfig,
 	normalizeAgentRosterEntry,
 	parseRoutingConfig,
 	parseRoutingTargetRef,
 	AGENT_CONFIG_FILE,
-	preflightWorkspace,
 	resolveWorkspacePath,
 	resolveWorkspaceLayout,
 	routingTargetLocality,
@@ -272,14 +271,11 @@ import {
 	analyticsCollector,
 	authConfig,
 	authSecret,
-	BIND_HOST,
 	BIND_OVERRIDE,
 	bindAbort,
-	CONFIGURED_NETWORK_MODE,
 	CURRENT_VERSION,
 	DAEMON_DIR,
 	DAEMON_RUNTIME,
-	HOST,
 	invalidateDiagnosticsCache,
 	LOG_DIR,
 	MEMORY_DB,
@@ -299,6 +295,8 @@ import {
 	setShuttingDown,
 	setTelemetryRef,
 	embeddingTrackerHandle as sharedEmbeddingTrackerHandle,
+	setStartupNetwork,
+	startupNetwork,
 	shuttingDown,
 	workspaceRoots,
 } from "./http/routes/state.js";
@@ -2231,42 +2229,28 @@ process.on("unhandledRejection", (reason) => {
 	requestShutdown("error:unhandledRejection", 1, reason);
 });
 
-async function main() {
-	if (workspaceLayoutStartup.status === "failed") {
-		console.error(`Signet cannot start: workspace layout upgrade failed: ${workspaceLayoutStartup.reason}`);
-		logger.shutdown(false);
-		process.exitCode = 1;
-		return;
-	}
-	const workspace = preflightWorkspace();
-	if (workspace.status === "missing" || workspace.status === "incomplete") {
-		console.error(formatWorkspacePreflightError(workspace));
-		logger.shutdown(false);
-		process.exitCode = 1;
-		return;
-	}
+function refuseStart(reason: string): void {
+	console.error(`Signet cannot start: ${reason}`);
+	logger.shutdown(false);
+	process.exitCode = 1;
+}
 
-	if (DAEMON_RUNTIME === null) {
-		console.error(
-			`Signet cannot start: unsupported ${DAEMON_RUNTIME_ENV} value ${JSON.stringify(process.env.SIGNET_DAEMON_RUNTIME)}. Choose compiled or bun-js.`,
+async function main() {
+	if (workspaceLayoutStartup.status === "failed")
+		return refuseStart(`workspace layout upgrade failed: ${workspaceLayoutStartup.reason}`);
+	if (DAEMON_RUNTIME === null)
+		return refuseStart(
+			`unsupported ${DAEMON_RUNTIME_ENV} value ${JSON.stringify(process.env.SIGNET_DAEMON_RUNTIME)}. Choose compiled or bun-js.`,
 		);
-		logger.shutdown(false);
-		process.exitCode = 1;
-		return;
-	}
 	try {
-		for (const path of retiredDreamingIdentityFiles(readRuntimeConfig(AGENTS_DIR).yaml)) {
+		for (const path of retiredDreamingIdentityFiles(admitDaemonStart().runtime.yaml)) {
 			logger.warn(
 				"config",
 				`identity.special lists ${path} with the retired kind "dreaming"; it is ignored. Dreaming instructions are set per pass type under memory.dreaming.policies.`,
 			);
 		}
 	} catch (error) {
-		const detail = error instanceof Error ? error.message : "invalid runtime configuration";
-		console.error(`Signet cannot start: ${detail}`);
-		logger.shutdown(false);
-		process.exitCode = 1;
-		return;
+		return refuseStart(error instanceof Error ? error.message : "invalid runtime configuration");
 	}
 
 	await ensureRuntimeDirectory(DAEMON_DIR);
@@ -2286,7 +2270,6 @@ async function main() {
 		logger.info("daemon", "Workspace upgraded in place to layout v2", workspaceLayoutStartup);
 	if (workspaceLayoutStartup.status === "blocked" || workspaceLayoutStartup.status === "skipped")
 		logger.warn("daemon", "Workspace layout upgrade did not run", workspaceLayoutStartup);
-	logger.info("daemon", "Network configured", { port: PORT, host: HOST, bindHost: BIND_HOST });
 	let lock: ReturnType<typeof acquireSingleInstanceLock>;
 	if (
 		!(await awaitReplacedDaemon(process.env, isPidAlive, (ms) => new Promise((resolve) => setTimeout(resolve, ms))))
@@ -2326,7 +2309,10 @@ async function main() {
 			error: err instanceof Error ? err.message : String(err),
 		});
 	}
-	const startupMemoryConfig = openRuntimeConfig(AGENTS_DIR).memory;
+	const startup = openRuntimeConfig(AGENTS_DIR);
+	const startupMemoryConfig = startup.memory;
+	setStartupNetwork(startup.runtime.network);
+	logger.info("daemon", "Network configured", { port: PORT, ...startupNetwork });
 	reloadAuthState(AGENTS_DIR);
 	dbOwnerClient = recallOwner;
 	await registerDbOwnerClient(MEMORY_DB, dbOwnerClient);
@@ -2377,7 +2363,7 @@ async function main() {
 			answers ? 200 : 503,
 		);
 	});
-	const listen = planDaemonListen(CONFIGURED_NETWORK_MODE, BIND_OVERRIDE, authConfig.mode);
+	const listen = planDaemonListen(startupNetwork.mode, BIND_OVERRIDE, authConfig.mode);
 	recordDaemonListen(listen, []);
 	if (listen.status === "loopback" || listen.status === "tailnet")
 		logger.info("daemon", "Listen addresses planned", { ...listen });
@@ -2774,7 +2760,7 @@ async function main() {
 			env: process.env,
 			script: process.argv[1],
 			pid: process.pid,
-			overrides: { SIGNET_PORT: String(PORT), SIGNET_HOST: HOST, SIGNET_PATH: AGENTS_DIR },
+			overrides: { SIGNET_PORT: String(PORT), SIGNET_HOST: startupNetwork.host, SIGNET_PATH: AGENTS_DIR },
 		});
 		if (plan.mode === "replacement") {
 			logger.info("daemon", "Spawning replacement daemon that waits for this process to exit", { reason });
@@ -3358,7 +3344,7 @@ async function main() {
 				throw error;
 			}
 		}
-		const plan = planDaemonListen(CONFIGURED_NETWORK_MODE, BIND_OVERRIDE, next.mode);
+		const plan = planDaemonListen(startupNetwork.mode, BIND_OVERRIDE, next.mode);
 		await closeListenersOutside(plan);
 		commitAuthState(next);
 		const listeners = await bindListeners(plan);

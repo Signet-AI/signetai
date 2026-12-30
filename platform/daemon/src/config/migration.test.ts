@@ -17,7 +17,7 @@ import { join } from "node:path";
 import { CURRENT_CONFIG_VERSION } from "@signet/core";
 import { DEFAULT_HOOKS_CONFIG, loadHooksConfig } from "../http/hooks/config";
 import { loadMemoryConfig } from "./memory-config";
-import { migrateAgentConfig } from "./migration";
+import { migrateAgentConfig, readStartupConfig } from "./migration";
 
 const VERSION_LINE = new RegExp(`^configVersion: ${CURRENT_CONFIG_VERSION}$`, "m");
 
@@ -324,6 +324,51 @@ describe("migrateAgentConfig document runner", () => {
 			}
 		}
 	});
+
+	it("validates the migrated text at startup without writing it (#2639)", () => {
+		const dir = setupDir();
+		const file = join(dir, "agent.yaml");
+		try {
+			for (const [text, network] of [
+				["configVersion: 2\nconfigVersion: 1\nnetwork:\n  mode: tailscale\n", "tailscale"],
+				[`configVersion: ${CURRENT_CONFIG_VERSION}\n`, "localhost"],
+			]) {
+				writeFileSync(file, text);
+				expect(readStartupConfig(dir).runtime.network).toBe(network);
+				expect(readFileSync(file, "utf-8")).toBe(text);
+			}
+			writeFileSync(file, "configVersion: 1\nnetwork:\n  mode: nowhere\n");
+			expect(() => readStartupConfig(dir)).toThrow("network.mode is invalid");
+			writeFileSync(file, "memory: [\n");
+			expect(() => readStartupConfig(dir)).toThrow("invalid YAML syntax");
+			expect(readdirSync(dir).sort()).toEqual(["agent.yaml", "memory"]);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it.skipIf(process.getuid?.() === 0)(
+		"uses the original text when the migrated file cannot be saved (#2639)",
+		async () => {
+			const dir = setupDir();
+			const target = join(dir, "elsewhere");
+			const file = join(target, "agent.yaml");
+			mkdirSync(target);
+			symlinkSync(file, join(dir, "agent.yaml"));
+			try {
+				writeFileSync(file, "configVersion: 2\nconfigVersion: 1\n");
+				chmodSync(target, 0o555);
+				expect(() => readStartupConfig(dir)).toThrow("duplicate key");
+				await expect(migrateAgentConfig(dir)).rejects.toThrow();
+				writeFileSync(file, "network:\n  mode: tailscale\n");
+				chmodSync(target, 0o555);
+				expect(readStartupConfig(dir).runtime.network).toBe("tailscale");
+			} finally {
+				chmodSync(target, 0o755);
+				rmSync(dir, { recursive: true, force: true });
+			}
+		},
+	);
 
 	it("leaves a current config untouched, including explicit disabled toggles", async () => {
 		const text = `configVersion: ${CURRENT_CONFIG_VERSION}\nmemory:\n  pipelineV2:\n    graph:\n      enabled: false\n`;

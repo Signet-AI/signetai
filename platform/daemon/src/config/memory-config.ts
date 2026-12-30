@@ -464,7 +464,7 @@ export function readRuntimeConfig(agentsDir: string): RuntimeConfig {
 	return parseRuntimeConfig(agentsDir, path, source);
 }
 
-function parseSnapshot(agentsDir: string, path: string | undefined, source: string): RuntimeConfigSnapshot {
+export function parseSnapshot(agentsDir: string, path: string | undefined, source: string): RuntimeConfigSnapshot {
 	const runtime = parseRuntimeConfig(agentsDir, path, source);
 	return { runtime, memory: resolveMemoryConfig(agentsDir, runtime) };
 }
@@ -494,7 +494,7 @@ function configError(agentsDir: string, path: string | undefined, error: unknown
 	);
 }
 
-function readConfigSource(agentsDir: string): { readonly path: string | undefined; readonly source: string } {
+export function readConfigSource(agentsDir: string): { readonly path: string | undefined; readonly source: string } {
 	const path = resolveAgentConfigFile(agentsDir) ?? undefined;
 	try {
 		return { path, source: path ? readFileSync(path, "utf8") : "" };
