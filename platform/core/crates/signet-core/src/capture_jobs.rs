@@ -56,13 +56,12 @@ fn purge_session(
     let rows = tx.query(
         "SELECT id,audit_path,project,compartment_id FROM transcript_capture_jobs
          WHERE agent_id=?1 AND session_key IN (?2,'session:'||?2)
-           AND (project IS ?3 OR (?4 AND project IS NULL)) AND (?5 IS NULL OR compartment_id IS ?5)
-         ORDER BY id LIMIT ?6",
+           AND (?3 IS NULL OR project IN (SELECT value FROM json_each(?3))) AND (?4 IS NULL OR compartment_id IS ?4)
+         ORDER BY id LIMIT ?5",
         Params::Positional(&[
             agent.into(),
             session.into(),
-            project.into(),
-            i64::from(actor.allowed_projects().is_none()).into(),
+            crate::memory_lineage::project_grant(actor)?,
             scope.compartment_id.into(),
             i64::from(input.page.limit + 1).into(),
         ]),

@@ -28,7 +28,7 @@ fn session<'a>(tx: &mut Tx<'_>, permit: &'a Permit<'_>) -> Result<&'a str> {
         Params::Positional(&[scope.agent_id.as_str().into(), canonical.into()]),
     )?;
     let authority = permit.principal().ok_or(Error::AuthorityChanged)?;
-    if authority.allowed_projects().is_some() && (rows.is_empty() || scope.project.is_none()) {
+    if authority.allowed_projects().is_some() && scope.project.is_none() {
         return Err(Error::AuthorityChanged);
     }
     let unrestricted = authority.allowed_projects().is_none();
@@ -126,7 +126,7 @@ fn write(
         input.into(),
         auxiliary,
         authority.user_id().into(),
-        i64::from(authority.local()).into(),
+        i64::from(authority.uses_agent_audience()).into(),
     ];
     args.extend(params);
     tx.query(&format!("WITH available AS (
@@ -250,7 +250,7 @@ fn feedback_rows(
         args.extend([
             scope.project.as_deref().into(),
             authority.user_id().into(),
-            i64::from(authority.local()).into(),
+            i64::from(authority.uses_agent_audience()).into(),
         ]);
         args.extend(params);
         format!(

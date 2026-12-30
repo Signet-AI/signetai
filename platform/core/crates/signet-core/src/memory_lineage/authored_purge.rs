@@ -1,4 +1,6 @@
-use super::{not_found, purge_cold_archive, purge_memory_in_tx, purge_summary_in_tx};
+use super::{
+    not_found, purge_cold_archive, purge_cold_evidence, purge_memory_in_tx, purge_summary_in_tx,
+};
 use crate::domain_authority::Permit;
 use crate::domain_contract::PurgeAuthoredMemoryPagePayload;
 use crate::domain_types::*;
@@ -275,19 +277,7 @@ fn remove_evidence(
             source_path: id.into(),
         });
     }
-    let archives = tx.query("SELECT archive_id FROM memories_cold WHERE agent_id=?1 AND project IS ?2 AND compartment_id IS ?3 AND provenance_resolved=1 AND (source_id=?4 OR cold_source_id=?4) LIMIT 51",Params::Positional(&[agent.into(),scope.project.as_deref().into(),scope.compartment_id.into(),id.into()]))?;
-    if archives.len() > 50 {
-        return Err(Error::LimitExceeded(
-            "Too many evidence archives in one purge page".into(),
-        ));
-    }
-    for index in 0..archives.len() {
-        let archive = archives
-            .value(index, "archive_id")
-            .and_then(Value::as_str)
-            .ok_or(Error::AuthorityChanged)?;
-        purge_cold_archive(tx, permit, archive)?;
-    }
+    purge_cold_evidence(tx, permit, id)?;
     match entry.key.kind {
         Kind::Document => {
             let jobs = tx.query("SELECT COALESCE(MAX(lease_generation),0) AS generation FROM (SELECT lease_generation FROM memory_jobs WHERE document_id=? LIMIT 101)", Params::Positional(&[id.into()]))?;

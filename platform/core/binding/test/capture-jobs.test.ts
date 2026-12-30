@@ -12,6 +12,47 @@ const header = {
 		scope: { agentId: "capture-agent", project: "/repo", compartmentId: null, sessionKey: "session" },
 	},
 } satisfies DomainWriteHeader;
+const projectToken: DomainWriteHeader["actor"] = {
+	kind: "principal",
+	principal: {
+		kind: "legacy",
+		credential: { kind: "token", id: "project-token" },
+		role: "agent",
+		permissions: ["forget"],
+		boundAgentId: "capture-agent",
+		allowedProjects: ["/repo"],
+	},
+};
+
+test("capture purge follows the session across projects for an unrestricted caller", () => {
+	const handle = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = handle.connection();
+		db.prepare(`INSERT INTO session_transcript_deletions(agent_id,session_key,watermark,project,phase)
+			VALUES ('capture-agent','session',?,'/repo','cleanup')`).run(now);
+		const insert = db.prepare(`INSERT INTO transcript_capture_jobs
+			(id,agent_id,harness,project,session_key,session_id,transcript,source_identity,captured_at,created_at,updated_at)
+			VALUES (?,?,'codex',?,'session','session','evidence',?,?,?,?)`);
+		for (const [id, agent, project] of [
+			["same", "capture-agent", "/repo"],
+			["moved", "capture-agent", "/other"],
+			["projectless", "capture-agent", null],
+			["other-agent", "other", "/repo"],
+		])
+			insert.run(id, agent, project, id, now, now, now);
+		const purge = db.transaction(() =>
+			domainParentCall(db, "capture.purgeSession", header, {
+				sessionKey: "session",
+				generation: 1,
+				page: { limit: 64, cursor: null },
+			}),
+		);
+		expect(purge.immediate()).toEqual({ changed: 3, cursor: null, complete: true });
+		expect(db.prepare("SELECT id FROM transcript_capture_jobs").all()).toEqual([{ id: "other-agent" }]);
+	} finally {
+		handle.close();
+	}
+});
 
 test("capture purge pages delete both session aliases and journal audit files inside the parent transaction", () => {
 	const handle = open(":memory:", { now, networkFilesystem: false });
@@ -31,11 +72,16 @@ test("capture purge pages delete both session aliases and journal audit files in
 		])
 			insert.run(id, agent, project, session, session, id, now, now, now, `/audit/${id}`);
 		const purge = (generation: number) =>
-			domainParentCall(db, "capture.purgeSession", header, {
-				sessionKey: "session",
-				generation,
-				page: { limit: 1, cursor: null },
-			});
+			domainParentCall(
+				db,
+				"capture.purgeSession",
+				{ ...header, actor: projectToken },
+				{
+					sessionKey: "session",
+					generation,
+					page: { limit: 1, cursor: null },
+				},
+			);
 		const audit = () => db.prepare("SELECT path FROM session_transcript_delete_files ORDER BY path").all();
 		db.exec("BEGIN IMMEDIATE");
 		expect(() => purge(2)).toThrow(/authority.changed/i);
