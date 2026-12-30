@@ -9,6 +9,7 @@ import {
 	readdirSync,
 	renameSync,
 	rmSync,
+	statSync,
 	truncateSync,
 	writeFileSync,
 } from "node:fs";
@@ -69,6 +70,17 @@ async function drain(
 function tmpFiles(): string[] {
 	return readdirSync(join(root, "transcripts")).filter((name) => name.includes(".delete-"));
 }
+
+test("acknowledges a file with no owned records without replacing it", async () => {
+	const content = record(AGENT, "other-session", 20, 1) + record("agent-b", KEY, 20, 2);
+	writeFileSync(path, content);
+	const inode = statSync(path).ino;
+	const result = await step(null);
+	expect(result.done).toBe(true);
+	expect(statSync(path).ino).toBe(inode);
+	expect(readFileSync(path, "utf8")).toBe(content);
+	expect(tmpFiles()).toEqual([]);
+});
 
 function mixed(): { readonly content: string; readonly expected: string } {
 	let content = "";

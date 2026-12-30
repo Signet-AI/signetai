@@ -352,6 +352,7 @@ export async function redactTranscriptFileBatch(input: {
 					constants.O_RDWR | constants.O_CREAT | constants.O_NONBLOCK | constants.O_NOFOLLOW,
 					0o600,
 				);
+				let unchanged = false;
 				try {
 					const output = await target.stat();
 					if (!output.isFile()) throw new Error("Transcript cleanup output is not a regular file");
@@ -440,6 +441,11 @@ export async function redactTranscriptFileBatch(input: {
 							line = JSON.stringify({ outStart: lineOut, scan });
 						}
 					}
+					if (eof && records === 0) {
+						await input.onPrefix?.([], !intact);
+						unchanged = true;
+						return { done: true, checkpoint: null };
+					}
 					if (output.size > writeAt) await target.truncate(writeAt);
 					let written = 0;
 					while (written < keptLength) {
@@ -472,6 +478,7 @@ export async function redactTranscriptFileBatch(input: {
 					};
 				} finally {
 					await target.close();
+					if (unchanged) await removeContainedTranscriptPath(input.basePath, tmp, { force: true });
 				}
 			} finally {
 				await source.close();
