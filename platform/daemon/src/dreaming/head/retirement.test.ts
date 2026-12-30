@@ -67,7 +67,13 @@ it("retires the exact agent's projection and temp, and replays absent after rest
 	expect(readFileSync(canonical, "utf8")).toBe(owned);
 	const legacyTemp = join(workspace, "agents", "victim", "MEMORY.md.head-1.tmp");
 	writeFileSync(legacyTemp, owned);
-	expect(await retireMemoryHead(db, workspace, checkpoint, () => {})).toEqual({ artifactKey, outcome: "removed" });
+	const alias = `${workspace}-alias`;
+	symlinkSync(workspace, alias, process.platform === "win32" ? "junction" : "dir");
+	try {
+		expect(await retireMemoryHead(db, alias, checkpoint, () => {})).toEqual({ artifactKey, outcome: "removed" });
+	} finally {
+		rmSync(alias);
+	}
 	expect(existsSync(canonical)).toBe(false);
 	expect(existsSync(temp)).toBe(false);
 	expect(existsSync(legacyTemp)).toBe(false);

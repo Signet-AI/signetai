@@ -1,6 +1,7 @@
 import { coreCall, domainCall, dreamingPassPartition, type CoreHandle } from "@signet/core-binding";
 import { randomUUID } from "node:crypto";
 import type { BigIntStats } from "node:fs";
+import { realpath } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { writeProjection } from "./publication";
 import type { WriteDb } from "../../db/owner/accessor";
@@ -102,10 +103,11 @@ export async function retireMemoryHead(
 	const { path, artifactKey } = coreCall<{ path: string; artifactKey: string }>(db, "head.admitRetirement", checkpoint);
 	const expected = agentId === "default" ? "MEMORY.md" : `agents/${agentId}/MEMORY.md`;
 	if (path !== expected) throw new Error("Head retirement artifact path mismatch");
+	const workspace = await realpath(root);
 	let entered = false;
 	const missing = (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT";
 	try {
-		return await withRetainedDirectory(root, dirname(join(root, path)), async (dir) => {
+		return await withRetainedDirectory(workspace, dirname(join(workspace, path)), async (dir) => {
 			entered = true;
 			const inspect = async (name: string, temporary: boolean): Promise<BigIntStats | null> => {
 				const file = await dir.open(name).catch((error: unknown) => {
@@ -159,7 +161,7 @@ export async function retireMemoryHead(
 		});
 	} catch (error) {
 		if (!entered && agentId !== "default" && missing(error)) {
-			await withRetainedDirectory(root, root, async (dir) => {
+			await withRetainedDirectory(workspace, workspace, async (dir) => {
 				for await (const _entry of dir.entries()) break;
 				await dir.sync();
 			});
