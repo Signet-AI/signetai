@@ -1,5 +1,5 @@
 use super::{
-    MAX_TURN_ROWS, PURGE_TURN, TRANSCRIPT_PROJECTION, agent_only, canonical_artifact_session,
+    ARTIFACT_SESSION_KEY, MAX_TURN_ROWS, PURGE_TURN, TRANSCRIPT_PROJECTION, agent_only,
     set_progress,
 };
 use crate::domain_authority::Permit;
@@ -10,7 +10,7 @@ use crate::executor::{RepairTurn, Tx};
 use crate::{Error, Params, Result, Rows, Value};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 pub(super) const TRANSCRIPT_CURSOR: &str = "purge-transcripts/v2:";
 pub(super) const TRANSCRIPT_ROWS: u32 = 512;
@@ -23,10 +23,12 @@ enum Position {
     Captures,
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Deserialize, Serialize)]
 struct Pending {
     rows: usize,
     limit: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    after_file: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -45,16 +47,15 @@ fn select_page(tx: &mut Tx<'_>, agent: &str, limit: u32, position: &Position) ->
                 Params::Positional(&[agent.into(), n.into(), after.as_deref().into()]))
         }
         Position::Projections(after) => {
-            let session = canonical_artifact_session();
             let bound = if after.is_some() { "source_path>?3" } else { "?3 IS NULL" };
-            tx.query(&format!("SELECT rowid AS id, source_path AS position, {session} AS session_key,
+            tx.query(&format!("SELECT rowid AS id, source_path AS position, {ARTIFACT_SESSION_KEY} AS session_key,
                 CASE WHEN {TRANSCRIPT_PROJECTION} THEN COALESCE(harness,'unknown') END AS harness,
                 CASE WHEN {TRANSCRIPT_PROJECTION} THEN source_path END AS path, octet_length(content) AS bytes
                 FROM memory_artifacts WHERE agent_id=?1 AND {bound} ORDER BY source_path LIMIT ?2"),
                 Params::Positional(&[agent.into(), n.into(), after.as_deref().into()]))
         }
         Position::Captures => tx.query(
-            "SELECT j.rowid AS id, j.id AS position, j.harness, j.audit_path AS path, COALESCE(NULLIF(trim(j.session_key),''),trim(j.session_id)) AS session_key, octet_length(j.transcript) AS bytes
+            "SELECT j.rowid AS id, j.id AS position, j.harness, j.audit_path AS path, COALESCE(j.session_key,j.session_id) AS session_key, octet_length(j.transcript) AS bytes
              FROM transcript_capture_jobs j WHERE j.agent_id=?1 ORDER BY j.session_key,j.created_at,j.rowid LIMIT ?2",
             Params::Positional(&[agent.into(), n.into()]),
         ),
@@ -93,8 +94,11 @@ fn progress_cursor(
 
 struct Plan {
     ids: Vec<i64>,
-    canonical: Vec<String>,
     files: Vec<PurgeArtifact>,
+}
+
+fn shared_log(key: &str) -> bool {
+    key.starts_with("canonical:") || key.starts_with("shared-log:")
 }
 
 fn plan_page(
@@ -104,34 +108,18 @@ fn plan_page(
     table: &str,
     page: &Rows,
 ) -> Result<Plan> {
-    let harnesses = (0..page.len())
-        .filter_map(|i| page.value(i, "harness").and_then(Value::as_str))
-        .collect::<BTreeSet<_>>();
-    let known = tx.query(
-        "SELECT path FROM agent_purge_artifacts WHERE job_id=?1 AND generation=?2 AND removed_at IS NOT NULL AND kind='transcript'
-         AND artifact_key IN (SELECT 'canonical:' || value FROM json_each(?3))",
-        Params::Positional(&[job.into(), generation.into(), serde_json::json!(harnesses).to_string().into()]),
-    )?;
-    let done = (0..known.len())
-        .filter_map(|i| known.value(i, "path").and_then(Value::as_str))
-        .collect::<BTreeSet<_>>();
-    let canonical: Vec<_> = harnesses
-        .difference(&done)
-        .map(|harness| (*harness).to_owned())
-        .collect();
-    let mut files: Vec<_> = canonical
-        .iter()
-        .map(|harness| PurgeArtifact {
-            key: format!("canonical:{harness}"),
-            kind: PurgeArtifactKind::Transcript,
-            path: harness.clone(),
-        })
-        .collect();
+    let mut files = BTreeMap::new();
     let mut ids = Vec::with_capacity(page.len());
     for i in 0..page.len() {
-        if page.value(i, "harness") == Some(&Value::Null) {
+        let Some(harness) = page.value(i, "harness").and_then(Value::as_str) else {
             continue;
-        }
+        };
+        let key = format!("canonical:{harness}");
+        files.entry(key.clone()).or_insert_with(|| PurgeArtifact {
+            key,
+            kind: PurgeArtifactKind::Transcript,
+            path: harness.into(),
+        });
         let id = page
             .value(i, "id")
             .and_then(Value::as_i64)
@@ -142,6 +130,16 @@ fn plan_page(
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
         {
+            let physical = path.split_once('#').map_or(path, |(physical, _)| physical);
+            if physical.rsplit(['/', '\\']).next() == Some("transcript.jsonl") {
+                let key = format!("shared-log:{:x}", Sha256::digest(physical.as_bytes()));
+                files.entry(key.clone()).or_insert_with(|| PurgeArtifact {
+                    key,
+                    kind: PurgeArtifactKind::Transcript,
+                    path: serde_json::json!([physical, harness]).to_string(),
+                });
+                continue;
+            }
             let session = page
                 .value(i, "session_key")
                 .and_then(Value::as_str)
@@ -150,24 +148,42 @@ fn plan_page(
                 .value(i, "position")
                 .and_then(Value::as_str)
                 .ok_or(Error::AuthorityChanged)?;
-            files.push(PurgeArtifact {
-                key: format!(
-                    "projection:{table}:{:x}",
-                    Sha256::digest(position.as_bytes())
-                ),
-                kind: PurgeArtifactKind::Transcript,
-                path: serde_json::json!([
-                    path,
-                    session.strip_prefix("session:").unwrap_or(session)
-                ])
-                .to_string(),
-            });
+            let key = format!(
+                "projection:{table}:{:x}",
+                Sha256::digest(position.as_bytes())
+            );
+            files.insert(
+                key.clone(),
+                PurgeArtifact {
+                    key,
+                    kind: PurgeArtifactKind::Transcript,
+                    path: serde_json::json!([path, session]).to_string(),
+                },
+            );
+        }
+    }
+    if !files.is_empty() {
+        let keys = serde_json::json!(
+            files
+                .keys()
+                .filter(|key| shared_log(key))
+                .collect::<Vec<_>>()
+        )
+        .to_string();
+        let known = tx.query(
+            "SELECT artifact_key FROM agent_purge_artifacts WHERE job_id=?1 AND generation=?2 AND removed_at IS NOT NULL AND kind='transcript'
+             AND artifact_key IN (SELECT value FROM json_each(?3))",
+            Params::Positional(&[job.into(), generation.into(), keys.into()]),
+        )?;
+        for i in 0..known.len() {
+            if let Some(key) = known.value(i, "artifact_key").and_then(Value::as_str) {
+                files.remove(key);
+            }
         }
     }
     Ok(Plan {
         ids,
-        canonical,
-        files,
+        files: files.into_values().collect(),
     })
 }
 
@@ -195,7 +211,10 @@ pub(super) fn purge_transcript_batch(
     if acknowledged.is_some() && cursor.pending.is_none() {
         return Err(Error::AuthorityChanged);
     }
-    let limit = cursor.pending.map_or(limit, |pending| pending.limit);
+    let limit = cursor
+        .pending
+        .as_ref()
+        .map_or(limit, |pending| pending.limit);
     let generation = i64::try_from(status.generation).map_err(|_| Error::AuthorityChanged)?;
     let mut turn = RepairTurn::new(tx, i64::from(limit), PURGE_TURN)?;
     if status.cursor.is_none()
@@ -216,7 +235,7 @@ pub(super) fn purge_transcript_batch(
     }
     loop {
         let mut page = select_page(tx, agent, limit.min(TRANSCRIPT_ROWS), &cursor.position)?;
-        if let Some(pending) = cursor.pending {
+        if let Some(pending) = &cursor.pending {
             page.rows.truncate(pending.rows);
         }
         if page.is_empty() {
@@ -245,24 +264,52 @@ pub(super) fn purge_transcript_batch(
             Position::Projections(_) => "memory_artifacts",
             Position::Captures => "transcript_capture_jobs",
         };
-        let plan = plan_page(tx, &status.job_id, generation, table, &page)?;
+        let mut plan = plan_page(tx, &status.job_id, generation, table, &page)?;
+        if let Some(after) = cursor
+            .pending
+            .as_ref()
+            .and_then(|pending| pending.after_file.as_ref())
+        {
+            plan.files.retain(|file| &file.key > after);
+        }
         match acknowledged.take() {
             Some(keys) => {
-                if !keys.iter().eq(plan.files.iter().map(|file| &file.key)) {
+                let Some(last) = keys.last() else {
+                    return Err(Error::AuthorityChanged);
+                };
+                if !keys
+                    .iter()
+                    .eq(plan.files.iter().take(keys.len()).map(|file| &file.key))
+                {
                     return Err(Error::AuthorityChanged);
                 }
-                if !plan.canonical.is_empty() {
+                let shared: Vec<_> = plan
+                    .files
+                    .iter()
+                    .take(keys.len())
+                    .filter(|file| shared_log(&file.key))
+                    .map(|file| [&file.key, &file.path])
+                    .collect();
+                if !shared.is_empty() {
                     tx.execute(
                         "INSERT INTO agent_purge_artifacts (job_id,generation,artifact_key,kind,path,removed_at)
-                         SELECT ?1,?2,'canonical:' || value,'transcript',value,?4 FROM json_each(?3)",
-                        Params::Positional(&[status.job_id.as_str().into(),generation.into(),serde_json::json!(plan.canonical).to_string().into(),permit.now().into()]),
+                         SELECT ?1,?2,json_extract(value,'$[0]'),'transcript',json_extract(value,'$[1]'),?4 FROM json_each(?3)",
+                        Params::Positional(&[status.job_id.as_str().into(),generation.into(),serde_json::json!(shared).to_string().into(),permit.now().into()]),
                     )?;
+                }
+                if keys.len() < plan.files.len() {
+                    let pending = cursor.pending.as_mut().ok_or(Error::AuthorityChanged)?;
+                    pending.after_file = Some(last.clone());
+                    let mut response = progress_cursor(tx, permit, status, &cursor)?;
+                    response.artifacts = plan.files.split_off(keys.len());
+                    return Ok(response);
                 }
             }
             None if !plan.files.is_empty() => {
-                cursor.pending = Some(Pending {
+                cursor.pending.get_or_insert(Pending {
                     rows: page.len(),
                     limit,
+                    after_file: None,
                 });
                 let mut response = progress_cursor(tx, permit, status, &cursor)?;
                 response.artifacts = plan.files;

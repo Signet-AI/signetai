@@ -278,6 +278,7 @@
     },
     "AgentRemovalStatus": {
       "enum": [
+        "in_progress",
         "removed",
         "not_found"
       ],

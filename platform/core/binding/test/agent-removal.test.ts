@@ -108,6 +108,61 @@ test("legacy removal archives memory, removes roster, and refuses stale registra
 	}
 });
 
+test("legacy archive resumes after reopening without repeating the audit or admitting purge early", () => {
+	const dir = mkdtempSync(join(tmpdir(), "agent-archive-"));
+	const path = join(dir, "signet.db");
+	const options = { now, networkFilesystem: false };
+	const remove = { ...header, requestId: "archive-resume-1", input: { changedBy: "fixture" } };
+	const count = 257;
+	try {
+		const initial = open(path, options);
+		try {
+			domainCall(initial, "agent.ensureLegacyRegistration", {
+				...header,
+				actor: { kind: "scheduler" },
+				requestId: "register-archive",
+				input: {},
+			});
+			initial
+				.connection()
+				.prepare(`WITH RECURSIVE batch(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM batch WHERE i<?2)
+				INSERT INTO memories(id,agent_id,content,created_at,updated_at)
+				SELECT 'archive-'||i,?1,'fixture',?3,?3 FROM batch`)
+				.run(scope.agentId, count, now);
+			expect(domainCall(initial, "agent.archiveAndRemove", remove).status).toBe("in_progress");
+			expect(() =>
+				domainCall(initial, "agent.purgeBegin", {
+					...header,
+					requestId: "early-purge",
+					input: { jobId: "early-purge", removeRoster: true },
+				}),
+			).toThrow("retry agent remove to finish the archive first");
+		} finally {
+			initial.close();
+		}
+		const resumed = open(path, options);
+		try {
+			expect(domainCall(resumed, "agent.archiveAndRemove", remove).status).toBe("in_progress");
+			let result = domainCall(resumed, "agent.archiveAndRemove", { ...remove, requestId: "archive-resume-2" });
+			for (let step = 3; result.status === "in_progress" && step <= count; step++) {
+				result = domainCall(resumed, "agent.archiveAndRemove", { ...remove, requestId: `archive-resume-${step}` });
+			}
+			expect(result).toEqual({
+				status: "removed",
+				mode: "archive",
+				rows: { agents: 1, memories: count, "memory_history.archived": count },
+			});
+			const db = resumed.connection();
+			expect(db.prepare("SELECT COUNT(*) AS n FROM memories WHERE visibility='archived'").get()).toEqual({ n: count });
+			expect(db.prepare("SELECT COUNT(*) AS n FROM memory_history WHERE event='archived'").get()).toEqual({ n: count });
+		} finally {
+			resumed.close();
+		}
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
 function purgeToCompletion(core: ReturnType<typeof open>) {
 	const jobId = "purge-fixture";
 	let progress = domainCall(core, "agent.purgeBegin", {
@@ -646,7 +701,7 @@ test("agent erasure removes pinned project memories one page at a time and prese
 	}
 });
 
-test("a fenced purge erases multiple transcript rows after one shared file acknowledgement", () => {
+test("a fenced purge acknowledges shared files independently before erasing the transcript page", () => {
 	const core = open(":memory:", { now, networkFilesystem: false });
 	try {
 		const db = core.connection();
@@ -657,8 +712,8 @@ test("a fenced purge erases multiple transcript rows after one shared file ackno
 		);
 		for (const key of ["s1", "s2", "s3", "s4"]) {
 			db.prepare(
-				"INSERT INTO session_transcripts(session_key,agent_id,content,created_at,harness) VALUES (?,?,'evidence',?,'claude-code')",
-			).run(key, scope.agentId, now);
+				"INSERT INTO session_transcripts(session_key,agent_id,content,created_at,harness) VALUES (?,?,'evidence',?,?)",
+			).run(key, scope.agentId, now, key === "s3" ? "codex" : "claude-code");
 		}
 		const jobId = "batched-transcript-purge";
 		domainCall(core, "agent.purgeBegin", { ...header, requestId: "admit-batch", input: { jobId, removeRoster: true } });
@@ -672,7 +727,10 @@ test("a fenced purge erases multiple transcript rows after one shared file ackno
 		let progress = next("first-batch", null);
 		for (let i = 0; progress.phase === "fenced" && i < 40; i++) progress = next(`counts-${i}`, progress.cursor);
 		const plan = next("plan-file", progress.cursor);
-		expect(plan.artifacts).toMatchObject([{ kind: "transcript", path: "claude-code" }]);
+		expect(plan.artifacts).toMatchObject([
+			{ kind: "transcript", path: "claude-code" },
+			{ kind: "transcript", path: "codex" },
+		]);
 		expect(
 			db
 				.prepare("SELECT session_key FROM session_transcripts WHERE agent_id=? ORDER BY session_key")
@@ -685,10 +743,15 @@ test("a fenced purge erases multiple transcript rows after one shared file ackno
 				input: { jobId, generation: 1, removedArtifacts },
 			});
 		expect(() => finish("wrong-file", ["not-planned"])).toThrow(expect.objectContaining({ code: "AUTHORITY_CHANGED" }));
-		finish(
-			"file-erased",
-			plan.artifacts.map((item) => item.key),
+		expect(() => finish("out-of-order-file", ["canonical:codex"])).toThrow(
+			expect.objectContaining({ code: "AUTHORITY_CHANGED" }),
 		);
+		const partial = finish("first-file-erased", ["canonical:claude-code"]);
+		expect(next("recover-plan", partial.cursor).artifacts).toMatchObject([{ kind: "transcript", path: "codex" }]);
+		expect(db.prepare("SELECT COUNT(*) AS n FROM session_transcripts WHERE agent_id=?").get(scope.agentId)).toEqual({
+			n: 4,
+		});
+		finish("second-file-erased", ["canonical:codex"]);
 		expect(
 			db
 				.prepare("SELECT session_key FROM session_transcripts WHERE agent_id=? ORDER BY session_key")

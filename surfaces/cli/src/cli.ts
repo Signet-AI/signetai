@@ -776,6 +776,7 @@ registerOntologyCommands(program, {
 registerAgentCommands(program, {
 	AGENTS_DIR,
 	fetchFromDaemon,
+	fetchDaemonResult,
 });
 
 registerRouteCommands(program, {

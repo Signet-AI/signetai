@@ -304,11 +304,18 @@ fn invalid(message: &str) -> Error {
     Error::Invalid(message.into())
 }
 
+const DOMAIN_IDENTIFIER_BYTES: usize = 4096;
+const COMPACTION_SESSION_KEY_BYTES: usize = 6 * 1024;
+
 fn identifier(value: &str) -> bool {
-    !value.trim().is_empty() && value.len() <= 4096
+    !value.trim().is_empty() && value.len() <= DOMAIN_IDENTIFIER_BYTES
 }
 
 fn scope_shape(scope: &DomainScope) -> Result<()> {
+    scope_shape_with_session_limit(scope, DOMAIN_IDENTIFIER_BYTES)
+}
+
+fn scope_shape_with_session_limit(scope: &DomainScope, session_limit: usize) -> Result<()> {
     if !identifier(&scope.agent_id)
         || scope
             .project
@@ -317,7 +324,7 @@ fn scope_shape(scope: &DomainScope) -> Result<()> {
         || scope
             .session_key
             .as_deref()
-            .is_some_and(|value| !identifier(value))
+            .is_some_and(|value| value.trim().is_empty() || value.len() > session_limit)
         || scope.compartment_id.is_some_and(|value| value <= 0)
     {
         return Err(invalid("Invalid domain target"));
@@ -774,7 +781,11 @@ fn authorize_write(
     }
     let scope = match &header.target {
         DomainTarget::Agent { scope } => {
-            scope_shape(scope)?;
+            if op == DomainOperation::CommitMemoryCompaction {
+                scope_shape_with_session_limit(scope, COMPACTION_SESSION_KEY_BYTES)?;
+            } else {
+                scope_shape(scope)?;
+            }
             Some(scope)
         }
         DomainTarget::Workspace => None,
@@ -1222,7 +1233,11 @@ pub fn authorize_parent_in_tx(
     now: &str,
 ) -> Result<Permit<'static>> {
     checked_time(now)?;
-    scope_shape(scope)?;
+    let session_limit = match parent {
+        MixedParent::Compaction => COMPACTION_SESSION_KEY_BYTES,
+        _ => DOMAIN_IDENTIFIER_BYTES,
+    };
+    scope_shape_with_session_limit(scope, session_limit)?;
     let authority = principal_in_tx(tx, principal, now)?;
     require_permission(
         &authority,

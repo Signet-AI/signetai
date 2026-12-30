@@ -27,6 +27,7 @@ describe("registerAgentCommands", () => {
 		const program = new Command();
 		registerAgentCommands(program, {
 			AGENTS_DIR: dir,
+			fetchDaemonResult: async () => ({ ok: false, reason: "offline" }),
 			fetchFromDaemon: async () => null,
 		});
 
@@ -48,6 +49,7 @@ describe("registerAgentCommands", () => {
 		const addProgram = new Command();
 		registerAgentCommands(addProgram, {
 			AGENTS_DIR: dir,
+			fetchDaemonResult: async () => ({ ok: false, reason: "offline" }),
 			fetchFromDaemon: async () => null,
 		});
 		await addProgram.parseAsync(["node", "test", "agent", "add", "writer", "--memory", "group", "--group", "writers"]);
@@ -59,6 +61,7 @@ describe("registerAgentCommands", () => {
 		const listProgram = new Command();
 		registerAgentCommands(listProgram, {
 			AGENTS_DIR: dir,
+			fetchDaemonResult: async () => ({ ok: false, reason: "offline" }),
 			fetchFromDaemon: async () => null,
 		});
 
@@ -76,6 +79,7 @@ describe("registerAgentCommands", () => {
 		const program = new Command();
 		registerAgentCommands(program, {
 			AGENTS_DIR: mkdtempSync(join(tmpdir(), "signet-agent-command-")),
+			fetchDaemonResult: async () => ({ ok: false, reason: "offline" }),
 			fetchFromDaemon: async <T>(url: string, init?: RequestInit) => {
 				calls.push({ url, init });
 				return { read_policy: "group" } as T;
@@ -94,6 +98,7 @@ describe("registerAgentCommands", () => {
 		const program = new Command();
 		registerAgentCommands(program, {
 			AGENTS_DIR: mkdtempSync(join(tmpdir(), "signet-agent-command-")),
+			fetchDaemonResult: async () => ({ ok: false, reason: "offline" }),
 			fetchFromDaemon: async <T>() => ({ name: "writer", read_policy: "shared", effective_scope: "global" }) as T,
 		});
 		await program.parseAsync(["node", "test", "agent", "show", "writer"]);

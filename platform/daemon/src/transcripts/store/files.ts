@@ -163,11 +163,11 @@ function feed(scan: Scan, bytes: Uint8Array, start: number, end: number): void {
 	}
 }
 
-function owns(scan: Scan, agentId: string, sessionKey: string | null): boolean {
+function owns(scan: Scan, agentId: string, sessionKeys: readonly string[] | null): boolean {
 	if (scan.root !== 1 || scan.kinds[0] !== TEXT || scan.texts[0] !== agentId) return false;
-	if (sessionKey === null) return true;
+	if (sessionKeys === null) return true;
 	const index = scan.kinds[1] === ABSENT || scan.kinds[1] === NULLISH ? 2 : 1;
-	return scan.kinds[index] === TEXT && sessionKeyForms(sessionKey).some((key) => key === scan.texts[index]);
+	return scan.kinds[index] === TEXT && sessionKeys.some((key) => key === scan.texts[index]);
 }
 
 function decodeLine(value: string): LineState | null {
@@ -260,6 +260,7 @@ export async function redactTranscriptFileBatch(input: {
 	readonly path: string;
 	readonly agentId: string;
 	readonly sessionKey: string | null;
+	readonly exactSessionKey?: true;
 	readonly generation: number;
 	readonly checkpoint: TranscriptFileCheckpoint | null;
 	readonly maintenance?: true;
@@ -273,6 +274,8 @@ export async function redactTranscriptFileBatch(input: {
 	const path = resolve(input.basePath, input.path.split("#")[0] ?? input.path);
 	const rel = relative(resolve(input.basePath), path);
 	if (!rel || rel.startsWith("..") || isAbsolute(rel)) throw new Error("Transcript cleanup target escapes workspace");
+	const sessionKeys =
+		input.sessionKey === null ? null : input.exactSessionKey ? [input.sessionKey] : sessionKeyForms(input.sessionKey);
 	const tmp = deletionTemp({ ...input, path });
 	await mkdir(dirname(path), { recursive: true });
 	return withTranscriptFileLock(
@@ -291,7 +294,7 @@ export async function redactTranscriptFileBatch(input: {
 				const stat = await source.stat();
 				if (!stat.isFile()) throw new Error("Transcript cleanup target is not a regular file");
 				if (path.endsWith(".md")) {
-					const head = Buffer.alloc(8192);
+					const head = Buffer.alloc(input.exactSessionKey ? 96 * 1024 : 8192);
 					const read = await source.read(head, 0, head.length, 0);
 					const text = head.subarray(0, read.bytesRead).toString("utf8").replaceAll("\r\n", "\n");
 					const end = text.indexOf("\n---\n", 4);
@@ -311,9 +314,9 @@ export async function redactTranscriptFileBatch(input: {
 						metadata === null ||
 						!("agent_id" in metadata) ||
 						metadata.agent_id !== input.agentId ||
-						input.sessionKey === null ||
+						sessionKeys === null ||
 						typeof claimed !== "string" ||
-						!sessionKeyForms(input.sessionKey).includes(claimed)
+						!sessionKeys.includes(claimed)
 					)
 						throw new Error("Transcript artifact ownership changed");
 					await removeContainedTranscriptPath(input.basePath, path, { force: true });
@@ -409,7 +412,7 @@ export async function redactTranscriptFileBatch(input: {
 					let segment = 0;
 					let cursor = 0;
 					const finish = (end: number): void => {
-						if (owns(scan, input.agentId, input.sessionKey)) {
+						if (owns(scan, input.agentId, sessionKeys)) {
 							records++;
 							const hash = scan.kinds[3] === TEXT ? scan.texts[3] : undefined;
 							if (hash !== undefined && HASH.test(hash) && scan.kinds[4] === TEXT) {
@@ -418,8 +421,7 @@ export async function redactTranscriptFileBatch(input: {
 								positions.push({ position: prefixCount, hash: prefixHash });
 							}
 							if (continued) writeAt = lineOut;
-						}
-						if (!owns(scan, input.agentId, input.sessionKey)) {
+						} else {
 							buffer.copy(kept, keptLength, segment, end);
 							keptLength += end - segment;
 						}
