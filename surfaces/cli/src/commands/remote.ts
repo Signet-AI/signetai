@@ -1,4 +1,4 @@
-import { confirm } from "../lib/prompts.js";
+import { confirm, isPromptCanceled } from "../lib/prompts.js";
 import { attemptAsync } from "@signet/core/attempt";
 import { resolveSignetDaemonUrl } from "@signet/core/daemon-url";
 import type { Command } from "commander";
@@ -210,6 +210,7 @@ export async function remoteStatus(deps: RemoteCommandDeps = {}) {
 }
 
 function report(error: unknown, json: boolean): void {
+	if (isPromptCanceled(error)) throw error;
 	const exit =
 		error instanceof RemoteSetupError
 			? error.exitCode

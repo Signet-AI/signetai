@@ -1,4 +1,4 @@
-import { input, select } from "../lib/prompts.js";
+import { input, isPromptCanceled, select } from "../lib/prompts.js";
 import chalk from "chalk";
 import type { Command } from "commander";
 import ora from "ora";
@@ -67,6 +67,7 @@ export function registerWorkspaceCommands(program: Command, deps: WorkspaceDeps)
 				}
 				console.log();
 			} catch (err) {
+				if (isPromptCanceled(err)) throw err;
 				if (spinner) {
 					spinner.fail("Workspace update failed");
 				}

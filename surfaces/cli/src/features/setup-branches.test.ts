@@ -17,6 +17,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import * as prompts from "@inquirer/prompts";
 import { connectedHarnesses } from "@signet/connector-base";
 import { Command } from "commander";
 import { formatYaml, parseSimpleYaml, resolveWorkspaceLayout } from "@signet/core";
@@ -837,6 +838,23 @@ describe("settings that were not given", () => {
 		writeFileSync(join(workspace, "agent.yaml"), "name: [broken\n");
 		expect(await refusal(() => headless({ harness: ["pi"] }))).toContain("agent.yaml");
 	});
+});
+
+it("reports a prompt canceled during adoption as canceled, not as a failed setup", async () => {
+	branches.adopt();
+	const canceled = new Error("User force closed the prompt with SIGINT");
+	canceled.name = "ExitPromptError";
+	const confirm = spyOn(prompts, "confirm").mockRejectedValue(canceled);
+	try {
+		const outcome = await interactive(() => setupWizard({ path: workspace }, deps())).then(
+			() => "finished",
+			(error: unknown) => error,
+		);
+		expect(outcome).toMatchObject({ code: "canceled" });
+		expect(shownErrors()).not.toContain("User force closed");
+	} finally {
+		confirm.mockRestore();
+	}
 });
 
 it("recreates a missing manifest around an existing database without prompts", async () => {

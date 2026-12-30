@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, relative } from "node:path";
-import { confirm } from "../lib/prompts.js";
+import { confirm, isPromptCanceled } from "../lib/prompts.js";
 import {
 	IDENTITY_PRESETS,
 	type SkillsResult,
@@ -335,6 +335,10 @@ export async function runExistingSetupWizard(setup: AdoptAdmission, deps: SetupD
 			console.log(chalk.red("    Backup warning: this workspace is still unprotected."));
 		}
 	} catch (err) {
+		if (isPromptCanceled(err)) {
+			spinner.stop();
+			throw err;
+		}
 		spinner.fail(chalk.red("Setup failed"));
 		console.error(err);
 		process.exit(1);

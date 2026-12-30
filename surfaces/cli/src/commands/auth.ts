@@ -99,7 +99,8 @@ export function reportCommandError(
 	process.stderr.write(
 		`${json ? JSON.stringify({ error: message, reason, status, ...(error instanceof SignetForbiddenError && error.required ? { required: error.required } : {}) }) : message}\n`,
 	);
-	process.exitCode = status === 401 ? 3 : status === 403 ? 4 : reason === "daemon_unavailable" ? 5 : 1;
+	process.exitCode =
+		reason === "canceled" ? 130 : status === 401 ? 3 : status === 403 ? 4 : reason === "daemon_unavailable" ? 5 : 1;
 }
 export async function authTransport(options: AuthOptions, deps: AuthCommandDeps = {}): Promise<NodeTransport> {
 	const selected = cliTransport();
@@ -473,10 +474,9 @@ export function registerAuthCommands(program: Command, deps: AuthCommandDeps = {
 				} else {
 					if (opts.nonInteractive || program.opts().nonInteractive || !process.stdin.isTTY)
 						throw new SignetError("Pass --password-stdin in non-interactive mode", "interactive_required");
-					const { password: hidden } = await import("@inquirer/prompts");
-					currentPassword = await hidden({ message: "Current password" });
-					password = await hidden({ message: "New password (12 or more characters)" });
-					if ((await hidden({ message: "Repeat the new password" })) !== password)
+					currentPassword = await passwordPrompt({ message: "Current password" });
+					password = await passwordPrompt({ message: "New password (12 or more characters)" });
+					if ((await passwordPrompt({ message: "Repeat the new password" })) !== password)
 						throw new SignetError("Passwords do not match", "password_mismatch");
 				}
 				const result = await (await authTransport(opts, deps)).post<{ userId: string; revokedSessions: number }>(

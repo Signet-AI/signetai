@@ -15,6 +15,7 @@ For variables, see [Environment variables](/configuration/environment/).
 | `3` | Authentication required or expired (`401`); `--json` includes the reason. |
 | `4` | Permission denied (`403`); `--json` includes the reason. |
 | `5` | The daemon is not running or cannot be reached. Only [some commands](#daemon-not-running) use it; `--json` includes the reason `daemon_unavailable`. |
+| `130` | A prompt was closed with Ctrl-C. `--json` includes the reason `canceled`. The telemetry question is the exception: Ctrl-C there means not now. |
 
 Commands with their own exit codes:
 

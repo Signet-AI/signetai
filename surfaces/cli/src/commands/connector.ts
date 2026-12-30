@@ -30,6 +30,7 @@ import {
 import { SignetApiError, SignetUnauthorizedError } from "../../../../libs/sdk/src/index.js";
 import { runConnectorMcp } from "../lib/connector-mcp.js";
 import { inspectConnectorFiles } from "../lib/connector-doctor.js";
+import { select } from "../lib/prompts.js";
 import { reportCommandError, type AuthCommandDeps } from "./auth.js";
 
 interface ConnectorInstallOptions {
@@ -68,7 +69,6 @@ async function chooseKimiHome(
 	if (!found) return connector;
 	if (!process.stdin.isTTY || !process.stdout.isTTY || deps.nonInteractive || options.json) connector.requireHome();
 	const [code, legacy] = found;
-	const { select } = await import("@inquirer/prompts");
 	const home = await select({
 		message: `Which Kimi client should Signet ${verb}?`,
 		choices: [

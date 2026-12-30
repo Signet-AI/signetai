@@ -685,8 +685,7 @@ registerAuthCommands(program, {
 			print: console.log,
 			confirm: async (message) => {
 				const value = await confirm({ message, initialValue: false });
-				if (isCancel(value))
-					throw new Error("Connection cancelled; login was kept and no further harnesses were changed");
+				if (isCancel(value)) throw new SignetError("Login saved; no further harnesses were changed", "canceled");
 				return value;
 			},
 		}),
