@@ -9,6 +9,7 @@ export const STAGE_ROWS = 1024;
 export const TRANSCRIPT_BYTES = 256 * 1024 * 1024;
 export const LIVE_BYTES = Math.floor(BATCH_ROWS / 2) * PART_MIN_BYTES;
 export const LABEL = { user: "User: ", assistant: "Assistant: ", unknown: "" } as const;
+export const IMPORTED_LABEL = { system: "System: ", tool: "Tool: ", unknown: "" } as const;
 
 export function turnDigest({ role, content }: TranscriptTurn): string {
 	return createHash("sha256").update(role).update("\0").update(content).digest("hex");

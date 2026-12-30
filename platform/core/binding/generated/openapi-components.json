@@ -5037,9 +5037,13 @@
               "type": "string"
             },
             "result": {
-              "type": [
-                "string",
-                "null"
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/TranscriptExportPage"
+                },
+                {
+                  "type": "null"
+                }
               ]
             }
           },
@@ -13929,6 +13933,25 @@
       "title": "TranscriptExportCursor",
       "type": "object"
     },
+    "TranscriptExportPage": {
+      "properties": {
+        "contentHex": {
+          "type": "string"
+        },
+        "turns": {
+          "items": {
+            "$ref": "#/components/schemas/TranscriptExportTurn"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "contentHex",
+        "turns"
+      ],
+      "title": "TranscriptExportPage",
+      "type": "object"
+    },
     "TranscriptExportRow": {
       "properties": {
         "agentId": {
@@ -13975,6 +13998,24 @@
         "createdAt"
       ],
       "title": "TranscriptExportRow",
+      "type": "object"
+    },
+    "TranscriptExportTurn": {
+      "properties": {
+        "role": {
+          "$ref": "#/components/schemas/TranscriptTurnRole"
+        },
+        "start": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "role",
+        "start"
+      ],
+      "title": "TranscriptExportTurn",
       "type": "object"
     },
     "TranscriptFtsCandidate": {
@@ -14136,6 +14177,15 @@
       ],
       "title": "TranscriptSearchHit",
       "type": "object"
+    },
+    "TranscriptTurnRole": {
+      "enum": [
+        "user",
+        "assistant",
+        "unknown"
+      ],
+      "title": "TranscriptTurnRole",
+      "type": "string"
     },
     "TranscriptsMode": {
       "enum": [

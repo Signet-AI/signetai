@@ -1956,6 +1956,31 @@ pub struct ImportRecordRow {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
+pub struct TranscriptExportTurn {
+    pub role: TranscriptTurnRole,
+    pub start: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "lowercase")]
+pub enum TranscriptTurnRole {
+    User,
+    Assistant,
+    Unknown,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptExportPage {
+    pub content_hex: String,
+    pub turns: Vec<TranscriptExportTurn>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
 pub struct TranscriptExportRow {
     pub speaker_user_id: Option<String>,
     pub session_key: String,
@@ -2118,7 +2143,7 @@ pub enum ContentReadResponse {
     #[serde(rename = "sources.import.export")]
     SourcesImportExport(Option<TranscriptExportRow>),
     #[serde(rename = "sources.import.export.content")]
-    SourcesImportExportContent(Option<String>),
+    SourcesImportExportContent(Option<TranscriptExportPage>),
     #[serde(rename = "sources.import.status")]
     SourcesImportStatus(Option<ImportJobRow>),
     #[serde(rename = "sources.import.files")]

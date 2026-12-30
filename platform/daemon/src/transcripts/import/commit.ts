@@ -29,7 +29,7 @@ import {
 	type TurnKey,
 	type TurnScope,
 } from "../store/turn-rows";
-import { LABEL } from "../store/turn-parts";
+import { IMPORTED_LABEL, LABEL } from "../store/turn-parts";
 import type { TranscriptTurn } from "../store/jsonl";
 import {
 	canonicalTranscriptIdentity,
@@ -474,8 +474,7 @@ function writeImportedTurns(db: WriteDb, commit: CompletedTranscriptCommit, stag
 	}
 	const turns = commit.messages.map(({ role, content }): TranscriptTurn => {
 		if (role === "user" || role === "assistant") return { role, content };
-		const label = role === "system" ? "System: " : role === "tool" ? "Tool: " : "";
-		return { role: "unknown", content: label + content };
+		return { role: "unknown", content: IMPORTED_LABEL[role] + content };
 	});
 	const text = turns.map(({ role, content }) => LABEL[role] + content).join("\n");
 	let plan = planTurnSnapshot(keys, head.content_bytes, text, undefined, turns);
@@ -692,13 +691,12 @@ export function commitCompletedTranscriptBatchInTx(
 			canonical_id: string;
 			canonical_key: string;
 			state: string;
-			owner_source_id: string | null;
 		}>(
 			db,
-			`SELECT conversation_fingerprint, canonical_id, canonical_key, state, owner_source_id FROM transcript_import_conversations r WHERE agent_id = ? AND external_identity = ?${schema ? " AND compartment_id IS ?" : ""}${read.sql}${schema ? " ORDER BY created_at,canonical_key" : ""} LIMIT 1`,
+			`SELECT conversation_fingerprint, canonical_id, canonical_key, state FROM transcript_import_conversations r WHERE agent_id = ? AND external_identity = ?${schema ? " AND compartment_id IS ?" : ""}${read.sql}${schema ? " ORDER BY created_at,canonical_key" : ""} LIMIT 1`,
 		).get(commit.agentId, commit.externalIdentity, ...(schema ? [compartment] : []), ...read.args);
 		const same = existing?.conversation_fingerprint === original.contentHash;
-		if (existing && !same && existing.owner_source_id !== commit.sourceId) {
+		if (existing && !same) {
 			results.push({
 				outcome: "conversation_identity_conflict",
 				canonicalId: existing.canonical_id,

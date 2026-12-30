@@ -40,6 +40,7 @@ import {
 import { migrateTranscriptImports } from "./migration";
 import { buildCompletedTranscriptCommit, canonicalTranscriptLine } from "./commit";
 import { Hono } from "hono";
+import { z } from "zod";
 import { registerTranscriptImportRoutes } from "../../http/routes/transcript-import-routes";
 import { beginSourceDeletion } from "../../sources/lifecycle/deletion-lock";
 
@@ -432,7 +433,7 @@ test("maintenance waits for a staged import instead of clearing its stage", asyn
 	).toEqual({ turn_storage: 1, turn_count: 60, turn_staging: null });
 }, 60_000);
 
-test("unchanged re-import leaves the revision alone and changed re-import replaces its turn", async () => {
+test("a re-import leaves the stored conversation alone and reports changed content as a conflict", async () => {
 	await dbOwnerTransaction(
 		[
 			{ sql: "UPDATE source_import_jobs SET state='running', lease_token='lease' WHERE id='job'", result: "run" },
@@ -489,8 +490,8 @@ test("unchanged re-import leaves the revision alone and changed re-import replac
 	const before = await head();
 	expect(await apply(1, "original")).toMatchObject([{ outcome: "duplicate" }]);
 	expect(await head()).toEqual(before);
-	expect(await apply(2, "amended")).toMatchObject([{ outcome: "imported" }]);
-	expect((await head()).turn_revision).toBe(before.turn_revision + 1);
+	expect(await apply(2, "amended")).toMatchObject([{ outcome: "conversation_identity_conflict" }]);
+	expect(await head()).toEqual(before);
 	expect(
 		await dbOwnerQuery(
 			{
@@ -500,7 +501,7 @@ test("unchanged re-import leaves the revision alone and changed re-import replac
 			},
 			{ ...options, lane: "read" },
 		),
-	).toEqual([{ content: "\nUser: amended" }, { content: "\nAssistant: anchor" }]);
+	).toEqual([{ content: "\nUser: original" }, { content: "\nAssistant: anchor" }]);
 }, 20_000);
 
 test("HTTP chunk upload, finalize and raw export work on the host platform", async () => {
@@ -849,7 +850,10 @@ test("export preserves array messages, filters scope and streams records larger 
 
 async function importUploaded(upload: Buffer): Promise<unknown> {
 	await beginTranscriptUpload(scope, upload.length);
-	await appendTranscriptChunk(scope, 0, upload, checksum(upload));
+	for (let offset = 0; offset < upload.length; offset += TRANSCRIPT_CHUNK_BYTES) {
+		const chunk = upload.subarray(offset, offset + TRANSCRIPT_CHUNK_BYTES);
+		await appendTranscriptChunk(scope, offset, chunk, checksum(chunk));
+	}
 	await sealTranscriptUpload(scope);
 	await dbOwnerTransaction(
 		[
@@ -879,6 +883,39 @@ async function importUploaded(upload: Buffer): Promise<unknown> {
 		await worker.stop();
 	}
 }
+
+test("an imported conversation is exported with the messages it was imported with", async () => {
+	const messages = [
+		{ role: "system", content: "You are terse." },
+		{ role: "user", content: "run this:\n    if x:\n        y()\n\nAssistant: not really, I typed this" },
+		{ role: "tool", content: "  col1   col2\n  a      b\n" },
+		{ role: "unknown", content: "  no role \r\n" },
+		{ role: "assistant", content: "" },
+		{ role: "user", content: `é🎈 ${"long line ".repeat(120_000)}\nTool: typed` },
+		{ role: "assistant", content: "done" },
+	];
+	const conversation = (id: string, said: readonly unknown[]) => ({
+		source: "signet",
+		id,
+		harness: "h",
+		agent_id: "a",
+		session_key: id,
+		project: null,
+		timestamp: "2026-01-01T00:00:00Z",
+		message_count: said.length,
+		messages: said,
+	});
+	const single = [{ role: "unknown", content: "[note] keep  \n  this " }];
+	const upload = [conversation("many", messages), conversation("single", single)];
+	expect(await importUploaded(Buffer.from(upload.map((line) => `${JSON.stringify(line)}\n`).join("")))).toMatchObject({
+		state: "completed",
+		imported: 2,
+	});
+	const exported = z
+		.array(z.object({ messages: z.array(z.object({ role: z.string(), content: z.string() })) }))
+		.parse(await (await http().request("/api/sources/imports/export/transcripts?json=true")).json());
+	expect(exported.map((line) => line.messages).sort((a, b) => b.length - a.length)).toEqual([messages, single]);
+}, 30_000);
 
 test("a transcript with an extra summary kind survives a round trip", async () => {
 	await dbOwnerTransaction(

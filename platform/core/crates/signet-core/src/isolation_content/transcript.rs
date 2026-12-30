@@ -1,6 +1,7 @@
 use super::{Reader, predicate, query};
 use crate::compartments::visible_turn_sql;
 use crate::executor::Tx;
+use crate::isolation_contract::TranscriptExportTurn;
 use crate::read_scope::{ScopeColumns, ScopePredicate};
 use crate::{Error, Result, Value};
 
@@ -85,15 +86,16 @@ pub(super) fn head(tx: &mut Tx<'_>, rowid: i64) -> Result<Option<TranscriptHead>
         }))
 }
 
+fn byte_position(value: u64) -> Result<i64> {
+    i64::try_from(value).map_err(|_| Error::Invalid("Invalid transcript byte range".into()))
+}
+
 pub(super) fn page(
     tx: &mut Tx<'_>,
     head: &TranscriptHead,
     offset: u64,
     length: u64,
 ) -> Result<Vec<u8>> {
-    let whole = |value: u64| {
-        i64::try_from(value).map_err(|_| Error::Invalid("Invalid transcript byte range".into()))
-    };
     let rows = query(
         tx,
         &format!(
@@ -103,8 +105,8 @@ pub(super) fn page(
             revision("t")
         ),
         &[
-            whole(offset)?.into(),
-            whole(length)?.into(),
+            byte_position(offset)?.into(),
+            byte_position(length)?.into(),
             head.rowid.into(),
             head.revision.as_str().into(),
         ],
@@ -117,6 +119,27 @@ pub(super) fn page(
         }
         _ => Err(Error::Invalid("Transcript changed while reading".into())),
     }
+}
+
+pub(super) fn imported_turns(
+    tx: &mut Tx<'_>,
+    head: &TranscriptHead,
+    offset: u64,
+    length: u64,
+) -> Result<Vec<TranscriptExportTurn>> {
+    let rows = query(
+        tx,
+        &format!(
+            "SELECT role,first AS start FROM (SELECT part.role,part.part,SUM(octet_length(part.content)) OVER (ORDER BY part.position,part.part)-octet_length(part.content) AS first FROM session_transcripts t JOIN session_transcript_turns part ON part.agent_id=t.agent_id AND part.session_key=t.session_key WHERE t.rowid=? AND t.turn_storage=1 AND t.source_record_id IS NOT NULL AND {}) JOIN (SELECT ? AS page) WHERE part=0 AND (first>page OR page=0) AND first<=page+? ORDER BY first",
+            visible_turn_sql("part", "t")
+        ),
+        &[
+            head.rowid.into(),
+            byte_position(offset)?.into(),
+            byte_position(length)?.into(),
+        ],
+    )?;
+    super::decode(&rows, &[])
 }
 
 pub(super) fn text(tx: &mut Tx<'_>, head: &TranscriptHead) -> Result<String> {

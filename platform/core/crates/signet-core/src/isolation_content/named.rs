@@ -639,12 +639,15 @@ pub fn read(tx: &mut Tx<'_>, reader: &Reader, read: &ContentRead) -> Result<Cont
                 None => None,
             };
             O::SourcesImportExportContent(match head {
-                Some(head) => Some(super::hex(&transcript::page(
-                    tx,
-                    &head,
-                    *offset,
-                    EXPORT_CONTENT_BYTES,
-                )?)),
+                Some(head) => Some(crate::isolation_contract::TranscriptExportPage {
+                    content_hex: super::hex(&transcript::page(
+                        tx,
+                        &head,
+                        *offset,
+                        EXPORT_CONTENT_BYTES,
+                    )?),
+                    turns: transcript::imported_turns(tx, &head, *offset, EXPORT_CONTENT_BYTES)?,
+                }),
                 None => None,
             })
         }

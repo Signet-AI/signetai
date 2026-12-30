@@ -282,7 +282,7 @@ async function importExport(agent: string, key: string, scope: ReadScope): Promi
 				offset,
 			});
 			if (part === null) throw new Error("Import export page missing");
-			parts.push(Buffer.from(part, "hex"));
+			parts.push(Buffer.from(part.contentHex, "hex"));
 		}
 		return { row, text: Buffer.concat(parts).toString("utf8") };
 	}

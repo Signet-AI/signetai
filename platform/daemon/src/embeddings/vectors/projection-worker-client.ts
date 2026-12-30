@@ -1,6 +1,6 @@
 import { Worker } from "node:worker_threads";
 import type { buildExportTranscriptRecord } from "@signet/core";
-import type { ProjectionInputRow } from "@signet/core-binding";
+import type { ProjectionInputRow, TranscriptExportTurn } from "@signet/core-binding";
 import type { ProjectionResult } from "./umap-projection";
 import { resolveEmbeddedWorkerPath } from "../../runtime/update/native-runtime-assets";
 const active = new Map<Worker, { cancel: () => void; closed: Promise<void> }>();
@@ -89,17 +89,19 @@ export type ExportWorkerInput =
 			format: "transcript";
 			record: Omit<Parameters<typeof buildExportTranscriptRecord>[0], "content"> & { speaker_user_id: string | null };
 			parts: Uint8Array[];
+			turns: readonly TranscriptExportTurn[];
 			messagesOnly: boolean;
 	  };
 export function encodeTranscriptExport(
 	record: Extract<ExportWorkerInput, { format: "transcript" }>["record"],
 	parts: readonly Uint8Array[],
+	turns: readonly TranscriptExportTurn[],
 	messagesOnly: boolean,
 	signal?: AbortSignal,
 ): Promise<{ readonly line: string | null }> {
 	return runContentWorker<{ readonly line: string | null }>(
 		"export-worker",
-		{ format: "transcript", record, parts, messagesOnly },
+		{ format: "transcript", record, parts, turns, messagesOnly },
 		signal,
 		30000,
 	);

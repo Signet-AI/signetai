@@ -4,7 +4,7 @@ import { resolveImportSourceIdentity } from "../../sources/imports/source-identi
 import { logger } from "../../runtime/logging/logger";
 import { encodeTranscriptExport } from "../../embeddings/vectors/projection-worker-client";
 import { readPointerMiddleware } from "../../recall/scope/pointers";
-import type { ImportFileRow, ImportJobRow, ImportRecordRow } from "@signet/core-binding";
+import type { ImportFileRow, ImportJobRow, ImportRecordRow, TranscriptExportTurn } from "@signet/core-binding";
 import {
 	contentRead,
 	type ContentReadAnswer,
@@ -375,6 +375,7 @@ export function registerTranscriptImportRoutes(parent: Hono): void {
 								created_at: exported.createdAt,
 							};
 							const parts: Buffer[] = [];
+							const turns: TranscriptExportTurn[] = [];
 							for (let offset = 0; offset < row.bytes; offset += 1024 * 1024) {
 								c.req.raw.signal.throwIfAborted();
 								const { result: part } = await readImport(c, {
@@ -386,9 +387,10 @@ export function registerTranscriptImportRoutes(parent: Hono): void {
 									offset,
 								});
 								if (part === null) throw new Error("Transcript changed during export; retry the export");
-								parts.push(Buffer.from(part, "hex"));
+								parts.push(Buffer.from(part.contentHex, "hex"));
+								turns.push(...part.turns);
 							}
-							line = (await encodeTranscriptExport(row, parts, messagesOnly, c.req.raw.signal)).line;
+							line = (await encodeTranscriptExport(row, parts, turns, messagesOnly, c.req.raw.signal)).line;
 							if (line === null) skipped++;
 						}
 						controller.enqueue(encoder.encode(`${json && emitted ? "," : ""}${line}${json ? "" : "\n"}`));
