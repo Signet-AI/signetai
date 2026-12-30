@@ -19,7 +19,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { isSignetGitTrackedPath, persistWorkspaceLayout, resolveWorkspaceLayout } from "@signet/core";
 import { acquireSingleInstanceLock, releaseSingleInstanceLock } from "../../../../tests/support/legacy-startup-lock";
-import { type WorkspaceLayoutStartup, runWorkspaceLayoutStartup } from "./layout-startup";
+import { type WorkspaceLayoutStartup, runWorkspaceLayoutStartup, waitUntilClosed } from "./layout-startup";
 import {
 	WORKSPACE_LAYOUT_UPGRADE_FILE,
 	readWorkspaceLayoutStatus,
@@ -950,6 +950,22 @@ describe("runWorkspaceLayoutStartup", () => {
 			else process.env.SIGNET_PATH = previous;
 		}
 	});
+	it("waits a limited time for the previous daemon to close the database (#2173)", () => {
+		const attempts = (code: string, failures: number): number => {
+			let made = 0;
+			waitUntilClosed("signet.db", Date.now() + 250, () => {
+				made += 1;
+				if (made <= failures) throw Object.assign(new Error(code), { code });
+			});
+			return made;
+		};
+		expect(attempts("EBUSY", 1)).toBe(2);
+		expect(attempts("ENOENT", 1)).toBe(1);
+		const limited = attempts("EBUSY", 100);
+		expect(limited).toBeGreaterThan(1);
+		expect(limited).toBeLessThan(10);
+	});
+
 	it("does nothing outside the daemon process", () => {
 		const { root } = v1Workspace();
 		expect(startLayout({ SIGNET_PATH: root }, ["bun", "test.ts"])).toEqual({ status: "not-daemon" });

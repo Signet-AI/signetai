@@ -2671,14 +2671,14 @@
     },
     {
       "path": "runtime/update/system.ts",
-      "line": 1080,
+      "line": 1089,
       "api": "readFileSync",
       "source": "const next = editUpdateConfig(readFileSync(path, \"utf-8\"), patch);",
       "category": "hot-path"
     },
     {
       "path": "runtime/update/system.ts",
-      "line": 1081,
+      "line": 1090,
       "api": "writeFileSync",
       "source": "writeFileSync(path, next.text);",
       "category": "hot-path"
@@ -3854,14 +3854,21 @@
     },
     {
       "path": "workspace/layout-startup.ts",
-      "line": 46,
+      "line": 36,
+      "api": "renameSync",
+      "source": "rename = (from: string, to: string): void => renameSync(from, to),",
+      "category": "hot-path"
+    },
+    {
+      "path": "workspace/layout-startup.ts",
+      "line": 63,
       "api": "existsSync",
       "source": "const upgradeRecord = existsSync(root) ? readWorkspaceLayoutUpgradeRecord(root) : null;",
       "category": "hot-path"
     },
     {
       "path": "workspace/layout-startup.ts",
-      "line": 53,
+      "line": 70,
       "api": "existsSync",
       "source": "existsSync(root) &&",
       "category": "hot-path"
