@@ -1,3 +1,4 @@
+import { transcriptPlaces } from "../../test-support/transcript-evidence";
 import { initTestDbAccessor, restartTestDbAccessor } from "../../test-support/joined-accessor";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -4001,6 +4002,15 @@ describe("organization HTTP flows", () => {
 				"INSERT INTO session_transcripts (agent_id,session_key,content,harness,created_at,speaker_user_id) VALUES (?,?,'User: disposable test','test',?,?)",
 				[`personal-${departing.user.id.slice(4)}`, "departing-session", new Date().toISOString(), departing.user.id],
 			),
+			statement(
+				"INSERT INTO session_transcripts (agent_id,session_key,content,harness,created_at,speaker_user_id,turn_storage,turn_revision,turn_count,content_bytes) VALUES (?,?,'','test',?,?,1,0,1,21)",
+				[`personal-${departing.user.id.slice(4)}`, "departing-rows", new Date().toISOString(), departing.user.id],
+			),
+			statement(
+				"INSERT INTO session_transcript_turns (agent_id,session_key,position,revision,role,content) VALUES (?,'departing-rows',x'80',1,'user',char(10)||'User: disposable rows')",
+				[`personal-${departing.user.id.slice(4)}`],
+			),
+			statement("UPDATE session_transcripts SET turn_revision=1 WHERE session_key='departing-rows'", []),
 		]);
 		await organizationWrite([
 			statement(
@@ -4070,12 +4080,15 @@ describe("organization HTTP flows", () => {
 		const preview = await (
 			await call(`/api/org/users/${departing.user.id}/deactivate`, "POST", { mode: "purge" })
 		).json();
+		expect(await getDbAccessor().withReadDbAsync((db) => transcriptPlaces(db, "disposable"))).toEqual(
+			expect.arrayContaining(["session_transcript_turns:null", "session_transcripts:null"]),
+		);
 		expect(preview.plan.counts).toMatchObject({
 			memories: 3,
 			summaries: 3,
 			artifacts: 1,
 			documents: 1,
-			transcripts: 1,
+			transcripts: 2,
 		});
 		const beforeMemories = await organizationQuery<{ n: number }>(
 			statement("SELECT COUNT(*) AS n FROM memories", [], "get"),
@@ -4126,6 +4139,7 @@ describe("organization HTTP flows", () => {
 				statement("SELECT session_key FROM session_transcripts WHERE speaker_user_id = ?", [departing.user.id], "all"),
 			),
 		).toEqual([]);
+		expect(await getDbAccessor().withReadDbAsync((db) => transcriptPlaces(db, "disposable"))).toEqual([]);
 		expect(
 			await organizationQuery(
 				statement("SELECT target_id FROM audit_events WHERE action = 'memory.purged'", [], "all"),

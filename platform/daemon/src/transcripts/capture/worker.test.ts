@@ -1,3 +1,4 @@
+import { transcriptPlaces } from "../../../test-support/transcript-evidence";
 import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
@@ -1824,26 +1825,10 @@ describe("transcript capture worker", () => {
 				.map((line) => JSON.parse(line))
 				.filter((record) => record.session_key === "held-turn" && record.content === gap);
 			expect(gapRecords).toMatchObject([{ seq: 2, role: "user", synthetic: "capture_gap", capture_id: held }]);
-			const indexed = getDbAccessor().withReadDb((db) => {
-				const tables = db
-					.prepare(
-						"SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'session_transcripts_fts%' AND sql LIKE '%fts5%'",
-					)
-					.all() as { name: string }[];
-				return tables.reduce(
-					(hits, { name }) =>
-						hits +
-						((
-							db
-								.prepare(`SELECT COUNT(*) AS hits FROM "${name}" WHERE "${name}" MATCH ?`)
-								.get('"turn not captured"') as {
-								hits: number;
-							}
-						).hits ?? 0),
-					0,
-				);
+			getDbAccessor().withReadDb((db) => {
+				expect(transcriptPlaces(db, "Later question")).not.toEqual([]);
+				expect(transcriptPlaces(db, "turn not captured")).toEqual([]);
 			});
-			expect(indexed).toBe(0);
 			const dreamingInput = getDbAccessor().withReadDb((db) => readEpisodicTranscript(db, "agent-a", "held-turn"));
 			expect(dreamingInput?.content).toBe(
 				"User: Opening question.\nAssistant: Reply in held-turn.\nUser: Later question.",
@@ -4003,14 +3988,7 @@ describe("transcript capture worker", () => {
 		});
 		if (!id) throw new Error("expected a capture job");
 		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
-		const rows = await getDbAccessor().withReadDbAsync((db) =>
-			db
-				.prepare(
-					`SELECT ${transcriptTextSql("t")} AS content FROM session_transcripts t WHERE ${transcriptTextSql("t")} LIKE '%deleted line%'`,
-				)
-				.all(),
-		);
-		expect(rows).toEqual([]);
+		expect(await getDbAccessor().withReadDbAsync((db) => transcriptPlaces(db, "deleted line"))).toEqual([]);
 	});
 
 	for (const stored of ["committed", "uncommitted"] as const)
@@ -4309,6 +4287,7 @@ describe("transcript capture worker", () => {
 					db.prepare("SELECT 1 FROM session_transcripts WHERE agent_id = 'agent-a' AND session_key = ?").all(key),
 				),
 			).toEqual([]);
+			expect(await getDbAccessor().withReadDbAsync((db) => transcriptPlaces(db, "Preserve this evidence"))).toEqual([]);
 			expect(
 				await getDbAccessor().withReadDbAsync((db) =>
 					db.prepare("SELECT id FROM skill_invocations WHERE agent_id = 'agent-a' AND session_id = ?").all(key),

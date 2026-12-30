@@ -21,7 +21,11 @@ const memoryHeadFreshness = migrationAt(150);
 const transcriptCaptureSourceIdentity = migrationAt(154);
 const importClassification = migrationAt(182);
 const keySessionBinding = migrationAt(181);
-import { compartmentFor } from "../../../src/compartment-shards";
+import {
+	compartmentFor,
+	hasPendingFtsAdmissionRepair,
+	repairFtsAdmissionStepInTx,
+} from "../../../src/compartment-shards";
 import type { Connection as Database } from "@signet/core-binding";
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
@@ -2446,8 +2450,40 @@ describe("migration framework", () => {
 		db.prepare(
 			"INSERT INTO session_transcripts(session_key,content,agent_id,created_at,compartment_id) VALUES('hidden','classifiedquartz','default','now',?)",
 		).run(c);
-		db.exec("DROP TABLE session_transcripts_fts");
+		db.prepare(
+			"INSERT INTO session_transcripts(session_key,content,agent_id,created_at,compartment_id,turn_storage,turn_revision,turn_count,content_bytes) VALUES('hidden-rows','','default','now',?,1,0,1,21)",
+		).run(c);
+		db.exec(
+			"INSERT INTO session_transcript_turns(agent_id,session_key,position,revision,role,content) VALUES('default','hidden-rows',x'80',1,'user',char(10)||'User: classifiedquartz'); UPDATE session_transcripts SET turn_revision=1 WHERE session_key='hidden-rows'",
+		);
+		const connection = db;
+		const index = () => {
+			for (const base of ["session_transcripts_fts", "session_transcript_turns_fts"] as const)
+				for (let step = 0; hasPendingFtsAdmissionRepair(connection, base); step++) {
+					expect(step).toBeLessThan(100);
+					repairFtsAdmissionStepInTx(connection, base);
+				}
+		};
+		index();
+		db.exec("DROP TABLE session_transcripts_fts; DROP TABLE session_transcript_turns_fts");
 		runMigrations(db);
+		index();
+		const found = db
+			.query<{ name: string }, []>(
+				"SELECT name FROM sqlite_master WHERE name GLOB 'session_transcript_turns_fts*' AND sql LIKE 'CREATE VIRTUAL%'",
+			)
+			.all()
+			.filter(({ name }) => db.query(`SELECT 1 FROM ${name} WHERE ${name} MATCH 'classifiedquartz'`).get() !== null);
+		expect(
+			found.map(
+				({ name }) =>
+					db
+						.query<{ c: number | null }, [string]>(
+							"SELECT compartment_id AS c FROM fts_shard_keys WHERE base||'__admission_'||id=?",
+						)
+						.get(name)?.c,
+			),
+		).toEqual([c]);
 		expect(
 			db
 				.query("SELECT count(*) n FROM session_transcripts_fts WHERE session_transcripts_fts MATCH 'classifiedquartz'")
