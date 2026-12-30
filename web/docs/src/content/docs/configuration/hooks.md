@@ -46,12 +46,12 @@ hooks:
 | `candidatePoolLimit` | `100` | at least `recallLimit` | How many scored candidates are kept for ranking |
 | `includeIdentity` | `true` | | Read identity files and `AGENTS.md` into the startup context |
 | `includeRecentContext` | `true` | | Include `MEMORY.md` working memory |
-| `maxInjectTokens` | `12000` | at least 1 | Token budget for the returned startup context, including its wrapper and any agent messages or board notices |
+| `maxInjectTokens` | `12000` | at least 1 | Token budget for startup context, including agent messages and board notices |
 | `sessionContinuityMaxEntries` | `15` | integer, at least 0 | Records rendered in the Session Continuity section |
 | `sessionContinuityMaxTokens` | `3000` | at least 1 | Budget for the whole Session Continuity section |
 | `sessionContinuityEntryMaxTokens` | `250` | at least 1 | Budget for each continuity record preview |
 
-Session continuity, active constraints, inherited sub-agent context, and recovery checkpoints get room first. Instructions, identity files, `MEMORY.md`, peer sessions, and status are truncated to fit the space left. The truncated part ends with `[context truncated]`. Agent messages and board notices are never cut: the truncated part shrinks to make room, and if that is not enough the response exceeds the budget. The fixed `stableSystemPrompt` field is never truncated. See [Stable and dynamic context](/hooks/#stable-and-dynamic-context).
+Session continuity, active constraints, inherited sub-agent context, and recovery checkpoints get room first. Instructions, identity files, `MEMORY.md`, peer sessions, and status are truncated to fit the space left. Agent messages and board notices are never cut, so they can push the response over the budget. See [Stable and dynamic context](/hooks/#stable-and-dynamic-context).
 
 Identity files and their default budgets are described in [Workspace and identity](/configuration/workspace-identity/#identity-files).
 

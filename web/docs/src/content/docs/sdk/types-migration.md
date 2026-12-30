@@ -88,7 +88,8 @@ Method arguments and results:
 - Pass `harness` to session and memory hooks.
 - `remember` no longer accepts `mode`.
 - `reembedMissing` takes `batchSize` instead of `limit`. `pruneSingletonEntities` takes `maxMentions` instead of `minMentions`.
-- `getPinnedEntities` returns an array of `PinnedEntity`.
+- `recoverMemory` requires a `reason`.
+- `getPinnedEntities` returns an array of `PinnedEntity`, and `getEntityHealth` an array of `EntityHealth`.
 
 Names that are not SDK methods, and their replacements:
 

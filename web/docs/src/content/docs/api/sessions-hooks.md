@@ -650,11 +650,9 @@ show as is. A bypassed session adds `bypassed: true`; an internal call adds
 
 **Errors:** `400` missing fields, invalid `aggregateBudget` (`small`,
 `medium`, `large`), or invalid `time`; `403`; `409` runtime-path conflict;
-`503` with `reason: "fts_shard_repair_pending"`, `retryable: true`, and
-`Retry-After: 1` while the keyword index is being repaired; `503` with
-`reason: "classification_pending"` while classification labels are changing.
-Session start, prompt submit, and pre-compaction answer `200` instead, inject
-no memory, and name `classification_pending` in the response.
+`503` with `retryable: true` and `Retry-After: 1` while the keyword index is
+being repaired (`reason: "fts_shard_repair_pending"`) or classification labels
+are changing (`reason: "classification_pending"`).
 
 ### POST /api/hooks/pre-compaction
 
@@ -718,10 +716,8 @@ recalled again.
 ISO timestamp; malformed values return `400`. `agentId` and `cwd` are
 optional.
 
-The project comes from the session's stored transcript when one exists, then
-from `project`, then from the active session, and last from `cwd`. With
-authentication, the active session comes before `project`. A `cwd` in `/tmp` is
-ignored. `cwd` never replaces the project of the session or of the credential.
+The project comes from the session's stored transcript when one exists.
+Otherwise it comes from `project` or the active session, and last from `cwd`.
 
 After a session key's transcript was deleted and the key reused, a summary
 that is undated or dated before the new session is not saved, and the response
@@ -1030,15 +1026,13 @@ Searches stored session transcripts. Requires `recall` permission.
 ```
 
 `query` is required. `limit` defaults to 10 and is clamped to 1–20.
-`session_key` and `agent_id` are aliases.
+`session_key` and `agent_id` are aliases. An OpenClaw sub-agent can send its own
+key (`agent:<id>:subagent:<name>`) as `currentSessionKey` instead of
+`sessionKey` to search its parent session, `agent:<id>:main`.
 
-`currentSessionKey` names the caller's own session. When it is a sub-agent key
-(`agent:<id>:subagent:<name>`) and no `sessionKey` is given, the search covers
-only the parent session `agent:<id>:main`. Any other key changes nothing.
-
-A query equal to a session key
-returns that session with the first 1,000 characters as `excerpt`; otherwise
-the query words are matched against the transcript keyword index.
+A query equal to a session key returns that session with the first 1,000
+characters as `excerpt`; otherwise the query words are matched against the
+transcript keyword index.
 
 ```json
 {
@@ -1308,10 +1302,8 @@ cannot act for another agent, and a session key held by another agent returns
 ### GET /api/cross-agent/messages
 
 Lists messages addressed to, broadcast to, or (with `include_sent`) sent by
-the caller. With `session_key`, a message sent to another active session of the
-same agent is left out. Once that session is no longer active, the agent's other
-sessions see the message. Without `session_key`, the list covers every session of
-the agent.
+the caller. With `session_key`, messages sent to the agent's other active
+sessions are left out. Without it, the list covers every session of the agent.
 
 | Query | Default | Notes |
 |---|---|---|
@@ -1370,7 +1362,7 @@ remote agent over ACP.
 | `type` | `info` (default), `assist_request`, `decision_update`, or `question`. Other values return `400`. |
 | `fromAgentId`, `fromSessionKey` | Sender. When auth scope is enforced, `fromSessionKey` must be an active session of the sender. |
 | `toAgentId` | Durable delivery to an agent. |
-| `toSessionKey` | Delivery to an active session. A key its harness has replaced resolves to the current one, which the response returns. An inactive or unreadable target session returns `400` with `target session is not active; use toAgentId for durable delivery`. |
+| `toSessionKey` | Delivery to an active session. A key its harness has since replaced also works. An inactive or unreadable target session returns `400` with `target session is not active; use toAgentId for durable delivery`. |
 | `broadcast` | `true` to address every agent. Broadcasts never wake sessions. |
 | `via` | `local` (default) or `acp`. Local delivery needs `toAgentId`, `toSessionKey`, or `broadcast: true` (`400` otherwise). |
 | `acp` | For `via: "acp"`: `baseUrl` (alias `url`) and `targetAgentName` (alias `agentName`) are required; `timeoutMs` and `metadata` are optional. |
@@ -1446,11 +1438,9 @@ creates the presence record.
 
 | Optional field | Notes |
 |---|---|
-| `busy` | `true` while a turn is running, for clients that can add a message to a running turn. These claims do not count toward the hourly wake limit. |
-| `persistent` | `true` when the client polls for as long as its session lives. Signet then treats the session as gone after six minutes without a request, instead of four hours. |
-| `continuesSessionKey` | The session's previous key, after its harness replaced it. Unread messages to the old key move to `sessionKey`, and later sends to the old key follow. |
-
-A field of the wrong type returns `400`.
+| `busy` | `true` while a turn is running, for clients that can add a message to a running turn. These wakes do not count toward the hourly limit. |
+| `persistent` | `true` when the client polls for as long as its session lives. The session then counts as gone after six minutes without a request, instead of four hours. |
+| `continuesSessionKey` | The session's previous key, after its harness replaced it. Unread messages to the old key then go to `sessionKey`. |
 
 A session-addressed message wakes only that session; an agent-addressed
 message goes to the agent's most recently active waiting session. Each

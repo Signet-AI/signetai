@@ -153,7 +153,7 @@ Keys:
 - An assigned key keeps its permissions and agent, limited by its new owner's access.
 - Old signed tokens stop working at the claim. Replace them with user sessions or owned API keys.
 
-To do this from the CLI, run `signet org upgrade` and `signet org keys` on the instance host. See [Organization commands](/cli/organization/).
+To do this from the CLI, see [`signet org upgrade`](/cli/organization/#signet-org-upgrade).
 
 ## Join an organization
 

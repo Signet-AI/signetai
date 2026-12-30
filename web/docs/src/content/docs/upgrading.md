@@ -112,7 +112,7 @@ After 1.0.1, Signet reads only `agent.yaml`. If your workspace has an `AGENT.yam
 
 ## Retired inference settings
 
-On first start, the daemon also moves older model settings in `agent.yaml` to `inference`. Run `signet route doctor` to find targets that no longer work. If you used the `command` executor or another provider that Signet no longer supports, configure a new target under `inference.targets`. See [Retired executors](/configuration/inference-routing/#retired-executors).
+On first start, the daemon also moves older model settings in `agent.yaml` to `inference`. It removes settings it cannot convert and keeps the original file as a `.bak` copy. In `signet route list`, check that `extraction` has a target. `signet route doctor` finds targets that no longer work; see [Retired executors](/configuration/inference-routing/#retired-executors).
 
 ## Network binding outside team mode
 

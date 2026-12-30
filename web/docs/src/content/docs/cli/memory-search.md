@@ -124,7 +124,7 @@ signet session search "handoff notes" --session-key parent-session --limit 5
 | Option | Default | Meaning |
 |---|---|---|
 | `--session-key <key>` | | Search one session. |
-| `--current-session-key <key>` | | Your current session. |
+| `--current-session-key <key>` | | An OpenClaw sub-agent's session key. Searches its parent session. |
 | `--agent <name>` | | Agent scope. |
 | `--project <project>` | | Only this project. |
 | `-l, --limit <n>` | `10` | Results, at most 20. |

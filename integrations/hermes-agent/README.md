@@ -1,6 +1,6 @@
 # Hermes Agent Integration
 
-Signet connector for [Hermes Agent](https://github.com/hermes-ai/hermes-agent) -- installs Signet as a pluggable memory provider.
+Signet connector for [Hermes Agent](https://github.com/NousResearch/hermes-agent) -- installs Signet as a pluggable memory provider.
 
 ## What It Does
 
@@ -24,7 +24,7 @@ Interactive setup can also detect Hermes Agent and offer to configure it.
 
 ## Uninstallation
 
-The connector package exposes programmatic cleanup that restores the previous memory provider configuration. Your memories are preserved in the Signet daemon.
+`signet disconnect hermes-agent` removes the plugin and restores the previous memory provider configuration. Your memories are preserved in the Signet daemon.
 
 ## Package
 

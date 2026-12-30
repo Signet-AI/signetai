@@ -112,7 +112,7 @@ A harness is the app or environment your agent runs in. Signet connects through 
 |[ForgeCode](https://forgecode.dev/)|Hooks + MCP|
 |[Muse Code](https://dev.meta.ai/docs/muse-code)|Hooks + MCP|
 
-Agents can also [message each other](https://docs.signetai.sh/hooks/#cross-agent-notifications) through Signet. Messages are stored durably and arrive at the start of the recipient's next session or prompt.
+Agents can also [message each other](https://docs.signetai.sh/hooks/#cross-agent-notifications) through Signet. A message stays unread until the recipient acknowledges it or it expires.
 
 Don't see your harness? [Open an issue](https://github.com/Signet-AI/signetai/issues). See the [harness guides](https://docs.signetai.sh/harnesses/) for setup.
 
@@ -139,7 +139,7 @@ signet desktop install
 
 ## Telemetry
 
-Telemetry is off until you turn it on. Setup and the dashboard ask once; the CLI prompt defaults to no. If you opt in, Signet sends anonymous usage data: install and version counts, feature and harness use, token and cost totals per provider, and crash reports. Usage events don't include memory content, prompts, responses, or search queries. Crash reports include the error message and stack lines, with home paths removed. Every event is also written to a log in your workspace so you can read exactly what was sent.
+Telemetry is off until you turn it on. Setup and the dashboard ask once; the CLI prompt defaults to no. If you opt in, Signet sends anonymous usage data: install and version counts, feature and harness use, token and cost totals per provider, and crash reports. Usage events don't include memory content, prompts, responses, or search queries. Crash reports include the error message and stack, which can contain local paths and other text from the error. Every event is also written to a log in your workspace so you can read exactly what was sent.
 
 The npm package sends one anonymous install count when it installs. Set `SIGNET_TELEMETRY_OPTOUT=1` before installing to skip it. Run `signet telemetry off` to decline later. See [Telemetry](https://docs.signetai.sh/analytics/).
 

@@ -7,7 +7,7 @@ Signet connector for Pi.
 Integrates Signet's memory system with Pi via its extension mechanism.
 
 - Installs a managed Signet extension into the Pi extensions directory
-- Configures the agent workspace path in Pi's config
+- Records the Pi agent directory in `~/.config/signet/pi.json`
 - Detects and resolves multiple candidate agent directories
 - Ships a bundled extension that is written to disk on install
 - Exposes Signet-specific tools: `signet_recall`, `signet_source_search`, `signet_session_search`, and `signet_remember`
@@ -36,7 +36,7 @@ With `--url` or `--api-key-stdin`, the installer hands off to
 
 ## Uninstallation
 
-The connector package exposes programmatic cleanup that removes the extension file and clears workspace configuration. Your memories are preserved in the Signet daemon.
+`signet disconnect pi` removes the extension and `~/.config/signet/pi.json`. Your memories are preserved in the Signet daemon.
 
 ## Package
 
@@ -53,19 +53,11 @@ v0.66.x). Both resolve the agent dir the same way (`~/.pi/agent`, overridable
 via `PI_CODING_AGENT_DIR`), so the connector writes the managed extension to the
 same location either variant scans.
 
-The only difference is the session-lifecycle event vocabulary: current pi emits
-both the cancellable `session_before_fork` / `session_before_switch` events and
-the post-action `session_fork` / `session_switch` events, while pi-mono only
-emits the `before` variants. The extension ends the previous session on the
-`before` events (fires exactly once per action under either variant) and
-refreshes the new session on the post events — falling back to `session_start`
-under pi-mono. See [#887](https://github.com/Signet-AI/signetai/issues/887).
-
 ## Architecture
 
 ```
 <pi-extensions>/signet-pi.js   <-- managed extension
-<pi-config>/config.json        <-- agent dir configured here
+~/.config/signet/pi.json       <-- agent dir recorded here
 ~/.agents/                     <-- agent workspace
 ```
 

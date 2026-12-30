@@ -41,7 +41,7 @@ it finds no existing or installed launcher, the MCP entry it writes runs
 
 ## Uninstallation
 
-The connector package exposes programmatic cleanup that removes the plugin file and configuration entries. Your memories are preserved in the Signet daemon.
+`signet disconnect opencode` removes the plugin file and configuration entries. Your memories are preserved in the Signet daemon.
 
 ## Package
 

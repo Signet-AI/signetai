@@ -67,7 +67,7 @@ When too many requests run at once, the route returns `503` with
 | `content` | string | **Required.** Trimmed; blank returns `400`. See [content prefixes](#content-prefixes). |
 | `type` | string \| null | Memory type, trimmed, 1–64 characters. Free text and case-sensitive. Missing or `null` infers a type from the content (see [Memory types](/memory/#memory-types)). |
 | `tags` | string \| string[] \| null | Comma-separated string or array of strings. Overrides a `[tags]:` prefix. |
-| `importance` | number \| string \| null | From 0 to 1, as a number or numeric string. Missing or `null` uses the default `0.8`, or `1.0` with a `critical:` prefix. Any other value returns `400` and saves nothing. |
+| `importance` | number | 0–1; other values return `400`. Default `0.8`, or `1.0` with a `critical:` prefix. |
 | `pinned` | boolean | Default `false`, or `true` with a `critical:` prefix. |
 | `who` | string | Author label. Default `daemon`. |
 | `project` | string | Stored as given; never inferred. See [projects](#projects). |
@@ -603,7 +603,7 @@ Soft-delete a batch of memories in two steps: preview, then execute. Requires
 | Field | Type | Description |
 |---|---|---|
 | `mode` | string | `preview` (default) or `execute`. |
-| `ids` | string[] | Explicit memory IDs, at most 200. When present, the filters below and `limit` are ignored and every listed ID is considered. A longer list returns `400` and deletes nothing. |
+| `ids` | string[] | Explicit memory IDs, at most 200. When present, `limit` and the filters below are ignored. |
 | `query` | string | Keyword query. |
 | `type`, `tags`, `who`, `source_type`, `since`, `until`, `scope` | string | Filters. |
 | `limit` | integer | Max candidates, default 20, capped at 200. |
