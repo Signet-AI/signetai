@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -64,20 +65,22 @@ test.each(["prefix", "evidence", "memories", "cleanup", "files"])(
 		let logs = "";
 		try {
 			owner = await open();
+			const turns = phase === "cleanup" ? 15_360 : 960;
+			const batch = turns / 60;
 			await ownerRun(
 				owner,
 				`INSERT INTO session_transcripts(agent_id,session_key,created_at,updated_at,harness,content,turn_storage,turn_revision,turn_count,content_bytes)
-			VALUES ('default','same','2020-01-01','2020-01-01','test','',1,1,960,62914559),('other','same','2020-01-01','2020-01-01','test','',1,1,1,10)`,
+			VALUES ('default','same','2020-01-01','2020-01-01','test','',1,1,${turns},62914559),('other','same','2020-01-01','2020-01-01','test','',1,1,1,10)`,
 				[],
 				opts,
 			);
-			for (let start = 0; start < 960; start += 16) {
+			for (let start = 0; start < turns; start += batch) {
 				await ownerRun(
 					owner,
-					`WITH RECURSIVE positions(i) AS (VALUES(?1) UNION ALL SELECT i+1 FROM positions WHERE i<?1+15)
+					`WITH RECURSIVE positions(i) AS (VALUES(?1) UNION ALL SELECT i+1 FROM positions WHERE i<?1+?2-1)
 				INSERT INTO session_transcript_turns(agent_id,session_key,position,part,revision,role,turn_hash,content)
-				SELECT 'default','same',CAST(printf('%04d',i) AS BLOB),0,1,'user',zeroblob(32),char(10)||'User: '||printf('%065529d',i) FROM positions`,
-					[start],
+				SELECT 'default','same',CAST(printf('%05d',i) AS BLOB),0,1,'user',zeroblob(32),char(10)||'User: '||printf('%0*d',?3,i) FROM positions`,
+					[start, batch, 62_914_560 / turns - 7],
 					opts,
 				);
 			}
@@ -140,6 +143,14 @@ test.each(["prefix", "evidence", "memories", "cleanup", "files"])(
 			expect(await persisted()).toEqual({ phase });
 			console.log(`longest 60 MiB deletion owner job through ${phase}: ${Math.round(longest)} ms`);
 			expect(longest).toBeLessThan(1000);
+			const remaining = await ownerReadOne<{ n: number }>(
+				owner,
+				"SELECT count(*) AS n FROM session_transcript_turns WHERE agent_id='default'",
+				[],
+				opts,
+			);
+			if (phase === "files") expect(remaining).toEqual({ n: 0 });
+			else expect(remaining?.n).toBeGreaterThan(0);
 			const pid = owner.health().pid;
 			if (pid === null) throw new Error("No deletion owner PID");
 			process.kill(pid, "SIGKILL");
@@ -205,7 +216,18 @@ test.each(["prefix", "evidence", "memories", "cleanup", "files"])(
 			});
 			expect(response.ok, await response.clone().text()).toBe(true);
 			expect(await response.json()).toMatchObject({ sessionStore: { rows: 0 } });
-			await Bun.sleep(48_000);
+			const stored = new Database(dbPath, { readonly: true });
+			try {
+				const resumed = performance.now();
+				const finished = () =>
+					stored
+						.query("SELECT 1 FROM session_transcript_deletions WHERE phase='complete' AND session_key='same'")
+						.get();
+				while (finished() === null && performance.now() - resumed < 90_000) await Bun.sleep(250);
+				console.log(`resumed deletion complete after ${Math.round(performance.now() - resumed)} ms`);
+			} finally {
+				stored.close();
+			}
 			await stop(daemon, "SIGTERM");
 			owner = await open();
 			expect(
@@ -231,5 +253,5 @@ test.each(["prefix", "evidence", "memories", "cleanup", "files"])(
 			rmSync(root, { recursive: true, force: true });
 		}
 	},
-	55_000,
+	150_000,
 );
