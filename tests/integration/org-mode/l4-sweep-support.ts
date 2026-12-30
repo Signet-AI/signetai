@@ -252,11 +252,15 @@ export class WriteSweep {
 						)
 						.all(fts, Number(row.rowid), this.agentId, Number(row.compartment_id))
 						.map((entry) => `${fts}__admission_${entry.partition_id}`);
-					assert(
-						shards.some((shard) =>
-							db.query(`SELECT rowid FROM ${shard} WHERE ${shard} MATCH 'L4' AND rowid=?`).get(Number(row.rowid)),
-						),
-						`${table}: evidence missing from shard`,
+					const indexed = shards.some((shard) =>
+						db.query(`SELECT rowid FROM ${shard} WHERE ${shard} MATCH 'L4' AND rowid=?`).get(Number(row.rowid)),
+					);
+					const sessionText = row.source_kind === "transcript" && row.source_id === null;
+					if (sessionText) assert.equal(row.content, "", `${table}: session text is stored twice`);
+					assert.equal(
+						indexed,
+						!sessionText,
+						sessionText ? `${table}: session text is indexed twice` : `${table}: evidence missing from shard`,
 					);
 				}
 			}
