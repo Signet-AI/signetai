@@ -428,6 +428,12 @@ export async function showStatus(options: { path?: string; json?: boolean }, dep
 			console.log(
 				`    ${icon} Transcript capture ${label}${transcripts.pending > 0 ? chalk.dim(` (${transcripts.pending} pending)`) : ""}${transcripts.failed + transcripts.dead > 0 ? chalk.dim(` (${transcripts.failed + transcripts.dead} failed/dead)`) : ""}${quarantined > 0 ? chalk.dim(` (${quarantined} quarantined)`) : ""}`,
 			);
+			if (transcripts.dead > 0)
+				console.log(
+					chalk.dim(
+						"      Dead captures ran out of attempts. After fixing the cause, run `signet repair queue requeue --tables capture --apply`.",
+					),
+				);
 			if (quarantined > 0)
 				console.log(
 					chalk.dim(

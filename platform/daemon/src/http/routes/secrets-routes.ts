@@ -6,7 +6,6 @@ import {
 	BITWARDEN_SESSION_SECRET,
 	getBitwardenStatus,
 	listBitwardenFolders,
-	migrateLocalSecretsToBitwarden,
 } from "../../secrets/bitwarden.js";
 import { logger } from "../../runtime/logging/logger.js";
 import {
@@ -19,16 +18,14 @@ import type { PluginHostV1 } from "../../plugins/index.js";
 import { getDefaultPluginHost, SIGNET_SECRETS_PLUGIN_ID } from "../../plugins/index.js";
 import { jsonBody } from "../server/request-body";
 import {
-	deleteLocalSecretForMigration,
 	deleteSecret,
 	deleteSecretFromActiveProvider,
 	getActiveSecretProvider,
-	getLocalSecretValue,
 	getSecret,
 	getSecretExecJob,
 	hasSecret,
-	listLocalSecretNames,
 	listSecrets,
+	migrateSecretsToBitwarden,
 	normalizeSecretExecTimeoutMs,
 	putSecret,
 	SecretExecQueueFullError,
@@ -216,22 +213,11 @@ export function registerSecretRoutes(app: Hono, host: PluginHostV1 = getDefaultP
 		try {
 			const body = await readOptionalJsonObject(c);
 			if (!body) return c.json({ error: "Invalid JSON body" }, 400);
-			const session = await getSecret(BITWARDEN_SESSION_SECRET);
 			const folderId = parseOptionalString(body.folderId);
 			const overwrite = parseOptionalBoolean(body.overwrite) ?? false;
 			const dryRun = parseOptionalBoolean(body.dryRun) ?? true;
 			const deleteLocal = parseOptionalBoolean(body.deleteLocal) ?? false;
-			const localNames = listLocalSecretNames({ includeInternal: false });
-			const result = await migrateLocalSecretsToBitwarden({
-				session,
-				localNames,
-				getLocalSecret: getLocalSecretValue,
-				deleteLocalSecret: deleteLocalSecretForMigration,
-				folderId,
-				overwrite,
-				dryRun,
-				deleteLocal,
-			});
+			const result = await migrateSecretsToBitwarden({ folderId, overwrite, dryRun, deleteLocal });
 			return c.json({ success: true, ...result });
 		} catch (e) {
 			const err = e as Error;

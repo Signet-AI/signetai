@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type DbAccessor, closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { createDreamingAgentTools } from "./agent-tools";
 import { runDreamingAgentPass, getDreamingToolCalls } from "../passes/dreaming";
 import { getDbOwnerForAccessor } from "../../db/owner/runtime";
@@ -11,6 +11,7 @@ import { ownerRun, ownerReadOne } from "../../db/owner/sql";
 import { DREAMING_CAPABILITY_IDS, getDreamingCapabilityManifest } from "../operations/capabilities";
 import { MEMORY_HEAD_MAX_TOKENS } from "../head/head";
 import { DEFAULT_DREAMING_POLICIES } from "../passes/policies";
+import { DreamingLiveEventHub } from "../passes/live-events";
 
 describe("dreaming-agent-tools", () => {
 	let dir = "";
@@ -464,33 +465,25 @@ describe("dreaming-agent-tools", () => {
 	}, 30000);
 
 	it("preserves a retry boundary through the Pi capability after a writer failure (#1414)", async () => {
-		const base = getDbAccessor();
-		const enqueue = base.withWriteTxAsync;
-		if (!enqueue) throw new Error("async write API is unavailable");
 		for (let index = 0; index < 25; index += 1) {
 			insertEpisodicMemory(`m-capability-1414-${index}`, `Capability retry evidence ${index}.`);
 		}
-		const owner = await getDbOwnerForAccessor(base);
-		const accessor: DbAccessor = {
-			...base,
-			withWriteTxAsync: async (fn) => {
-				const committed = await ownerReadOne<{ n: number }>(
-					owner,
-					"SELECT COUNT(*) AS n FROM entities WHERE agent_id='owner' AND name LIKE 'Capability retry entity %'",
-					[],
-					{ operation: "test.capability.writer-boundary" },
-				);
-				if (committed?.n === 20) throw new Error("injected capability writer rejection");
-				return enqueue((db) => {
-					const clock = spyOn(performance, "now").mockReturnValue(0);
-					try {
-						return fn(db);
-					} finally {
-						clock.mockRestore();
-					}
-				});
-			},
-		};
+		const accessor = getDbAccessor();
+		const owner = await getDbOwnerForAccessor(accessor);
+		const submit = owner.submit;
+		spyOn(owner, "submit").mockImplementation((request, options) => {
+			if (options.operation !== "dreaming.operations.write") return submit(request, options);
+			const committed = accessor.withReadDb((db) =>
+				db
+					.prepare(
+						"SELECT COUNT(*) AS n FROM entities WHERE agent_id='owner' AND name LIKE 'Capability retry entity %'",
+					)
+					.get(),
+			);
+			if (typeof committed === "object" && committed !== null && "n" in committed && committed.n === 20)
+				throw new Error("injected capability writer rejection");
+			return submit(request, options);
+		});
 		const tools = createDreamingAgentTools({ accessor, agentId: "owner", allowedAgentIds: ["owner"], actor: "owner" });
 		const result = readResult(
 			await findTool(tools, "apply_ontology_ops").execute(
@@ -525,6 +518,129 @@ describe("dreaming-agent-tools", () => {
 		expect((result.items as Array<{ index: number }>).map((item) => item.index)).toEqual(
 			Array.from({ length: 20 }, (_, index) => index),
 		);
+	});
+
+	it("forwards a non-retryable unknown outcome through the Pi capability", async () => {
+		insertEpisodicMemory("m-capability-unknown", "Capability unknown evidence.");
+		const accessor = getDbAccessor();
+		const owner = await getDbOwnerForAccessor(accessor);
+		const submit = owner.submit;
+		spyOn(owner, "submit").mockImplementation((request, options) => {
+			const handle = submit(request, options);
+			if (options.operation !== "dreaming.operations.write" && options.operation !== "dreaming.operations.reconcile")
+				return handle;
+			return {
+				...handle,
+				result: handle.result.then(() => {
+					throw new Error("injected lost owner reply");
+				}),
+			};
+		});
+		const tools = createDreamingAgentTools({ accessor, agentId: "owner", allowedAgentIds: ["owner"], actor: "owner" });
+		const result = readResult(
+			await findTool(tools, "apply_ontology_ops").execute(
+				"call",
+				{
+					agentId: "owner",
+					operations: [
+						{
+							operation: "create_entity",
+							payload: { name: "Capability unknown entity", type: "project" },
+							evidence: [{ source_ref: "memory:m-capability-unknown", quote: "Capability unknown evidence." }],
+						},
+					],
+				},
+				undefined,
+				undefined,
+				{} as never,
+			),
+		);
+
+		expect(result).toMatchObject({ ok: false, retryable: false, outcomeUnknown: [0] });
+	});
+
+	it("returns, stores and publishes the same finalized summary when a write outcome stays unknown", async () => {
+		insertEpisodicMemory("m-unknown-pass", "The pass reply was lost after the write.");
+		const accessor = getDbAccessor();
+		const owner = await getDbOwnerForAccessor(accessor);
+		const submit = owner.submit;
+		const spy = spyOn(owner, "submit").mockImplementation((request, options) => {
+			const handle = submit(request, options);
+			if (options.operation !== "dreaming.operations.write" && options.operation !== "dreaming.operations.reconcile")
+				return handle;
+			return {
+				...handle,
+				result: handle.result.then(() => {
+					throw new Error("injected lost owner reply");
+				}),
+			};
+		});
+		const hub = new DreamingLiveEventHub();
+		let passId = "";
+		let result: Awaited<ReturnType<typeof runDreamingAgentPass>>;
+		try {
+			result = await runDreamingAgentPass(
+				accessor,
+				{
+					async run(input) {
+						passId = input.passId;
+						const applied = readResult(
+							await findTool(input.tools, "apply_ontology_ops").execute(
+								"apply_ontology_ops",
+								{
+									agentId: "owner",
+									operations: [
+										{
+											operation: "create_entity",
+											payload: { name: "Lost reply entity", type: "project" },
+											evidence: [
+												{ source_ref: "memory:m-unknown-pass", quote: "The pass reply was lost after the write." },
+											],
+										},
+									],
+								},
+								undefined,
+								undefined,
+								{} as never,
+							),
+						);
+						expect(applied).toMatchObject({ ok: false, retryable: false, outcomeUnknown: [0] });
+						return { summary: "Filed one entity." };
+					},
+				},
+				{
+					tokenThreshold: 100000,
+					maxInterval: 3600000,
+					maxInputTokens: 32000,
+					maxOutputTokens: 16000,
+					timeout: 30000,
+					backfillOnFirstRun: true,
+					policies: DEFAULT_DREAMING_POLICIES,
+				},
+				dir,
+				"owner",
+				["owner"],
+				"incremental",
+				undefined,
+				undefined,
+				{ hub },
+			);
+		} finally {
+			spy.mockRestore();
+		}
+
+		const stored = await ownerReadOne<{ summary: string }>(
+			owner,
+			"SELECT summary FROM dreaming_passes WHERE id = ?",
+			[passId],
+			{ operation: "test.pass-summary", lane: "read", deadlineMs: 10000 },
+		);
+		expect(result.summary).toContain("1 ontology operation(s) were not confirmed applied");
+		expect(stored?.summary).toBe(result.summary);
+		const snapshot = hub.getSnapshot(passId);
+		expect(snapshot?.summary).toBe(result.summary);
+		const replay = hub.subscribe(passId, 0, () => {})?.replay ?? [];
+		expect(replay.find((event) => event.type === "pass_completed")?.data).toMatchObject({ summary: result.summary });
 	});
 
 	it("isolates reads by agentId: search_entities only returns the caller's entities", async () => {

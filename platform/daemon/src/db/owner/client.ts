@@ -172,7 +172,10 @@ export class DbOwnerRetiredError extends DbOwnerError {
 }
 
 export class DbOwnerCancelledError extends DbOwnerError {
-	constructor(jobId: string) {
+	constructor(
+		jobId: string,
+		readonly notApplied: boolean,
+	) {
 		super("DB_OWNER_CANCELLED", `DB owner job ${jobId} was cancelled`);
 		this.name = "DbOwnerCancelledError";
 	}
@@ -804,7 +807,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 			} else if (event.outcome === "completed") {
 				job.resolve(event.result as never);
 			} else if (event.outcome === "cancelled") {
-				job.reject(new DbOwnerCancelledError(event.jobId));
+				job.reject(new DbOwnerCancelledError(event.jobId, false));
 			} else if (event.outcome === "timed_out") {
 				job.reject(new DbOwnerDeadlineError(event.jobId));
 			} else {
@@ -1248,7 +1251,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 			}
 			if (!job.settled) {
 				job.settled = true;
-				job.reject(new DbOwnerCancelledError(jobId));
+				job.reject(new DbOwnerCancelledError(jobId, !dispatched));
 			}
 		});
 		if (state === "ready" && child !== null) void write(child, { type: "cancel", jobId }).catch(() => {});

@@ -185,7 +185,7 @@ describe("compiled native Dreaming finalization", () => {
 				type: "result",
 				jobId: "native-dreaming-finalize",
 				outcome: "completed",
-				result: null,
+				result: "native smoke",
 			});
 
 			submit("native-dreaming-finalize-readback", "read", {

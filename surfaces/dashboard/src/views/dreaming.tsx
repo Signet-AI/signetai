@@ -5,7 +5,7 @@ import { MarkdownSummary, markdownSummaryPreview } from "@/components/dreams/sum
 import { PageHeading, SectionAction, SectionHeading, StatusLabel } from "@/components/dashboard/heading";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { type DreamPass, type DreamToolCall, api } from "@/lib/api";
+import { type DreamInferenceTarget, type DreamPass, type DreamToolCall, api } from "@/lib/api";
 import { NotPermitted } from "@/components/shell/not-permitted";
 import { useCan } from "@/lib/session";
 import { useAsync } from "@/lib/use-async";
@@ -30,6 +30,22 @@ function fmtTokens(n: number | null | undefined): string {
 function fmtCost(n: number | null | undefined): string {
 	if (n === null || n === undefined) return "—";
 	return `$${n.toFixed(4)}`;
+}
+
+function targetState(target: DreamInferenceTarget, passStatus: DreamPass["status"]): string | null {
+	if (target.running) return passStatus === "running" ? "running" : "interrupted";
+	return target.ok ? null : "failed";
+}
+
+function fmtServedBy(pass: DreamPass): string | null {
+	if (!pass.inferenceTargets?.length) return null;
+	return pass.inferenceTargets
+		.map((target) => {
+			const account = [target.account, target.kind].filter((part) => part !== null).join(" ");
+			const detail = [account, targetState(target, pass.status)].filter((part) => part).join(", ");
+			return detail ? `${target.targetRef} (${detail})` : target.targetRef;
+		})
+		.join(" → ");
 }
 
 function fmtDuration(ms: number): string {
@@ -391,6 +407,7 @@ function PassDetailDialog({ pass, onClose }: { pass: DreamPass; onClose: () => v
 		intervalMs: pass.status === "running" ? 2500 : undefined,
 	});
 	const items = tools.data?.items ?? [];
+	const servedBy = fmtServedBy(pass);
 	const nameMap = useMemo(() => {
 		const m = new Map<string, string>();
 		for (const t of items) {
@@ -473,6 +490,7 @@ function PassDetailDialog({ pass, onClose }: { pass: DreamPass; onClose: () => v
 							{" "}
 							· mutations {pass.mutationsApplied ?? 0}a/{pass.mutationsSkipped ?? 0}s/{pass.mutationsFailed ?? 0}f
 						</span>
+						{servedBy && <div>served by {servedBy}</div>}
 					</div>
 				</div>
 			</DialogContent>

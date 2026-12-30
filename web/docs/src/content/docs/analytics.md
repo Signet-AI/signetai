@@ -127,7 +127,7 @@ Sent by the daemon after opt-in:
 - `pipeline.embedding`: embedding provider, tokens, and cost.
 - `pipeline.error`: failure stage and code.
 - `pipeline.operation`: one summary per logical pipeline operation.
-- `dreaming.pass`: outcome, provider, tokens, cost, and cache counts for each Dreaming pass.
+- `dreaming.pass`: outcome, provider, tokens, billed cost, and cache counts for each Dreaming pass, including failed passes.
 - `recall.attempted`, `recall.outcome`, `recall.performed`: recall surface, result counts, latency, and delivery outcome.
 - `source.lifecycle`: source connect, index, readiness, and freshness milestones, with a hashed source key and bucketed values.
 - `inference.route`, `inference.execute`, `inference.stream`, `inference.fallback`: routing decisions and outcomes.

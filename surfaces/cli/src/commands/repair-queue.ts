@@ -36,11 +36,11 @@ export function registerRepairQueueCommands(program: Command, deps: RepairQueueD
 
 	queue
 		.command("requeue")
-		.description("Reset dead jobs and quarantined transcript captures to pending (default: dry-run)")
+		.description("Reset dead jobs and dead or quarantined transcript captures to pending (default: dry-run)")
 		.option("--ids <list>", "comma-separated ids to requeue")
 		.option(
 			"--tables <list>",
-			"memory|capture|summary (capture retries quarantined transcript captures; summary is retired; default: memory)",
+			"memory|capture|summary (capture retries dead and quarantined transcript captures; summary is retired; default: memory)",
 		)
 		.option("--older-than <duration>", "e.g. 7d, 12h, 30m, 60000ms")
 		.option("--error-pattern <pattern>", "LIKE %pattern% over error column")

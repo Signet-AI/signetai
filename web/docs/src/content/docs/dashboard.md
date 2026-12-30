@@ -100,7 +100,7 @@ Leaving the Memory page, reloading, or choosing **New chat** ends the conversati
 
 Dreams is for admins. It shows whether a pass is **Running** or **Idle**, the latest reflection, recent passes, and the tool calls of the current or latest pass. **Run a pass** starts an incremental pass.
 
-Select a pass to see its summary or error, the changes it proposed, its tool calls, and its token use and cost. See [Dreaming](/pipeline/extraction-decisions/) for what passes do.
+Select a pass to see its summary or error, the changes it proposed, its tool calls, its token use and billed cost, and the inference targets that served it. A pass on a subscription account, such as a ChatGPT sign-in, costs `$0.0000`. See [Dreaming](/pipeline/extraction-decisions/) for what passes do.
 
 ## Skills
 

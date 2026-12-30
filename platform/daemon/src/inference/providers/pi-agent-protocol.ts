@@ -49,6 +49,11 @@ export type PiAgentWorkerResponse =
 			readonly params: unknown;
 	  }
 	| {
+			readonly type: "usage";
+			readonly stats: SessionStats;
+			readonly usages: readonly Usage[];
+	  }
+	| {
 			readonly type: "complete";
 			readonly stats: SessionStats;
 			readonly usages: readonly Usage[];

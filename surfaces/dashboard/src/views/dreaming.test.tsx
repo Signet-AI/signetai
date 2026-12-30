@@ -44,6 +44,25 @@ const DREAM_STATUS = {
 			tokensCacheRead: 0,
 			tokensCacheWrite: 0,
 			tokensCost: 0,
+			inferenceTargets: [
+				{
+					targetRef: "chatgpt-dreaming/default",
+					account: "chatgpt",
+					kind: "subscription_session",
+					ok: true,
+					tokens: 100,
+					cost: 0,
+				},
+				{
+					targetRef: "paid/default",
+					account: "openai-key",
+					kind: "api",
+					ok: false,
+					running: true as const,
+					tokens: 0,
+					cost: 0,
+				},
+			],
 			mutationsApplied: 1,
 			mutationsSkipped: 0,
 			mutationsFailed: 0,
@@ -136,6 +155,8 @@ describe("dreaming summary layout", () => {
 			const dialog = document.querySelector('[role="dialog"]');
 			expect(dialog?.textContent).toContain("attention_list");
 			expect(dialog?.textContent).toContain("Policy — custom 5be07c19");
+			expect(dialog?.textContent).toContain("served by chatgpt-dreaming/default (chatgpt subscription_session)");
+			expect(dialog?.textContent).toContain("paid/default (openai-key api, interrupted)");
 			expect(dialog?.textContent).not.toContain("File decisions only.");
 			const show = Array.from(dialog?.querySelectorAll("button") ?? []).find(
 				(button) => button.textContent === "show policy",

@@ -89,6 +89,20 @@ it("reaches a repaired source after an unchanged prefix without exceeding the ba
 	});
 });
 
+it("does not reject evidence for writes whose outcome is unknown or that were never attempted", () => {
+	const operations = [
+		{ evidence: [{ source_ref: "artifact:same", quote: "repaired" }] },
+		{ evidence: [{ source_ref: "artifact:same", quote: "repaired" }] },
+	];
+	const unknown = { ok: false, items: [], retryable: false, outcomeUnknown: [0] };
+	const suffix = { ok: false, items: [{ index: 0, ok: true }], retryable: true, retryFrom: 1 };
+	expect(collectRejectedDreamingEvidenceInDb(db, "alice", unknown, operations, "pass-null")).toEqual([]);
+	expect(collectRejectedDreamingEvidenceInDb(db, "alice", suffix, operations, "pass-null")).toEqual([]);
+	expect(
+		collectRejectedDreamingEvidenceInDb(db, "alice", { ok: false, items: [] }, operations, "pass-null"),
+	).toHaveLength(1);
+});
+
 it("treats hidden failed evidence as missing and derives write fingerprints from pass-readable sources", () => {
 	db.exec("UPDATE memory_artifacts SET compartment_id=1");
 	const operations = [{ evidence: [{ source_ref: "artifact:same", quote: "repaired" }] }];

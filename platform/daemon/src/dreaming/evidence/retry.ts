@@ -122,7 +122,8 @@ function rejectedIndexes(
 	operations: readonly Pick<DreamingOperationRequest, "evidence">[],
 ): ReadonlySet<number> {
 	const indexes = result.items.filter((item) => !item.ok).map((item) => item.index);
-	return new Set(indexes.length > 0 ? indexes : result.ok ? [] : operations.map((_operation, index) => index));
+	const requestRejected = !result.ok && result.items.length === 0 && result.retryable === undefined;
+	return new Set(indexes.length === 0 && requestRejected ? operations.map((_operation, index) => index) : indexes);
 }
 
 export function collectRejectedDreamingEvidenceInDb(
@@ -378,6 +379,7 @@ export async function autoRequeueRepairedDreamingEvidence(
 	accessor: DbAccessor,
 	policy: DreamingEvidenceRetryPolicy,
 	nowMs = Date.now(),
+	budget?: { readonly deadlineMs: number; readonly signal: AbortSignal },
 ): Promise<number> {
 	const cooldownMs = Math.max(0, Math.floor(policy.cooldownMs));
 	const hourlyBudget = Math.max(0, Math.floor(policy.hourlyBudget));
@@ -392,10 +394,11 @@ export async function autoRequeueRepairedDreamingEvidence(
 					operation: "dreaming.evidence.requeue",
 					lane: "write",
 					workloadClass: "foreground",
-					deadlineMs: 30_000,
+					deadlineMs: Math.max(1, Math.min(30_000, budget?.deadlineMs ?? 30_000)),
 					estimatedWorkUnits: 500,
 				},
 			);
+			budget?.signal.addEventListener("abort", () => handle.cancel(), { once: true });
 			return await handle.result;
 		},
 		runInline: ({ write }) => write((db) => autoRequeueRepairedDreamingEvidenceInDb(db, boundedPolicy, nowMs)),

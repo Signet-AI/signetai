@@ -4,7 +4,7 @@ import { detachHookUploadSessionBatchInTx, purgeHookUploadSessionBatchInTx } fro
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 
-import { dirname, join } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { resolveWorkspaceLayout, redactCredentials } from "@signet/core";
 import {
 	evidenceCompartmentInTx,
@@ -36,7 +36,9 @@ import { redactTranscriptFileBatch, removeTranscriptDeletionTemp, type Transcrip
 import type {
 	TranscriptBypass,
 	TranscriptCaptureInput,
+	RetainedUnattributedFile,
 	TranscriptDeleteInput,
+	TranscriptDeleteOutcome,
 	TranscriptDeleteResult,
 	TranscriptLifecycleInput,
 	TranscriptLifecycleResult,
@@ -53,6 +55,7 @@ import { txForgetMemory } from "../../memory/transactions";
 import { writeTranscriptAudit } from "./audit";
 import { redactSessionTranscriptUploadBatchInTx } from "../import/commit";
 import {
+	CanonicalTranscriptReadError,
 	canonicalTranscriptPath,
 	digestTranscriptTurns,
 	legacyTranscriptTurns,
@@ -367,6 +370,8 @@ interface CanonicalBackfillRetry {
 interface CanonicalBackfillGap {
 	readonly markdownFailures?: number;
 	readonly databaseOk?: boolean;
+	readonly blockedHarnesses?: number;
+	readonly skipped?: Readonly<Record<string, number>>;
 	readonly markerWritten?: boolean;
 	readonly threw?: boolean;
 }
@@ -566,13 +571,15 @@ function deletionCounts(value: string): Record<string, number> {
 
 function deletionResult(
 	row: TranscriptDeletionRow,
-): Extract<TranscriptDeleteResult, { readonly status: "complete" | "pending" }> {
+): Extract<TranscriptDeleteOutcome, { readonly status: "complete" | "pending" }> {
 	const counts = deletionCounts(row.counts);
 	return {
 		status: row.phase === "complete" ? "complete" : "pending",
 		lifecycleIntentSeq: row.lifecycle_intent_seq,
 		counts,
 		retainedPinned: counts.retainedPinned ?? 0,
+		retainedUnattributed: counts.retainedUnattributed ?? 0,
+		retainedUnattributedBytes: counts.retainedUnattributedBytes ?? 0,
 		generation: row.receipt_generation,
 		bypassed: row.blocked === 1 && row.ended === 0,
 	};
@@ -621,7 +628,7 @@ export function deleteSessionTranscriptInTx(
 	input: TranscriptDeleteInput,
 	basePath: string,
 	deadlineAt: number,
-): TranscriptDeleteResult {
+): TranscriptDeleteOutcome {
 	const keys = sessionKeyForms(input.sessionKey);
 	const memoryRead = input.readScope ? readScopeSql("m", input.readScope) : { sql: "", args: [] };
 	const evidenceRead = (alias: string) =>
@@ -646,6 +653,11 @@ export function deleteSessionTranscriptInTx(
 	const generation = previous?.generation ?? 1;
 	if (input.generation !== undefined && input.generation !== generation) return { status: "conflict", generation };
 	const scope = [input.agentId, input.sessionKey, generation];
+	const queueFile = (path: string): void => {
+		db.prepare(
+			"INSERT OR IGNORE INTO session_transcript_delete_files (agent_id,session_key,generation,path) VALUES (?,?,?,?)",
+		).run(...scope, resolve(basePath, path.split("#")[0] ?? path));
+	};
 	if (previous?.receipt_generation !== generation) {
 		const counts = { transcripts: Number(Boolean(stored)) };
 		db.prepare("DELETE FROM session_extract_cursors WHERE agent_id = ? AND session_key IN (?,?)").run(
@@ -681,9 +693,7 @@ export function deleteSessionTranscriptInTx(
 		for (const path of new Set(
 			storedRows.map((stored) => canonicalTranscriptPath(basePath, stored.harness ?? "unknown")),
 		)) {
-			db.prepare(
-				"INSERT OR IGNORE INTO session_transcript_delete_files (agent_id,session_key,generation,path) VALUES (?,?,?,?)",
-			).run(...scope, path);
+			queueFile(path);
 			db.prepare(
 				"INSERT OR IGNORE INTO session_transcript_deleted_prefixes (agent_id,session_key,generation,origin,record_count,record_hash) VALUES (?,?,?,?,?,?)",
 			).run(...scope, path, 0, transcriptPrefix([]));
@@ -720,10 +730,7 @@ export function deleteSessionTranscriptInTx(
 				db.prepare(
 					"INSERT OR IGNORE INTO session_transcript_deleted_sources (agent_id,session_key,generation,kind,id) VALUES (?,?,?,?,?)",
 				).run(...scope, kind, source.id);
-				if (kind === "artifact")
-					db.prepare(
-						"INSERT OR IGNORE INTO session_transcript_delete_files (agent_id,session_key,generation,path) VALUES (?,?,?,?)",
-					).run(...scope, source.id.split("#")[0]);
+				if (kind === "artifact") queueFile(source.id);
 			}
 			budget -= sources.length;
 			if (budget === 0) break;
@@ -904,11 +911,7 @@ export function deleteSessionTranscriptInTx(
 			db,
 			"DELETE FROM transcript_capture_jobs WHERE id IN (SELECT id FROM transcript_capture_jobs WHERE agent_id = ? AND session_key IN (?,?) LIMIT ?) RETURNING audit_path",
 		).all(input.agentId, ...keys, budget);
-		for (const job of jobs)
-			if (job.audit_path)
-				db.prepare(
-					"INSERT OR IGNORE INTO session_transcript_delete_files (agent_id,session_key,generation,path) VALUES (?,?,?,?)",
-				).run(...scope, job.audit_path);
+		for (const job of jobs) if (job.audit_path) queueFile(job.audit_path);
 		add("captureJobs", jobs.length);
 		budget -= jobs.length;
 		for (const [key, table, column] of [
@@ -932,9 +935,7 @@ export function deleteSessionTranscriptInTx(
 			budget -= items.length;
 		}
 		if (budget > 0) {
-			db.prepare(
-				"INSERT OR IGNORE INTO session_transcript_delete_files (agent_id,session_key,generation,path) VALUES (?,?,?,?)",
-			).run(...scope, canonicalTranscriptPath(basePath, row.harness ?? "unknown"));
+			queueFile(canonicalTranscriptPath(basePath, row.harness ?? "unknown"));
 			phase = "files";
 		}
 	}
@@ -977,7 +978,36 @@ function fileCheckpoint(value: string | null): TranscriptFileCheckpoint | null {
 		line: "line" in parsed && typeof parsed.line === "string" ? parsed.line : null,
 		prefixCount: "prefixCount" in parsed && typeof parsed.prefixCount === "number" ? parsed.prefixCount : 0,
 		prefixHash: "prefixHash" in parsed && typeof parsed.prefixHash === "string" ? parsed.prefixHash : "0".repeat(64),
+		retained: "retained" in parsed && typeof parsed.retained === "number" ? parsed.retained : 0,
+		retainedBytes: "retainedBytes" in parsed && typeof parsed.retainedBytes === "number" ? parsed.retainedBytes : 0,
+		window: "window" in parsed && typeof parsed.window === "string" ? parsed.window : "",
+		size: "size" in parsed && typeof parsed.size === "number" ? parsed.size : 0,
 	};
+}
+
+function retainedUnattributedFiles(
+	db: WriteDb,
+	basePath: string,
+	agentId: string,
+	sessionKey: string,
+	generation: number,
+): readonly RetainedUnattributedFile[] {
+	return prepareTypedStatement<{ path: string; checkpoint: string | null }>(
+		db,
+		"SELECT path,checkpoint FROM session_transcript_delete_files WHERE agent_id = ? AND session_key = ? AND generation = ? AND done = 1 ORDER BY path",
+	)
+		.all(agentId, sessionKey, generation)
+		.flatMap((file) => {
+			const checkpoint = fileCheckpoint(file.checkpoint);
+			if (!checkpoint) return [];
+			return [
+				{
+					path: relative(basePath, resolve(basePath, file.path)),
+					units: checkpoint.retained,
+					bytes: checkpoint.retainedBytes,
+				},
+			];
+		});
 }
 
 export async function deleteSessionTranscriptOwned(
@@ -987,6 +1017,27 @@ export async function deleteSessionTranscriptOwned(
 	transact: <T>(operation: () => T) => T | Promise<T>,
 	deadlineAt: number,
 ): Promise<TranscriptDeleteResult> {
+	const result = await deleteSessionTranscriptRun(db, request, basePath, transact, deadlineAt);
+	if (result.status === "not_found" || result.status === "conflict") return result;
+	return {
+		...result,
+		retainedUnattributedFiles: retainedUnattributedFiles(
+			db,
+			basePath,
+			request.agentId,
+			sessionKeyForms(request.sessionKey)[0],
+			result.generation,
+		),
+	};
+}
+
+async function deleteSessionTranscriptRun(
+	db: WriteDb,
+	request: TranscriptDeleteInput,
+	basePath: string,
+	transact: <T>(operation: () => T) => T | Promise<T>,
+	deadlineAt: number,
+): Promise<TranscriptDeleteOutcome> {
 	const keys = sessionKeyForms(request.sessionKey);
 	const input = { ...request, sessionKey: keys[0] };
 	const admitted = await transact(() => deleteSessionTranscriptInTx(db, input, basePath, deadlineAt));
@@ -1148,6 +1199,12 @@ export async function deleteSessionTranscriptOwned(
 					const counts = deletionCounts(row.counts);
 					counts.records = (counts.records ?? 0) + (result.checkpoint?.records ?? 0);
 					counts.filePathsCleaned = (counts.filePathsCleaned ?? 0) + 1;
+					const retained = result.checkpoint?.retained ?? 0;
+					if (retained > 0) {
+						counts.retainedUnattributed = (counts.retainedUnattributed ?? 0) + retained;
+						counts.retainedUnattributedBytes =
+							(counts.retainedUnattributedBytes ?? 0) + (result.checkpoint?.retainedBytes ?? 0);
+					}
 					db.prepare("UPDATE session_transcript_deletions SET counts = ? WHERE agent_id = ? AND session_key = ?").run(
 						JSON.stringify(counts),
 						input.agentId,
@@ -1196,21 +1253,45 @@ export interface SessionTranscriptUpsertOptions {
 	readonly signal?: AbortSignal;
 }
 
-interface BackfillSeen {
-	readonly classification: TranscriptSessionKeyClassification;
+type BackfillSeen =
+	| { readonly ok: true; readonly classification: TranscriptSessionKeyClassification }
+	| { readonly ok: false };
+
+interface BackfillSeenReader {
+	readonly get: (harness: string) => Promise<BackfillSeen>;
+	readonly blocked: () => number;
 }
 
-function createBackfillSeenReader(basePath: string, agentId?: string): (harness: string) => Promise<BackfillSeen> {
+function createBackfillSeenReader(basePath: string, agentId?: string): BackfillSeenReader {
 	const seen = new Map<string, Promise<BackfillSeen>>();
-	return (harness: string) => {
-		const key = sanitizeHarnessPath(harness);
-		const existing = seen.get(key);
-		if (existing) return existing;
-		const loaded = readCanonicalTranscriptSessionKeys({ basePath, harness, agentId }).then((classification) => ({
-			classification,
-		}));
-		seen.set(key, loaded);
-		return loaded;
+	let blocked = 0;
+	const load = async (harness: string): Promise<BackfillSeen> => {
+		const path = canonicalTranscriptPath(basePath, harness);
+		try {
+			return { ok: true, classification: await readCanonicalTranscriptSessionKeys({ basePath, harness, agentId }) };
+		} catch (error) {
+			blocked++;
+			logger.warn("transcripts", "Canonical transcript unreadable; backfill blocked", {
+				harness,
+				path,
+				...(error instanceof CanonicalTranscriptReadError
+					? { line: error.line, reason: error.reason }
+					: { reason: "read_failed" }),
+				error: error instanceof Error ? error.message : String(error),
+			});
+			return { ok: false };
+		}
+	};
+	return {
+		get: (harness) => {
+			const key = sanitizeHarnessPath(harness);
+			const existing = seen.get(key);
+			if (existing) return existing;
+			const loaded = load(key);
+			seen.set(key, loaded);
+			return loaded;
+		},
+		blocked: () => blocked,
 	};
 }
 
@@ -1302,13 +1383,22 @@ function parseArtifactFrontmatter(content: string): { frontmatter: Record<string
 	return { frontmatter, body: text.slice(end + 5) };
 }
 
+interface MarkdownBackfillResult {
+	readonly failures: number;
+	readonly skipped: Readonly<Record<string, number>>;
+}
+
 async function backfillMarkdownTranscriptArtifacts(
 	basePath: string,
 	agentId: string | undefined,
-	getSeen: (harness: string) => Promise<BackfillSeen>,
-): Promise<number> {
+	seen: BackfillSeenReader,
+): Promise<MarkdownBackfillResult> {
 	const memoryDir = resolveWorkspaceLayout(basePath).transcripts;
-	if (!existsSync(memoryDir)) return 0;
+	const skipped: Record<string, number> = {};
+	if (!existsSync(memoryDir)) return { failures: 0, skipped };
+	const skip = (reason: string): void => {
+		skipped[reason] = (skipped[reason] ?? 0) + 1;
+	};
 	let failures = 0;
 	const liveOnlyReplacements = new Map<
 		string,
@@ -1319,8 +1409,19 @@ async function backfillMarkdownTranscriptArtifacts(
 		const path = join(memoryDir, name);
 		try {
 			const parsed = parseArtifactFrontmatter(readFileSync(path, "utf8"));
-			if (parsed?.frontmatter.kind !== "transcript") continue;
-			const rowAgentId = parsed.frontmatter.agent_id || "default";
+			if (!parsed) {
+				skip("no_frontmatter");
+				continue;
+			}
+			if (parsed.frontmatter.kind !== "transcript") {
+				skip("not_transcript");
+				continue;
+			}
+			const rowAgentId = parsed.frontmatter.agent_id?.trim();
+			if (!rowAgentId) {
+				skip("missing_agent_id");
+				continue;
+			}
 			if (agentId && rowAgentId !== agentId) continue;
 			const harness = parsed.frontmatter.harness || "unknown";
 			const input = {
@@ -1335,7 +1436,12 @@ async function backfillMarkdownTranscriptArtifacts(
 				sourcePath: `memory/${name}`,
 				transcript: parsed.body,
 			};
-			const { classification } = await getSeen(harness);
+			const loaded = await seen.get(harness);
+			if (!loaded.ok) {
+				skip("canonical_unreadable");
+				continue;
+			}
+			const { classification } = loaded;
 			const key = sessionSeqCacheKey(input);
 			if (classification.canonicalKeys.has(key)) {
 				if (diagnoseCompletedMismatch(classification, key, input)) failures++;
@@ -1381,10 +1487,11 @@ async function backfillMarkdownTranscriptArtifacts(
 				kind: "promotion",
 				input: { basePath, agentId: first.identity.agentId, harness, sessionKey: null, replacements: entries },
 			});
-			const { classification } = await getSeen(harness);
+			const loaded = await seen.get(harness);
+			if (!loaded.ok) continue;
 			for (const key of admitted) {
 				const replacement = replacements.get(key);
-				if (replacement) markBackfillCanonical(classification, key, replacement.transcript);
+				if (replacement) markBackfillCanonical(loaded.classification, key, replacement.transcript);
 			}
 		} catch (error) {
 			failures++;
@@ -1395,13 +1502,13 @@ async function backfillMarkdownTranscriptArtifacts(
 			});
 		}
 	}
-	return failures;
+	return { failures, skipped };
 }
 
 async function backfillDatabaseTranscripts(
 	basePath: string,
 	agentId: string | undefined,
-	getSeen: (harness: string) => Promise<BackfillSeen>,
+	seen: BackfillSeenReader,
 ): Promise<boolean> {
 	if (!tableExists("session_transcripts")) return true;
 	const PAGE_SIZE = 100;
@@ -1453,7 +1560,9 @@ async function backfillDatabaseTranscripts(
 					sourceFormat: "db" as const,
 					transcript: row.content,
 				};
-				const { classification } = await getSeen(harness);
+				const loaded = await seen.get(harness);
+				if (!loaded.ok) continue;
+				const { classification } = loaded;
 				const key = sessionSeqCacheKey(input);
 				if (classification.canonicalKeys.has(key)) {
 					if (diagnoseCompletedMismatch(classification, key, input)) mismatches++;
@@ -1491,10 +1600,11 @@ async function backfillDatabaseTranscripts(
 				kind: "promotion",
 				input: { basePath, agentId: first.identity.agentId, harness, sessionKey: null, replacements: entries },
 			});
-			const { classification } = await getSeen(harness);
+			const loaded = await seen.get(harness);
+			if (!loaded.ok) continue;
 			for (const key of admitted) {
 				const replacement = replacements.get(key);
-				if (replacement) markBackfillCanonical(classification, key, replacement.transcript);
+				if (replacement) markBackfillCanonical(loaded.classification, key, replacement.transcript);
 			}
 		}
 	} catch (error) {
@@ -1582,10 +1692,17 @@ async function backfillCanonicalTranscriptHistory(
 	const markerPath = getMarkerPath(basePath, agentId);
 	if (existsSync(markerPath) && markerMatches(markerPath, agentId)) return null;
 
-	const getSeen = createBackfillSeenReader(basePath, agentId);
-	const markdownFailures = await backfillMarkdownTranscriptArtifacts(basePath, agentId, getSeen);
-	const databaseOk = await backfillDatabaseTranscripts(basePath, agentId, getSeen);
-	if (markdownFailures > 0 || !databaseOk) return { markdownFailures, databaseOk };
+	const seen = createBackfillSeenReader(basePath, agentId);
+	const markdown = await backfillMarkdownTranscriptArtifacts(basePath, agentId, seen);
+	const databaseOk = await backfillDatabaseTranscripts(basePath, agentId, seen);
+	const blockedHarnesses = seen.blocked();
+	if (markdown.failures > 0 || !databaseOk || blockedHarnesses > 0)
+		return { markdownFailures: markdown.failures, databaseOk, blockedHarnesses, skipped: markdown.skipped };
+	if (Object.keys(markdown.skipped).length > 0)
+		logger.warn("transcripts", "Markdown transcript artifacts skipped", {
+			agentId: agentId ?? "*",
+			skipped: markdown.skipped,
+		});
 	return writeMarker(markerPath, agentId) ? null : { markerWritten: false };
 }
 

@@ -254,7 +254,7 @@ returns the response in the table above.
 | `pipelineV2` | The resolved `memory.pipelineV2` config block. |
 | `telemetryDisabledByEnv` | Boolean. |
 | `pipeline.queue` | Queue counts for `memory` and `summary` (`pending`, `leased`, `completed`, `failed`, `dead`, `oldestAgeSec`, `oldestDeadAgeSec`, `lastError`, `completeness`). Zero counts with `completeness: "unknown"` are not verified zeros. Use [`GET /api/diagnostics/queue`](#get-apidiagnosticsqueue) for counted values. |
-| `pipeline.dreaming` | The latest periodic Dreaming scheduler decision, or `null` before the worker starts. |
+| `pipeline.dreaming` | The latest periodic Dreaming scheduler decision, or `null` before the worker starts. `scanFailures` (agents whose recent attention scans failed) appears only for the local operator. |
 | `dreaming` | `{ enabled, workerRunning, blockedBy }`. `blockedBy` is `disabled` (`memory.pipelineV2.enabled` is `false`), `paused`, `frozen`, `no_provider` (the scheduler reported `inference_unavailable`), or `null`. |
 | `providerResolution` | Provider resolution per workload. |
 | `logging` | `{ logDir, logFile }`. |
@@ -394,7 +394,7 @@ In organization mode returns `403` with `reason: "org_policy"`.
 | `action` | string, required | `requeue`, `cancel`, or `prune`. |
 | `dryRun` | boolean | Default `true`. Only `false` applies changes. |
 | `ids` | string[] | Limit to these job IDs: 1–500 non-empty strings. An empty array returns `400`; omit the field to select every matching job. |
-| `tables` | string[] | `memory` and/or `capture`; default `memory`. An empty array or unknown value returns `400`. `capture` applies to `requeue` only: it returns `quarantined` transcript captures to `pending` with a fresh attempt budget. `summary` is retired and returns `410`. |
+| `tables` | string[] | `memory` and/or `capture`; default `memory`. An empty array or unknown value returns `400`. `capture` applies to `requeue` only: it returns `dead` and `quarantined` transcript captures to `pending` with a fresh attempt budget, and clears `captureFailed` on a dead capture's hook receipts. `summary` is retired and returns `410`. |
 | `olderThanMs` | positive integer | Only rows created more than this long ago. Default 30 days for `cancel`. `prune` ignores it and uses `retentionMs`. For captures, compared with the capture's last update time. |
 | `errorPattern` | string | Non-empty SQL `LIKE` pattern matched anywhere in the job error; `%` and `_` are wildcards. |
 | `retentionMs` | positive integer | `prune` age window; default 90 days. |

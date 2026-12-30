@@ -1171,7 +1171,7 @@ function countWaitingCapturesInDb(db: WriteDb, input: CaptureCountInput & { read
 		).get(olderThan, agentId, agentId, ...readable.args)?.count ?? 0
 	);
 }
-export interface QuarantinedCaptureFilter {
+export interface CaptureRequeueFilter {
 	readonly dryRun: boolean;
 	readonly maxBatch: number;
 	readonly ids?: readonly string[];
@@ -1181,12 +1181,12 @@ export interface QuarantinedCaptureFilter {
 	readonly errorPattern?: string;
 	readonly readScope?: ReadScope;
 }
-export function requeueQuarantinedCapturesInTx(
+export function requeueCapturesInTx(
 	db: WriteDb,
-	filter: QuarantinedCaptureFilter,
+	filter: CaptureRequeueFilter,
 	at: string,
 ): { readonly affected: number; readonly preview: readonly string[]; readonly totalMatching: number } {
-	const where = `status = 'quarantined'
+	const where = `status IN ('quarantined','dead')
 		AND (? IS NULL OR agent_id = ?)
 		AND (? IS NULL OR id IN (SELECT value FROM json_each(?)))
 		AND (? IS NULL OR project IN (SELECT value FROM json_each(?)))
@@ -1220,11 +1220,16 @@ export function requeueQuarantinedCapturesInTx(
 		.all(...params, filter.maxBatch)
 		.map((row) => row.id);
 	if (filter.dryRun || selected.length === 0) return { affected: 0, preview: selected, totalMatching };
-	const affected = prepareTypedStatement<{ id: string }>(
+	const requeued = prepareTypedStatement<{ id: string; agent_id: string }>(
 		db,
-		"UPDATE transcript_capture_jobs SET status = 'pending', attempts = 0, error = NULL, updated_at = ? WHERE status = 'quarantined' AND id IN (SELECT value FROM json_each(?)) RETURNING id",
-	).all(at, JSON.stringify(selected)).length;
-	return { affected, preview: [], totalMatching };
+		"UPDATE transcript_capture_jobs SET status = 'pending', attempts = 0, error = NULL, updated_at = ? WHERE status IN ('quarantined','dead') AND id IN (SELECT value FROM json_each(?)) RETURNING id, agent_id",
+	).all(at, JSON.stringify(selected));
+	for (const job of requeued)
+		for (const table of ["hook_transcript_receipts", "hook_transcript_uploads"] as const)
+			db.prepare(
+				`UPDATE ${table} SET result_json = json_remove(json_set(result_json,'$.queued',json('true')),'$.captureFailed') WHERE agent_id = ? AND json_extract(result_json,'$.transcriptCaptureJobId') = ? AND json_extract(result_json,'$.captureFailed') = 1`,
+			).run(job.agent_id, job.id);
+	return { affected: requeued.length, preview: [], totalMatching };
 }
 
 function optionalText(value: string | undefined): string | null {

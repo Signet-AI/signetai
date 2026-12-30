@@ -301,7 +301,7 @@ Transcript capture and artifact diagnostics for one agent.
 | `artifacts` | `manifests`, `transcriptArtifacts`, `summaryArtifacts`, `pendingSummaries`, `failedSummaries`, `missingTranscriptArtifacts`, `missingSummaryArtifacts`. |
 | `audit` | `{ latestLogs, finalLogs, newestAuditAt }`. `omittedReason` is set when the counts are not available for the agent. |
 
-Quarantined captures are retried with
+Dead and quarantined captures are retried with
 [`POST /api/diagnostics/queue/repair`](/api/health-status/#post-apidiagnosticsqueuerepair)
 and `tables: ["capture"]`.
 
@@ -845,6 +845,9 @@ too.
 `dryRun` (default `true`). A dry run lists up to `batchSize` session keys in
 `preview` and the full count in `totalMatching`. A live run returns `partial`
 while sessions remain. Repeat it to continue.
+
+Transcript bytes with no usable owner are kept. A live run reports them in
+`details.retainedUnattributed` and in its message.
 
 ### POST /api/repair/prune-chunk-groups
 

@@ -54,7 +54,7 @@ After you change the embedding model and restart, the daemon builds a new index 
 
 | Command | Use it to |
 |-----|----------|
-| `signet repair queue requeue` | Retry dead jobs after you fix the cause. Add `--tables capture` for quarantined transcript captures. |
+| `signet repair queue requeue` | Retry dead jobs after you fix the cause. Add `--tables capture` for dead and quarantined transcript captures. |
 | `signet repair queue cancel` | Retire old dead or completed jobs but keep their rows. |
 | `signet repair queue prune` | Archive and delete old dead, cancelled, or completed jobs. |
 

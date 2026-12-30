@@ -41,22 +41,32 @@ describe("dreaming evidence", () => {
 			redact.mockRestore();
 		}
 	});
-	it("bounds rendering cache entries and declines oversized results", () => {
+	it("bounds rendering cache entries, keeps multi-megabyte transcripts and declines oversized results", () => {
 		const redact = spyOn(core, "redactCredentials");
 		try {
 			for (let i = 0; i < 129; i++) renderDreamingEvidence({ ...SOURCE, id: `bounded-render-${i}` });
 			const before = redact.mock.calls.length;
 			renderDreamingEvidence({ ...SOURCE, id: "bounded-render-0" });
 			expect(redact.mock.calls.length).toBe(before + 1);
-			const large: EpisodicSourceRecord = {
+			const multiMegabyte: EpisodicSourceRecord = {
+				...SOURCE,
+				id: "multi-megabyte-render",
+				content: "public words ".repeat(700_000),
+			};
+			const cached = renderDreamingEvidence(multiMegabyte);
+			const afterCached = redact.mock.calls.length;
+			expect(Buffer.byteLength(cached)).toBeGreaterThan(8 * 1024 * 1024);
+			expect(renderDreamingEvidence(multiMegabyte)).toBe(cached);
+			expect(redact.mock.calls.length).toBe(afterCached);
+			const oversized: EpisodicSourceRecord = {
 				...SOURCE,
 				id: "oversized-render",
-				content: "public words ".repeat(200000),
+				content: "public words ".repeat(2_000_000),
 			};
-			const first = renderDreamingEvidence(large);
+			const first = renderDreamingEvidence(oversized);
 			const afterFirst = redact.mock.calls.length;
-			expect(Buffer.byteLength(first)).toBeGreaterThan(2 * 1024 * 1024);
-			expect(renderDreamingEvidence(large)).toBe(first);
+			expect(Buffer.byteLength(first)).toBeGreaterThan(24 * 1024 * 1024);
+			expect(renderDreamingEvidence(oversized)).toBe(first);
 			expect(redact.mock.calls.length).toBe(afterFirst + 1);
 		} finally {
 			redact.mockRestore();

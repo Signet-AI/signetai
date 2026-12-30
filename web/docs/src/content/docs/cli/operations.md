@@ -136,7 +136,7 @@ Inspects and controls inference routing. `signet inference` is an alias. `pin` a
 |---|---|
 | `signet route list` | Inference config and runtime state. |
 | `signet route status` | Target health and workload bindings. |
-| `signet route doctor` | Broken targets, unavailable bindings, and config warnings. |
+| `signet route doctor` | Broken targets (including models the provider rejected), models the signed-in account does not list, recent target failures, unavailable bindings, and config warnings. |
 | `signet route explain <prompt>` | Dry-run a routing decision. |
 | `signet route test <prompt>` | Send a real prompt through the router. |
 | `signet route pin <targetRef>` | Pin an agent and task class to a target in `agent.yaml`. |
@@ -179,7 +179,7 @@ Repairs the memory job queue. Every subcommand only previews until you pass `--a
 
 | Command | What it does |
 |---|---|
-| `signet repair queue requeue` | Reset dead jobs, or quarantined transcript captures, to pending. |
+| `signet repair queue requeue` | Reset dead jobs, or dead and quarantined transcript captures, to pending. |
 | `signet repair queue cancel` | Cancel old dead or completed jobs. Rows stay for audit. |
 | `signet repair queue prune` | Delete old cancelled, dead, or completed jobs. Rows are archived first. |
 
@@ -187,7 +187,7 @@ Repairs the memory job queue. Every subcommand only previews until you pass `--a
 |---|---|---|---|
 | `--apply` | all | off | Make the change. Without it, the command previews. |
 | `--ids <list>` | all | | Comma-separated job IDs. |
-| `--tables <list>` | all | `memory` | `memory`, or `capture` (`requeue` only) for quarantined captures. |
+| `--tables <list>` | all | `memory` | `memory`, or `capture` (`requeue` only) for dead and quarantined captures. |
 | `--older-than <duration>` | all | none for `requeue`, `30d` for `cancel`, `90d` for `prune` | Age, such as `7d`, `12h`, `30m`, or `60000ms`. |
 | `--error-pattern <pattern>` | `requeue`, `cancel` | | Match the error text. |
 | `--max-batch <n>` | `requeue`, `prune` | `50` for `requeue`, `1000` for `prune`; `20` against an organization | Most rows to change. |

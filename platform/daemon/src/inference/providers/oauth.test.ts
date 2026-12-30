@@ -1,7 +1,26 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import {
+	chmodSync,
+	existsSync,
+	lstatSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	readdirSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import type { OAuthAuth } from "@earendil-works/pi-ai";
+import {
+	type DeviceIdFiles,
+	createOAuthDeviceIdFile,
+	oauthDeviceIdPath,
+	resolveOAuthDeviceId,
+} from "./oauth-device-id";
 import {
 	completeOAuthInteraction,
 	disconnectOAuthProvider,
@@ -225,6 +244,53 @@ describe("inference OAuth", () => {
 		expect((await loadOAuthCredentials(PROVIDER_ID))?.access).toBe("access-expired");
 	});
 
+	test("gives login flows a stable device id per workspace", async () => {
+		const seen: string[] = [];
+		registerOAuthProviderForTests(
+			provider({
+				async login(_interaction, options) {
+					const deviceId = options?.getDeviceId?.();
+					if (!deviceId || !/^[0-9a-f-]{36}$/i.test(deviceId)) {
+						throw new Error("Sign in with ChatGPT requires a device ID (UUID) for this installation");
+					}
+					seen.push(deviceId);
+					return { type: "oauth", refresh: "refresh", access: "access", expires: Date.now() + 60_000 };
+				},
+			}),
+		);
+		const login = async (): Promise<string> => {
+			const reader = startOAuthLogin(PROVIDER_ID).stream.getReader();
+			return readUntil(reader, (text) => text.includes("event: done"));
+		};
+
+		const first = await login();
+		expect(first).not.toContain("device ID");
+		expect(first).toContain("event: connected");
+		resetOAuthStateForTests();
+		registerOAuthProviderForTests(
+			provider({
+				async login(_interaction, options) {
+					seen.push(options?.getDeviceId?.() ?? "missing");
+					return { type: "oauth", refresh: "refresh", access: "access", expires: Date.now() + 60_000 };
+				},
+			}),
+		);
+		expect(await login()).toContain("event: connected");
+		const otherDir = mkdtempSync(`${tmpdir()}/signet-oauth-other-`);
+		try {
+			process.env.SIGNET_PATH = otherDir;
+			expect(await login()).toContain("event: connected");
+		} finally {
+			process.env.SIGNET_PATH = agentsDir;
+			rmSync(otherDir, { recursive: true, force: true });
+		}
+
+		expect(seen).toHaveLength(3);
+		expect(seen[1]).toBe(seen[0]);
+		expect(seen[2]).not.toBe(seen[0]);
+		expect(seen[2]).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+	});
+
 	test("rejects invalid provider ids before touching secret storage", async () => {
 		await expect(loadOAuthCredentials("../../escape")).rejects.toThrow("Invalid OAuth provider id");
 		expect(() => startOAuthLogin("missing-provider")).toThrow("Unknown OAuth provider");
@@ -257,5 +323,138 @@ describe("inference OAuth", () => {
 		);
 		completeOAuthInteraction(login.sessionId, select.responseId, "device_code");
 		await readUntil(reader, (text) => text.includes('"type":"done"'));
+	});
+});
+
+describe("OAuth device id file boundary", () => {
+	const UUID = "11111111-2222-4333-8444-555555555555";
+	let root = "";
+	let workspace = "";
+	let victim = "";
+
+	beforeEach(() => {
+		root = mkdtempSync(`${tmpdir()}/signet-device-id-`);
+		workspace = join(root, "workspace");
+		victim = join(root, "victim");
+		mkdirSync(workspace, { recursive: true });
+		mkdirSync(victim, { recursive: true });
+	});
+
+	afterEach(() => {
+		rmSync(root, { recursive: true, force: true });
+	});
+
+	test("refuses a device id file that is a symlink and leaves its target alone", async () => {
+		const path = oauthDeviceIdPath(workspace);
+		mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+		const target = join(victim, "id");
+		writeFileSync(target, `${UUID}\n`, { mode: 0o600 });
+		symlinkSync(target, path);
+		await expect(resolveOAuthDeviceId(workspace)).rejects.toThrow("is unsafe");
+		expect(readFileSync(target, "utf8")).toBe(`${UUID}\n`);
+		expect(lstatSync(path).isSymbolicLink()).toBe(true);
+	});
+
+	test("refuses a dangling device id symlink instead of creating through it", async () => {
+		const path = oauthDeviceIdPath(workspace);
+		mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+		const target = join(victim, "planted");
+		symlinkSync(target, path);
+		await expect(resolveOAuthDeviceId(workspace)).rejects.toThrow();
+		expect(existsSync(target)).toBe(false);
+	});
+
+	test("refuses a symlinked runtime directory and writes nothing into its target", async () => {
+		const path = oauthDeviceIdPath(workspace);
+		symlinkSync(victim, dirname(path));
+		await expect(resolveOAuthDeviceId(workspace)).rejects.toThrow();
+		expect(readdirSync(victim)).toEqual([]);
+	});
+
+	test("refuses a device id file other users can read, without regenerating it", async () => {
+		const path = oauthDeviceIdPath(workspace);
+		mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+		writeFileSync(path, `${UUID}\n`, { mode: 0o644 });
+		chmodSync(path, 0o644);
+		await expect(resolveOAuthDeviceId(workspace)).rejects.toThrow("is unsafe");
+		expect(readFileSync(path, "utf8")).toBe(`${UUID}\n`);
+	});
+
+	test("resolves the device id for a workspace selected through a symlink", async () => {
+		const selected = join(root, "selected-workspace");
+		symlinkSync(workspace, selected);
+		const viaLink = await resolveOAuthDeviceId(selected);
+		expect(viaLink).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+		expect(await resolveOAuthDeviceId(workspace)).toBe(viaLink);
+		expect(lstatSync(oauthDeviceIdPath(workspace)).isFile()).toBe(true);
+	});
+
+	test("creates the final file exclusively when the filesystem has no hard links", async () => {
+		const path = oauthDeviceIdPath(workspace);
+		const files: DeviceIdFiles = {
+			link: async () => {
+				throw Object.assign(new Error("operation not supported"), { code: "ENOTSUP" });
+			},
+			write: (handle, text) => handle.writeFile(text, "utf8"),
+		};
+		const id = await createOAuthDeviceIdFile(path, files);
+		expect(readFileSync(path, "utf8")).toBe(`${id}\n`);
+		expect(statSync(path).mode & 0o777).toBe(0o600);
+		expect(readdirSync(dirname(path)).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+		expect(await createOAuthDeviceIdFile(path, files)).toBe(id);
+	});
+
+	test("removes a device id file it created when writing it fails", async () => {
+		const path = oauthDeviceIdPath(workspace);
+		let writes = 0;
+		let full = true;
+		const files: DeviceIdFiles = {
+			link: async () => {
+				throw Object.assign(new Error("operation not supported"), { code: "ENOTSUP" });
+			},
+			write: async (handle, text) => {
+				writes += 1;
+				if (full && writes === 2) throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
+				await handle.writeFile(text, "utf8");
+			},
+		};
+		await expect(createOAuthDeviceIdFile(path, files)).rejects.toThrow("no space left on device");
+		expect(writes).toBe(2);
+		expect(existsSync(path)).toBe(false);
+		expect(readdirSync(dirname(path))).toEqual([]);
+		full = false;
+		const id = await createOAuthDeviceIdFile(path, files);
+		expect(readFileSync(path, "utf8")).toBe(`${id}\n`);
+	});
+
+	test("waits for a device id that another creator is still writing", async () => {
+		const path = oauthDeviceIdPath(workspace);
+		mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+		writeFileSync(path, UUID.slice(0, 13), { mode: 0o600 });
+		chmodSync(path, 0o600);
+		const finish = setTimeout(() => writeFileSync(path, `${UUID}\n`), 60);
+		try {
+			expect(await resolveOAuthDeviceId(workspace)).toBe(UUID);
+		} finally {
+			clearTimeout(finish);
+		}
+	});
+
+	test("refuses a device id path that is a directory", async () => {
+		const path = oauthDeviceIdPath(workspace);
+		mkdirSync(path, { recursive: true, mode: 0o700 });
+		await expect(resolveOAuthDeviceId(workspace)).rejects.toThrow("is unsafe");
+		expect(lstatSync(path).isDirectory()).toBe(true);
+	});
+
+	test("creates the device id once when independent creators race", async () => {
+		const specifier = "./oauth-device-id";
+		const first: typeof import("./oauth-device-id") = await import(`${specifier}?creator=first`);
+		const second: typeof import("./oauth-device-id") = await import(`${specifier}?creator=second`);
+		const ids = await Promise.all([first.resolveOAuthDeviceId(workspace), second.resolveOAuthDeviceId(workspace)]);
+		expect(ids[0]).toBe(ids[1]);
+		expect(readFileSync(oauthDeviceIdPath(workspace), "utf8").trim()).toBe(ids[0]);
+		expect(statSync(oauthDeviceIdPath(workspace)).mode & 0o777).toBe(0o600);
+		expect(readdirSync(dirname(oauthDeviceIdPath(workspace))).filter((name) => name.endsWith(".tmp"))).toEqual([]);
 	});
 });

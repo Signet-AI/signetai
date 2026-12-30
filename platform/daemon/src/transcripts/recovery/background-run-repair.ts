@@ -10,6 +10,7 @@ import {
 import { backgroundRunSessions } from "../../db/maintenance/repair-selection";
 import { backgroundRunDirectories } from "../../inference/router/background-run";
 import { logger } from "../../runtime/logging/logger";
+import { RetainedUnattributedTally } from "../store/lifecycle";
 import { purgeSessionTranscript } from "../store/purge";
 
 const ACTION = "purgeBackgroundSessions";
@@ -44,13 +45,22 @@ export async function purgeBackgroundSessions(
 		};
 	limiter.record(ACTION);
 	const deadline = Date.now() + PURGE_DEADLINE_MS;
+	const retained = new RetainedUnattributedTally();
 	let affected = 0;
 	for (const session of sessions) {
-		if (await purgeSessionTranscript({ agentId: options.agentId, ...session, changedBy: ctx.actor }, deadline))
-			affected += 1;
+		const removed = await purgeSessionTranscript(
+			{ agentId: options.agentId, ...session, changedBy: ctx.actor },
+			deadline,
+		);
+		if (removed === null) continue;
+		affected += 1;
+		retained.record(options.agentId, removed.retainedUnattributedFiles);
 	}
+	const retainedUnattributed = retained.report();
+	const kept =
+		retainedUnattributed.bytes > 0 ? `; ${retainedUnattributed.bytes} transcript byte(s) without an owner kept` : "";
 	const { total: remaining } = await backgroundRunSessions(options.agentId, directories, 1);
-	const message = `purged ${affected} captured background session(s) for agent ${options.agentId}; ${remaining} remaining`;
+	const message = `purged ${affected} captured background session(s) for agent ${options.agentId}; ${remaining} remaining${kept}`;
 	logger.info("transcripts", message, { actor: ctx.actor, reason: ctx.reason, requestId: ctx.requestId });
 	return {
 		action: ACTION,
@@ -58,5 +68,6 @@ export async function purgeBackgroundSessions(
 		affected,
 		message,
 		totalMatching: total,
+		details: { retainedUnattributed },
 	};
 }

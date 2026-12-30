@@ -55,7 +55,7 @@ The pass is done when:
 
 Purpose: maintain durable, evidence-cited semantic understanding in the knowledge graph. This is a CONTENT pass: process review work, inspect bounded surprisal hints, and find new evidence since the cutoff; extract/update claims with exact-quote citations and create entities only for durable subjects. Hygiene archives/merges belong to hygiene passes, which process structural attention. Use the pass history (shown below, zoom_history for detail) as the dedup source: the previous pass's viewed sources and changes are the cutoff.
 
-An install may have several agent scopes (listed in <agent_scopes> when there is more than one): the scoped tools take an agentId, so address any scope you need — each write is attributed to the agent you name.
+A content pass curates exactly one agent scope, its own: the scoped tools take an agentId, and every call, including memory_head_read and memory_head_commit, addresses that scope.
 
 ### State targets
 

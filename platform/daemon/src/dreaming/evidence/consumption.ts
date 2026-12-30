@@ -211,6 +211,26 @@ export interface FailedOperationEvidence {
 	readonly scopes: ReadonlySet<string>;
 	readonly filedSources: ReadonlySet<string>;
 	readonly filedCitations: readonly FiledEvidenceCitation[];
+	readonly heldSources: ReadonlySet<string>;
+	readonly heldOperations: number;
+}
+
+function unsettledIndexes(output: Record<string, unknown> | null, count: number): readonly number[] {
+	if (output === null || output.ok === true) return [];
+	const unknown = Array.isArray(output.outcomeUnknown) ? output.outcomeUnknown : [];
+	if (typeof output.retryFrom !== "number" && unknown.length === 0) return [];
+	const settled = new Set(
+		(Array.isArray(output.items) ? output.items : []).flatMap((item) => {
+			const row = record(item);
+			return typeof row?.index === "number" ? [row.index] : [];
+		}),
+	);
+	return Array.from({ length: count }, (_, index) => index).filter((index) => !settled.has(index));
+}
+
+export function heldDreamingEvidenceSummary(evidence: FailedOperationEvidence): string | null {
+	if (evidence.heldOperations === 0) return null;
+	return `${evidence.heldOperations} ontology operation(s) were not confirmed applied; evidence from ${evidence.heldSources.size} source(s) they cited stays unconsumed for a later pass.`;
 }
 
 export function failedOperationEvidence(
@@ -225,7 +245,10 @@ export function failedOperationEvidence(
 	const filedQuotes = new Set<string>();
 	const filedCitations: FiledEvidenceCitation[] = [];
 	const failedQuotes: Array<{ readonly key: string; readonly quote: string }> = [];
-	if (!tableExists(db, "dreaming_tool_calls")) return { sources: keys, scopes, filedSources: filed, filedCitations };
+	const held = new Set<string>();
+	let heldOperations = 0;
+	if (!tableExists(db, "dreaming_tool_calls"))
+		return { sources: keys, scopes, filedSources: filed, filedCitations, heldSources: held, heldOperations };
 	const rows = db
 		.prepare(
 			`SELECT input_json AS inputJson, output_json AS outputJson
@@ -284,11 +307,16 @@ export function failedOperationEvidence(
 			if (cited.length === 0) scopes.add(agentId);
 			failedQuotes.push(...cited);
 		}
+		for (const index of unsettledIndexes(output, operations.length)) {
+			heldOperations += 1;
+			for (const cited of citations(index)) held.add(cited.key);
+		}
 	}
 	for (const { key, quote } of failedQuotes) {
 		if (!filedQuotes.has(`${key}\u0000${quote}`)) keys.add(key);
 	}
-	return { sources: keys, scopes, filedSources: filed, filedCitations };
+	for (const key of held) keys.add(key);
+	return { sources: keys, scopes, filedSources: filed, filedCitations, heldSources: held, heldOperations };
 }
 
 export function verifiedDreamingEvidenceDelivery(
@@ -559,6 +587,7 @@ export function recordDreamingEvidenceConsumptionInTx(
 		readonly withheldScopes?: ReadonlySet<string>;
 		readonly filedSources?: ReadonlySet<string>;
 		readonly filedCitations?: readonly FiledEvidenceCitation[];
+		readonly heldSources?: ReadonlySet<string>;
 	},
 ): void {
 	if (!tableExists(db, "dreaming_evidence_consumption")) return;
@@ -662,7 +691,8 @@ export function recordDreamingEvidenceConsumptionInTx(
 			if (attention) resolveStalledEvidenceAttentionInTx(db, params.passId, delivery.agentId, ref);
 			continue;
 		}
-		if (!queued || current >= delivery.length || progressSuppressed(delivery)) continue;
+		const held = params.heldSources?.has(`${delivery.agentId}\u0000${ref}`) === true;
+		if (current >= delivery.length || (!held && (!queued || progressSuppressed(delivery)))) continue;
 		stall.run(...identity, delivery.length, params.passId, label);
 		const stalledPasses = (row?.stalledPasses ?? 0) + 1;
 		if (!attention || stalledPasses < DREAMING_EVIDENCE_STALL_PASSES) continue;

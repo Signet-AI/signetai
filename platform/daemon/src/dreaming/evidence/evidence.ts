@@ -374,6 +374,8 @@ export function sanitizeTranscriptForDreaming(content: string, preserveAuthors =
 	});
 	return sanitizePlainTranscript(mixedLines.join("\n"));
 }
+const RENDER_CACHE_ENTRY_BYTES = 24 * 1024 * 1024;
+const RENDER_CACHE_TOTAL_BYTES = 64 * 1024 * 1024;
 const renderCache = new Map<string, { readonly content: string; readonly bytes: number }>();
 let renderCacheBytes = 0;
 export function renderDreamingEvidence(source: EpisodicSourceRecord): string {
@@ -394,8 +396,8 @@ export function renderDreamingEvidence(source: EpisodicSourceRecord): string {
 	const metadata = renderDreamingEvidenceMeta(source.evidenceMeta);
 	const rendered = redactCredentials(metadata ? `${content}\n${metadata}` : content);
 	const bytes = Buffer.byteLength(rendered);
-	if (bytes <= 2 * 1024 * 1024) {
-		while (renderCache.size >= 128 || renderCacheBytes + bytes > 16 * 1024 * 1024) {
+	if (bytes <= RENDER_CACHE_ENTRY_BYTES) {
+		while (renderCache.size >= 128 || renderCacheBytes + bytes > RENDER_CACHE_TOTAL_BYTES) {
 			const oldest = renderCache.entries().next().value;
 			if (!oldest) break;
 			renderCache.delete(oldest[0]);
