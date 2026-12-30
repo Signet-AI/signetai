@@ -73,8 +73,6 @@ then tries to remove the file from `files/`. Keep your own copy elsewhere.
   it, move them out, wait a few seconds, then move them back.
 - A folder, an empty, oversized, or unreadable file, or an unsupported format is
   rejected and stays in `files/`. Other files still import.
-- A file whose source is being removed stays in `files/` until the removal has
-  finished. Then Signet imports it as new.
 
 For other ways to import, see
 [Connect sources and import documents](/getting-started/connect-sources/).
