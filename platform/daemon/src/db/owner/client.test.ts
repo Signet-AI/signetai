@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { isolationCall, migrate, open, openConnection } from "@signet/core-binding";
+import { isolationCall, LATEST_SCHEMA_VERSION, migrate, open, openConnection } from "@signet/core-binding";
 import { afterEach, describe, expect, test, setSystemTime, spyOn } from "bun:test";
 import { execFileSync } from "node:child_process";
 import {
@@ -962,7 +962,7 @@ describe("DB owner client", () => {
 			deferMigrations: true,
 		});
 		try {
-			connection.exec("INSERT INTO schema_migrations VALUES (207,'now','future')");
+			connection.exec(`INSERT INTO schema_migrations VALUES (${LATEST_SCHEMA_VERSION + 1},'now','future')`);
 		} finally {
 			connection.close();
 		}
