@@ -623,8 +623,11 @@ describe("dreaming operations", () => {
 		const spy = spyOn(owner, "submit").mockImplementation((request, options) => {
 			const handle = submit(request, options);
 			if (options.operation !== "dreaming.operations.write") return handle;
+			let activeSince = 0;
 			const watch = setInterval(() => {
 				if (owner.health().activeJobId !== handle.job.id) return;
+				activeSince ||= performance.now();
+				if (performance.now() - activeSince < 500) return;
 				clearInterval(watch);
 				handle.cancel();
 				cancelledWhileActive = true;
