@@ -5,13 +5,15 @@ use crate::domain_contract::{
     SetAgentArchivedPayload, domain_registration,
 };
 use crate::domain_types::*;
-use crate::executor::Tx;
+use crate::executor::{RepairTurn, Tx};
 use crate::isolation_authorization::organization_agent_in_tx;
 use crate::isolation_contract::IsolationErrorCode;
 use crate::memory_heads::{
     HeadRetirement, admit_head_retirement, erase_head_page_in_tx, plan_head_retirement_in_tx,
 };
+use crate::memory_lineage::agent_erasure::erase_agent_memories_in_tx;
 use crate::{Error, Params, Result, Value};
+use std::time::Duration;
 
 const OWNED_RELATIONS: &str = "relations.agent_id IS ?1 OR (relations.agent_id IS NULL AND EXISTS(SELECT 1 FROM entities a JOIN entities b ON b.id=relations.target_entity_id WHERE a.id=relations.source_entity_id AND a.agent_id=?1 AND b.agent_id=?1))";
 const TRANSCRIPT_PROJECTION: &str =
@@ -19,6 +21,12 @@ const TRANSCRIPT_PROJECTION: &str =
 const ARTIFACT_SESSION_KEY: &str = "COALESCE(NULLIF(session_key,''),session_id)";
 mod transcript_batch;
 use transcript_batch::{TRANSCRIPT_CURSOR, TRANSCRIPT_ROWS, purge_transcript_batch};
+
+const PURGE_TURN: Duration = Duration::from_millis(15);
+const MEMORY_ROWS: i64 = 64;
+const FTS_CURSOR: &str = "reference:fts_shard_keys";
+const PAGE_ROWS: u32 = 256;
+const MAX_TURN_ROWS: u32 = 4096;
 
 const LEGACY_PURGE_COUNTS: &[(&str, &str, &str)] = &[
     ("fts_shard_keys", "fts_shard_keys", "agent_id=?1"),
@@ -500,7 +508,7 @@ fn exact_progress(
 }
 
 fn authorize_next(tx: &mut Tx<'_>, permit: &Permit, input: &NextAgentPurgePayload) -> Result<()> {
-    if !(1..=500).contains(&input.page.limit)
+    if !(1..=MAX_TURN_ROWS).contains(&input.page.limit)
         || input.page.cursor.as_ref().is_some_and(|value| {
             if value.starts_with(TRANSCRIPT_CURSOR) {
                 value.len() > 32_768
@@ -533,13 +541,7 @@ fn next_purge(
                 .as_deref()
                 .is_some_and(|cursor| cursor.starts_with(TRANSCRIPT_CURSOR))
             {
-                return purge_transcript_batch(
-                    tx,
-                    permit,
-                    status,
-                    input.page.limit.min(TRANSCRIPT_ROWS),
-                    None,
-                );
+                return purge_transcript_batch(tx, permit, status, input.page.limit, None);
             }
             let pending = tx.query(
                 "SELECT session_key FROM session_transcript_deletions WHERE agent_id=?1 AND phase<>'complete' ORDER BY session_key LIMIT 1",
@@ -560,19 +562,17 @@ fn next_purge(
                     None,
                 )
             } else {
-                purge_transcript_batch(
-                    tx,
-                    permit,
-                    status,
-                    input.page.limit.min(TRANSCRIPT_ROWS),
-                    None,
-                )
+                purge_transcript_batch(tx, permit, status, input.page.limit, None)
             }
         }
         PurgePhase::AuthoredEvidence => purge_evidence_page(tx, permit, status, input.page.limit),
-        PurgePhase::Sources => purge_document_page(tx, permit, status, input.page.limit),
+        PurgePhase::Sources => {
+            purge_document_page(tx, permit, status, input.page.limit.min(PAGE_ROWS))
+        }
         PurgePhase::References => purge_scoped_reference_page(tx, permit, status, input.page.limit),
-        PurgePhase::Artifacts => purge_head_page(tx, permit, status, input.page.limit),
+        PurgePhase::Artifacts => {
+            purge_head_page(tx, permit, status, input.page.limit.min(PAGE_ROWS))
+        }
         _ => Err(Error::Conflict(
             "Agent purge cannot advance from this phase".into(),
         )),
@@ -936,10 +936,11 @@ fn purge_document_page(
         Params::Positional(&[agent.into(), i64::from(limit).into()]),
     )?;
     if page.is_empty() {
-        return purge_source_page(tx, permit, status, limit.min(256));
+        return purge_source_page(tx, permit, status, limit);
     }
     let mut cursor = None;
-    for index in 0..page.len() {
+    let mut turn = RepairTurn::new(tx, i64::from(limit), PURGE_TURN)?;
+    for index in (0..page.len()).take_while(|_| turn.take()) {
         let id = page
             .value(index, "id")
             .and_then(Value::as_str)
@@ -1182,9 +1183,22 @@ fn purge_scoped_reference_page(
     tx: &mut Tx<'_>,
     permit: &Permit,
     status: PurgeStatus,
-    limit: u32,
+    turn_rows: u32,
 ) -> Result<PurgeProgress> {
     let agent = agent_only(permit)?;
+    let limit = turn_rows.min(PAGE_ROWS);
+    let mut turn = RepairTurn::new(tx, i64::from(turn_rows), PURGE_TURN)?;
+    if status.cursor.as_deref() == Some(FTS_CURSOR) && tx.fts_purge_agent_page(agent, &mut turn)? {
+        return set_progress(
+            tx,
+            permit,
+            status,
+            "references",
+            PurgePhase::References,
+            Some(FTS_CURSOR.into()),
+            None,
+        );
+    }
     for table in [
         "session_extract_cursors",
         "session_context_epochs",
@@ -1358,14 +1372,14 @@ fn purge_scoped_reference_page(
     )?.changes != 0 {
         return set_progress(tx, permit, status, "references", PurgePhase::References, Some("reference:memory_artifacts".into()), None);
     }
-    if tx.fts_purge_agent_page(agent, limit)? {
+    if tx.fts_purge_agent_page(agent, &mut turn)? {
         return set_progress(
             tx,
             permit,
             status,
             "references",
             PurgePhase::References,
-            Some("reference:fts_shard_keys".into()),
+            Some(FTS_CURSOR.into()),
             None,
         );
     }
@@ -1458,31 +1472,20 @@ fn purge_graph_page(tx: &mut Tx<'_>, agent: &str, limit: u32) -> Result<Option<&
         );
         let key = if check_dependents { "id" } else { "NULL AS id" };
         let page = tx.query(
-            &format!("SELECT rowid,{key} FROM {table} WHERE {ownership} LIMIT ?2"),
+            &format!("SELECT json_group_array(row) AS rows,json_group_array(id) AS ids,count(*) AS n FROM (SELECT rowid AS row,{key} FROM {table} WHERE {ownership} LIMIT ?2)"),
             Params::Positional(&[agent.into(), i64::from(limit).into()]),
         )?;
-        if page.is_empty() {
+        if page.first("n").and_then(Value::as_i64) == Some(0) {
             continue;
         }
-        for index in 0..page.len() {
-            if check_dependents {
-                let id = page
-                    .value(index, "id")
-                    .and_then(Value::as_str)
-                    .ok_or(Error::AuthorityChanged)?;
-                require_no_foreign_graph_dependents(tx, table, agent, id)?;
-            }
+        let list = |name| page.first(name).cloned().ok_or(Error::AuthorityChanged);
+        if check_dependents {
+            require_no_foreign_graph_dependents(tx, table, agent, list("ids")?)?;
         }
-        for index in 0..page.len() {
-            let rowid = page
-                .value(index, "rowid")
-                .and_then(Value::as_i64)
-                .ok_or(Error::AuthorityChanged)?;
-            tx.execute(
-                &format!("DELETE FROM {table} WHERE rowid=?2 AND ({ownership})"),
-                Params::Positional(&[agent.into(), rowid.into()]),
-            )?;
-        }
+        tx.execute(
+            &format!("DELETE FROM {table} WHERE rowid IN (SELECT value FROM json_each(?2)) AND ({ownership})"),
+            Params::Positional(&[agent.into(), list("rows")?]),
+        )?;
         return Ok(Some(table));
     }
     Ok(None)
@@ -1577,7 +1580,7 @@ fn require_no_foreign_graph_dependents(
     tx: &mut Tx<'_>,
     parent: &str,
     agent: &str,
-    id: &str,
+    ids: Value,
 ) -> Result<()> {
     for &(_, table, column) in GRAPH_DEPENDENCIES
         .iter()
@@ -1585,8 +1588,8 @@ fn require_no_foreign_graph_dependents(
     {
         if !tx
             .query(
-                &format!("SELECT 1 FROM {table} WHERE {column}=?1 AND agent_id IS NOT ?2 LIMIT 1"),
-                Params::Positional(&[id.into(), agent.into()]),
+                &format!("SELECT 1 FROM {table} WHERE {column} IN (SELECT value FROM json_each(?1)) AND +agent_id IS NOT ?2 LIMIT 1"),
+                Params::Positional(&[ids.clone(), agent.into()]),
             )?
             .is_empty()
         {
@@ -1737,12 +1740,12 @@ fn purge_scoped_vector_page(
             })
             .collect::<Result<Vec<_>>>()?;
         crate::isolation_shards::delete_projection_vectors_in_tx(tx, &ids, &projection)?;
-        for id in ids {
-            tx.execute(
-                &format!("DELETE FROM {table} WHERE id=?1 AND agent_id=?2"),
-                Params::Positional(&[id.into(), agent.into()]),
-            )?;
-        }
+        tx.execute(
+            &format!(
+                "DELETE FROM {table} WHERE +agent_id=?1 AND id IN (SELECT value FROM json_each(?2))"
+            ),
+            Params::Positional(&[agent.into(), serde_json::json!(ids).to_string().into()]),
+        )?;
         return Ok(Some(table));
     }
     if crate::isolation_shards::retire_empty_vector_partition_in_tx(tx, agent, limit)? {
@@ -1758,93 +1761,76 @@ fn purge_evidence_page(
     limit: u32,
 ) -> Result<PurgeProgress> {
     let agent = agent_only(permit)?;
-    for (kind, sql) in [
-        (
-            "summary",
-            "SELECT id,0 AS version,project,compartment_id FROM session_summaries WHERE agent_id=?1 ORDER BY id LIMIT ?2",
-        ),
-        (
-            "memory",
-            "SELECT id,version,project,compartment_id FROM memories WHERE agent_id=?1 ORDER BY id LIMIT ?2",
-        ),
-        (
-            "cold",
-            "SELECT memory_id AS id, CASE WHEN json_valid(original_row_json) THEN COALESCE(json_extract(original_row_json,'$.version'),1) ELSE 1 END AS version, project, compartment_id FROM memories_cold WHERE agent_id=?1 GROUP BY id,version,project,compartment_id ORDER BY id,version,project,compartment_id LIMIT ?2",
-        ),
-    ] {
-        let page = tx.query(
-            sql,
-            Params::Positional(&[agent.into(), i64::from(limit).into()]),
-        )?;
-        if page.is_empty() {
-            continue;
-        }
-        let mut cursor = None;
-        for index in 0..page.len() {
-            let id = page
-                .value(index, "id")
-                .and_then(Value::as_str)
-                .ok_or(Error::AuthorityChanged)?;
-            let version = page
-                .value(index, "version")
-                .and_then(Value::as_i64)
-                .and_then(|value| u64::try_from(value).ok())
-                .ok_or(Error::AuthorityChanged)?;
-            let child = permit.authorize_agent_erasure_in_tx(
-                tx,
-                row_scope(agent, &page, index),
-                &status.job_id,
-                status.generation,
-            )?;
-            let changed = match kind {
-                "summary" => crate::memory_lineage::purge_summary_in_tx(
-                    tx,
-                    &child,
-                    &SummaryDeletion {
-                        summary_id: id.into(),
-                    },
-                )?,
-                "memory" => crate::memory_lineage::purge_memory_in_tx(
-                    tx,
-                    &child,
-                    &MemoryVersion {
-                        id: id.into(),
-                        version,
-                    },
-                )?,
-                _ => crate::memory_lineage::purge_cold_memory_in_tx(
-                    tx,
-                    &child,
-                    &MemoryVersion {
-                        id: id.into(),
-                        version,
-                    },
-                )?,
-            };
-            if changed.changed == 0 {
-                return Err(Error::AuthorityChanged);
-            }
-            cursor = Some(format!("{kind}:{id}"));
-        }
-        return set_progress(
+    let mut turn = RepairTurn::new(tx, i64::from(limit), PURGE_TURN)?;
+    let mut cursor = None;
+    let summaries = tx.query(
+        "SELECT id,project,compartment_id FROM session_summaries WHERE agent_id=?1 ORDER BY id LIMIT ?2",
+        Params::Positional(&[agent.into(), i64::from(limit.min(PAGE_ROWS)).into()]),
+    )?;
+    for index in (0..summaries.len()).take_while(|_| turn.take()) {
+        let id = summaries
+            .value(index, "id")
+            .and_then(Value::as_str)
+            .ok_or(Error::AuthorityChanged)?;
+        let child = permit.authorize_agent_erasure_in_tx(
             tx,
-            permit,
-            status,
-            "authored_evidence",
-            PurgePhase::AuthoredEvidence,
-            cursor,
-            None,
-        );
+            row_scope(agent, &summaries, index),
+            &status.job_id,
+            status.generation,
+        )?;
+        crate::memory_lineage::purge_summary_in_tx(
+            tx,
+            &child,
+            &SummaryDeletion {
+                summary_id: id.into(),
+            },
+        )?;
+        cursor = Some(format!("summary:{id}"));
     }
-    set_progress(
-        tx,
-        permit,
-        status,
-        "sources",
-        PurgePhase::Sources,
-        None,
-        None,
-    )
+    if summaries.is_empty() {
+        let witness = permit.authorize_agent_erasure_in_tx(
+            tx,
+            permit.scope()?.clone(),
+            &status.job_id,
+            status.generation,
+        )?;
+        for (kind, sql) in [
+            (
+                "memory",
+                "SELECT id FROM memories WHERE agent_id=?1 LIMIT ?2",
+            ),
+            (
+                "cold",
+                "SELECT DISTINCT memory_id AS id FROM memories_cold WHERE agent_id=?1 LIMIT ?2",
+            ),
+        ] {
+            while turn.has_work() {
+                let page = tx.query(
+                    sql,
+                    Params::Positional(&[agent.into(), turn.remaining().min(MEMORY_ROWS).into()]),
+                )?;
+                let ids = page
+                    .rows
+                    .iter()
+                    .map(|row| {
+                        row.first()
+                            .and_then(Value::as_str)
+                            .ok_or(Error::AuthorityChanged)
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                let Some(last) = ids.last() else { break };
+                erase_agent_memories_in_tx(tx, &witness, &ids)?;
+                turn.spend(ids.len() as i64);
+                cursor = Some(format!("{kind}:{last}"));
+            }
+        }
+    }
+    let (phase_db, phase) = if cursor.is_some() {
+        ("authored_evidence", PurgePhase::AuthoredEvidence)
+    } else {
+        ("sources", PurgePhase::Sources)
+    };
+    set_progress(tx, permit, status, phase_db, phase, cursor, None)
 }
 
 fn authorize_fail(tx: &mut Tx<'_>, permit: &Permit, input: &FailAgentPurgePayload) -> Result<()> {
