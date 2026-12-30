@@ -51,6 +51,7 @@ function admission(): ManualInboxAdmission & { rows: Map<string, ManualInboxRow>
 			this.rows.set(row.key, row);
 		},
 		async reject() {},
+		holdSource: () => () => {},
 		async recordPublication(row) {
 			const prior = this.rows.get(row.key);
 			if (prior) this.rows.set(row.key, { ...prior, sourceId: row.sourceId });

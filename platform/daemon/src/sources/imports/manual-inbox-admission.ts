@@ -1,9 +1,12 @@
 import { access, mkdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { attemptAsync, type resolveWorkspaceLayout } from "@signet/core";
+import { attemptAsync, loadSourceRemovals, loadSourcesConfig, type resolveWorkspaceLayout } from "@signet/core";
+import { sourceRunAgent } from "../lifecycle/source-index";
+import { leaseSourceMutation } from "../lifecycle/source-removal";
 import type { DbOwnedImportAdmissionLedger } from "./admission-ledger";
+import { deleteImportAdmission } from "../lifecycle/item-purge";
 import { admitImport, readManagedOriginal } from "./inbox";
-import type { ManualInboxAdmission } from "./manual-inbox-worker";
+import type { ManualInboxAdmission, SourceHold } from "./manual-inbox-worker";
 
 export function createManualInboxAdmission(input: {
 	readonly root: string;
@@ -12,7 +15,26 @@ export function createManualInboxAdmission(input: {
 }): ManualInboxAdmission {
 	const { layout, ledger } = input;
 	const enabledMarker = join(layout.imports, ".manual-inbox-enabled");
+	const holdSource = (sourceId: string): SourceHold => {
+		const removing = loadSourceRemovals(input.root).some((removal) => removal.source.id === sourceId);
+		const release = leaseSourceMutation(sourceId, input.root);
+		if (typeof release !== "function") return release;
+		let kept = false;
+		try {
+			const source = loadSourcesConfig(input.root).sources.find((entry) => entry.id === sourceId);
+			if (source) {
+				if (sourceRunAgent(source) !== ledger.scope.agentId)
+					return { error: "the source that keeps this file belongs to another agent" };
+				kept = true;
+				return release;
+			}
+			return removing ? { error: "the source that keeps this file is still being removed" } : "missing";
+		} finally {
+			if (!kept) release();
+		}
+	};
 	return {
+		holdSource,
 		isEnabled: async () =>
 			(await attemptAsync(async () => {
 				await access(enabledMarker);
@@ -25,9 +47,20 @@ export function createManualInboxAdmission(input: {
 			await rename(tmp, enabledMarker);
 		},
 		claim: async ({ key, fileName, bytes }) => {
-			const row = await ledger.find(key);
+			let row = await ledger.find(key);
+			if (row?.status === "processing" && row.sourceId) row = await ledger.transition(key, "processing", "imported");
+			if ((row?.status === "imported" || row?.status === "duplicate") && row.sourceId) {
+				const hold = holdSource(row.sourceId);
+				if (hold === "missing") {
+					await deleteImportAdmission({
+						key,
+						agentId: ledger.scope.agentId,
+						workspaceId: ledger.scope.workspaceId ?? "",
+					});
+					row = undefined;
+				} else if (typeof hold === "function") hold();
+			}
 			if (row && row.status !== "pending" && row.status !== "processing" && row.status !== "failed") return row;
-			if (row?.status === "processing" && row.sourceId) return ledger.transition(key, "processing", "imported");
 			const admitted =
 				row ?? (await admitImport({ root: input.root, layout, fileName, bytes, idempotencyKey: key, ledger }));
 			const retained = await readManagedOriginal(admitted.originalPath);
