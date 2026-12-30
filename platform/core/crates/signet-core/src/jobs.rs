@@ -22,7 +22,7 @@ pub(crate) fn require_job_project(permit: &Permit, project: Option<&str>) -> Res
     if project.is_none()
         && permit
             .principal()
-            .is_some_and(|actor| actor.allowed_projects().is_some())
+            .is_some_and(crate::isolation_authorization::Authority::project_required)
     {
         return Err(Error::Isolation(
             crate::isolation_contract::IsolationErrorCode::ProjectNotPermitted,
@@ -582,11 +582,7 @@ fn delete_document(
     let id = payload.document_id.as_str();
     let now = permit.now();
     let reason = format!("Document deleted: {}", payload.reason);
-    let project_bound = permit
-        .principal()
-        .ok_or(Error::AuthorityChanged)?
-        .allowed_projects()
-        .is_some();
+    let actor = permit.principal().ok_or(Error::AuthorityChanged)?;
     tx.execute(
         "UPDATE documents SET status='deleted',error=?,updated_at=? WHERE id=?",
         Params::Positional(&[payload.reason.as_str().into(), now.into(), id.into()]),
@@ -598,10 +594,10 @@ fn delete_document(
         Params::Positional(&[reason.as_str().into(), now.into(), id.into()]),
     )?;
     let rows = tx.query(
-        "WITH candidates AS MATERIALIZED (
+        &format!("WITH candidates AS MATERIALIZED (
            SELECT linked.id FROM document_memories dm JOIN documents d ON d.id=dm.document_id
            JOIN memories linked ON linked.id=dm.memory_id
-           WHERE d.id=?1 AND linked.agent_id=d.agent_id AND (NOT ?4 OR linked.project IS d.project)
+           WHERE d.id=?1 AND linked.agent_id=d.agent_id AND {}
              AND linked.compartment_id IS d.compartment_id
              AND linked.is_deleted=0 AND linked.visibility<>'archived'
          ) UPDATE memories SET is_deleted=1,deleted_at=?2,updated_at=?2,updated_by=?3,version=version+1
@@ -609,8 +605,8 @@ fn delete_document(
            SELECT id FROM candidates
            EXCEPT SELECT other.memory_id FROM document_memories other JOIN documents live ON live.id=other.document_id
            WHERE live.id<>?1 AND live.status<>'deleted' AND other.memory_id IN (SELECT id FROM candidates)
-         ) RETURNING id",
-        Params::Positional(&[id.into(), now.into(), payload.changed_by.as_str().into(), i64::from(project_bound).into()]),
+         ) RETURNING id", crate::memory_lineage::project_grant_sql("linked.project", 4)),
+        Params::Positional(&[id.into(), now.into(), payload.changed_by.as_str().into(), crate::memory_lineage::project_grant(actor)?]),
     )?;
     let ids = (0..rows.len())
         .map(|index| {

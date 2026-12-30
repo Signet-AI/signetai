@@ -978,7 +978,7 @@ fn evidence_compartment(
         };
         let project = match item.kind {
             DomainEvidenceKind::Transcript
-                if allow_projectless_transcript && actor.allowed_projects().is_none() =>
+                if allow_projectless_transcript && !actor.project_required() =>
             {
                 " AND (project IS ?3 OR project IS NULL)"
             }

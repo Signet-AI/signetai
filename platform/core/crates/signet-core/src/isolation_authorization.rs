@@ -27,6 +27,7 @@ pub struct Authority {
     group_ids: Vec<String>,
     bound_agent_id: Option<String>,
     allowed_projects: Option<Vec<String>>,
+    project_required: bool,
     organization_agent_id: Option<String>,
     job_id: Option<String>,
 }
@@ -78,6 +79,10 @@ impl Authority {
 
     pub fn allowed_projects(&self) -> Option<&[String]> {
         self.allowed_projects.as_deref()
+    }
+
+    pub(crate) fn project_required(&self) -> bool {
+        self.project_required
     }
 
     pub fn organization_mode(&self) -> bool {
@@ -288,18 +293,16 @@ fn legacy_authority(
 ) -> Result<Authority> {
     let id = identifier(&credential.id)?;
     let organization_agent_id = organization_agent_in_tx(tx)?;
+    let project_claimed = allowed_projects.is_some();
     let mut legacy_author_user_id = None;
+    let mut bound_agent_id = bound_agent_id.map(str::to_owned);
     let (role, allowed_projects, stored_permissions) = match credential.kind {
         IsolationCredentialKind::ApiKey => {
             let key = api_key(tx, id, now)?;
             if key.first("user_id").is_some_and(|v| *v != Value::Null) {
                 return Err(unauthorized());
             }
-            if let Some(agent) = text(&key, "agent_id")
-                && bound_agent_id != Some(agent.as_str())
-            {
-                return Err(unauthorized());
-            }
+            bound_agent_id = stored_binding(text(&key, "agent_id"), bound_agent_id.as_deref())?;
             if organization_agent_id.is_some() {
                 if key.first("legacy").and_then(Value::as_i64) != Some(1) {
                     return Err(unauthorized());
@@ -313,8 +316,7 @@ fn legacy_authority(
                     return Err(unauthorized());
                 }
             } else {
-                let scope: KeyScope = stored_json(text(&key, "scope_json"))?;
-                legacy_author_user_id = scope.user;
+                legacy_author_user_id = scope_user(text(&key, "scope_json"));
             }
             (
                 narrower(role, stored_role(text(&key, "role").as_deref())),
@@ -348,7 +350,9 @@ fn legacy_authority(
             .collect(),
         compliance: false,
         group_ids: Vec::new(),
-        bound_agent_id: bound_agent_id.map(str::to_owned),
+        bound_agent_id,
+        project_required: project_claimed
+            || (organization_agent_id.is_some() && allowed_projects.is_some()),
         allowed_projects,
         organization_agent_id,
         job_id: None,
@@ -546,6 +550,11 @@ struct KeyScope {
     user: Option<String>,
     agent: Option<String>,
     project: Option<String>,
+}
+
+fn scope_user(stored: Option<String>) -> Option<String> {
+    let scope: serde_json::Value = serde_json::from_str(&stored?).ok()?;
+    scope.get("user")?.as_str().map(str::to_owned)
 }
 
 fn stored_json<T: serde::de::DeserializeOwned>(value: Option<String>) -> Result<T> {
@@ -879,6 +888,7 @@ fn user_authority(tx: &mut Tx<'_>, claims: UserClaims<'_>, now: Option<&str>) ->
         compliance: claims.compliance && current_compliance,
         group_ids: texts(&groups, "group_id"),
         bound_agent_id,
+        project_required: allowed_projects.is_some(),
         allowed_projects,
         organization_agent_id: Some(organization_agent_id),
         job_id: None,
@@ -920,6 +930,7 @@ fn job_authority(tx: &mut Tx<'_>, job_id: &str, agent_id: &str) -> Result<Author
         group_ids: Vec::new(),
         bound_agent_id: Some(agent_id.into()),
         allowed_projects: None,
+        project_required: false,
         organization_agent_id: organization_agent_in_tx(tx)?,
         job_id: Some(job_id.into()),
     })
@@ -942,6 +953,7 @@ fn host_authority(
         group_ids: Vec::new(),
         bound_agent_id: None,
         allowed_projects: None,
+        project_required: false,
         organization_agent_id: organization_agent_in_tx(tx)?,
         job_id: None,
     })
