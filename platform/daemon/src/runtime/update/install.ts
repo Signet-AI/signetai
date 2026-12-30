@@ -21,7 +21,7 @@ export interface UpdateLogger {
 export type UpdateInstallErrorCode =
 	| "invalid_target_version"
 	| "update_in_progress"
-	| "no_target_version"
+	| "check_failed"
 	| "unsupported_installation"
 	| "unsupported_runtime_update"
 	| "download_failed"

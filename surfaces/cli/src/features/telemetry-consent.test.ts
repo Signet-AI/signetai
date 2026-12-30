@@ -116,7 +116,8 @@ test("a successful interactive update asks once, not a failed or unattended inst
 			MIN_AUTO_UPDATE_INTERVAL: 300,
 			MAX_AUTO_UPDATE_INTERVAL: 604800,
 			fetchFromDaemon: async <T>(path: string) =>
-				(path.includes("check") ? { updateAvailable: true, latestVersion: "1.0.0" } : { success }) as T,
+				(path.includes("check") ? { updateAvailable: true, latestVersion: "1.0.0" } : null) as T,
+			fetchDaemonResult: async <T>() => ({ ok: true, data: { success } as T }),
 			configureHarnessHooks: async () => {},
 			getTemplatesDir: () => dir,
 			getSkillsSourceDir: () => dir,

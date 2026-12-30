@@ -237,6 +237,8 @@ signet repair migration-verify
 | `signet update enable [-i, --interval <seconds>]` | Install updates in the background. The interval is 300 to 604800 and defaults to 21600 (6 hours). |
 | `signet update disable` | Stop background installs. |
 
+If the update check fails, `install` installs nothing, prints the reason, and exits with status 1. If an update is already installed and waiting for a restart, it reports that update and the failed check, and exits with status 0.
+
 After an install, run `signet daemon restart` to use the new version.
 
 ## `signet telemetry`

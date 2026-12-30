@@ -17,6 +17,7 @@ import {
 	MIN_UPDATE_INTERVAL_SECONDS,
 	canUpdateDesktopFromSourceSync,
 	categorizeUpdateError,
+	checkForUpdates,
 	detectDesktopInstall,
 	finalizeSuccessfulUpdateInstall,
 	getUpdateState,
@@ -580,13 +581,20 @@ describe("active executable update targeting", () => {
 		}
 	});
 
-	it("keeps the package manager that owns the active executable", async () => {
+	it.each([
+		["the requested", "0.78.1", "0.78.1"],
+		["the released", undefined, "0.78.2"],
+	])("installs %s version with the package manager that owns the active executable", async (_name, target, version) => {
 		const activeExecutable = "/home/test/.bun/install/global/node_modules/signetai/native/signet";
 		const commands: string[] = [];
 		const temp = mkdtempSync(join(tmpdir(), "signet-bun-update-test-"));
 		initUpdateSystem("0.78.0", temp);
+		const realFetch = globalThis.fetch;
+		globalThis.fetch = Object.assign(async () => Response.json({ version: ` v${version} ` }), {
+			preconnect: realFetch.preconnect,
+		});
 		try {
-			const result = await runUpdate(version, {
+			const result = await runUpdate(target, {
 				detectInstallations: () => ({
 					target: {
 						kind: "package-manager",
@@ -620,6 +628,7 @@ describe("active executable update targeting", () => {
 			expect(commands[1]).toBe(`${activeExecutable} --version`);
 			expect(commands.some((command) => command.startsWith("npm "))).toBe(false);
 		} finally {
+			globalThis.fetch = realFetch;
 			rmSync(temp, { recursive: true, force: true });
 		}
 	});
@@ -1054,6 +1063,45 @@ describe("version parsing helpers", () => {
 		expect(normalizeTargetVersion("1.2.3-01")).toBeNull();
 		expect(normalizeTargetVersion("1.2.3-alpha..1")).toBeNull();
 		expect(normalizeTargetVersion("1.2.3+build..7")).toBeNull();
+	});
+});
+
+describe("rate-limited update check", () => {
+	async function check(status: number, npm: Response) {
+		const dir = mkdtempSync(join(tmpdir(), "signet-rate-limit-"));
+		const realFetch = globalThis.fetch;
+		globalThis.fetch = Object.assign(
+			async (input: string | URL | Request) =>
+				String(input).startsWith("https://api.github.com/") ? new Response("", { status }) : npm,
+			{ preconnect: realFetch.preconnect },
+		);
+		try {
+			initUpdateSystem("1.0.0", dir);
+			return await checkForUpdates();
+		} finally {
+			globalThis.fetch = realFetch;
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}
+
+	it.each([403, 429])("says to try again later and recommends no token (%i)", async (status) => {
+		const result = await check(status, new Response("", { status: 503 }));
+		const message = categorizeUpdateError(result.checkError ?? "");
+
+		expect(message).toContain("rate limit. Try again later.");
+		expect(message).not.toContain("TOKEN");
+	});
+
+	it.each(["1.0.429", "1.3.0-429", "1.3.0+403"])("leaves an install error for version %s alone", (version) => {
+		const message = `Expected ${version} but the executable reports 1.0.0`;
+		expect(categorizeUpdateError(message)).toBe(message);
+	});
+
+	it("reports no error when the npm fallback answers", async () => {
+		const result = await check(403, Response.json({ version: "2.0.0" }));
+
+		expect(result.checkError).toBeUndefined();
+		expect(result.latestVersion).toBe("2.0.0");
 	});
 });
 

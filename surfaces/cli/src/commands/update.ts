@@ -154,6 +154,7 @@ export function registerUpdateCommands(program: Command, deps: UpdateDeps): void
 				latestVersion?: string;
 				restartRequired?: boolean;
 				pendingVersion?: string;
+				checkError?: string;
 			}>("/api/update/check?force=true");
 
 			if (!check) {
@@ -165,8 +166,15 @@ export function registerUpdateCommands(program: Command, deps: UpdateDeps): void
 			if (check.restartRequired && !check.updateAvailable) {
 				console.log(chalk.yellow(`✓ Update already installed (v${check.pendingVersion || check.latestVersion})`));
 				console.log(chalk.cyan("  Restart daemon to apply: signet daemon restart"));
+				if (check.checkError) console.log(chalk.dim(`  Could not check for a newer version: ${check.checkError}`));
 				printInstallationWarning();
 				return;
+			}
+
+			if (check.checkError) {
+				console.error(chalk.red(`Could not check for updates: ${check.checkError}`));
+				printInstallationWarning();
+				process.exit(1);
 			}
 
 			if (!check.updateAvailable) {
@@ -177,7 +185,14 @@ export function registerUpdateCommands(program: Command, deps: UpdateDeps): void
 
 			console.log(chalk.cyan(`Installing v${check.latestVersion}...`));
 			const spinner = ora("Downloading and installing...").start();
-			const data = await fetchUpdate<{
+			const path = "/api/update/run";
+			const opts = {
+				method: "POST",
+				timeout: UPDATE_INSTALL_TIMEOUT_MS,
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ targetVersion: check.latestVersion }),
+			};
+			interface Installed {
 				success?: boolean;
 				message?: string;
 				output?: string;
@@ -188,15 +203,17 @@ export function registerUpdateCommands(program: Command, deps: UpdateDeps): void
 				activeExecutableVerified?: boolean;
 				observedVersion?: string;
 				desktopUpdate?: { status?: string; message?: string; output?: string };
-			}>("/api/update/run", {
-				method: "POST",
-				timeout: UPDATE_INSTALL_TIMEOUT_MS,
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ targetVersion: check.latestVersion }),
-			});
+			}
+			const answer = await deps.fetchDaemonResult<Installed>(path, opts);
+			const stopped = !answer.ok && answer.reason === "offline" && answer.refused === true;
+			const data = answer.ok ? answer.data : stopped ? await deps.offline?.request<Installed>(path, opts) : null;
 
 			if (!data?.success) {
-				spinner.fail(data?.message || "Update failed");
+				if (answer.ok || stopped) spinner.fail(data?.message || "Update failed");
+				else
+					spinner.fail(
+						`The daemon returned no update result (${answer.error ?? answer.reason}). Run \`signet update status\` to see whether the update was installed.`,
+					);
 				if (data?.output) {
 					console.log(chalk.dim(data.output));
 				}

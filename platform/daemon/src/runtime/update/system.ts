@@ -62,6 +62,13 @@ export interface UpdateRunSuccess {
 	readonly desktopUpdate?: DesktopUpdateResult;
 }
 
+export interface UpdateRunUnchanged {
+	readonly success: true;
+	readonly message: string;
+	readonly installedVersion: string;
+	readonly restartRequired: boolean;
+}
+
 export interface UpdateRunFailure {
 	readonly success: false;
 	readonly message: string;
@@ -74,7 +81,7 @@ export interface UpdateRunFailure {
 	readonly observedVersion?: string;
 }
 
-export type UpdateRunResult = UpdateRunSuccess | UpdateRunFailure;
+export type UpdateRunResult = UpdateRunSuccess | UpdateRunUnchanged | UpdateRunFailure;
 
 export type UpdateChannel = "stable" | "nightly";
 
@@ -213,8 +220,8 @@ export function readUpdateConfigOffline(): UpdateConfig {
 export function categorizeUpdateError(raw: string): string {
 	const lower = raw.toLowerCase();
 
-	if (lower.includes("403") || lower.includes("rate limit")) {
-		return "GitHub API rate limited. Set a GITHUB_TOKEN env var or wait ~1 hour.";
+	if (/\((403|429)\)|http (403|429)|403 forbidden|rate limit/.test(lower)) {
+		return "The release server refused the request, probably because of a rate limit. Try again later.";
 	}
 	if (lower.includes("enotfound") || lower.includes("fetch failed")) {
 		return "No internet connection. Check network connectivity.";
@@ -332,6 +339,12 @@ export function editUpdateConfig(
 	return { config, text: document.toString() };
 }
 
+function releaseVersion(raw: string): string {
+	const version = normalizeExactSemver(raw);
+	if (!version) throw new Error(`Release lookup returned an unusable version '${raw}'`);
+	return version;
+}
+
 async function fetchStableFromGitHub(): Promise<{
 	version: string;
 	releaseUrl?: string;
@@ -354,7 +367,7 @@ async function fetchStableFromGitHub(): Promise<{
 	if (data.draft || data.prerelease) {
 		throw new Error("GitHub latest release is not stable");
 	}
-	const version = data.tag_name.replace(/^v/, "");
+	const version = releaseVersion(data.tag_name);
 
 	return {
 		version,
@@ -379,7 +392,7 @@ async function fetchLatestFromNpm(channel: UpdateChannel = "stable"): Promise<st
 		throw new Error("npm registry response missing version");
 	}
 
-	return npmData.version;
+	return releaseVersion(npmData.version);
 }
 
 export async function checkForUpdates(): Promise<UpdateInfo> {
@@ -422,7 +435,7 @@ export async function checkForUpdates(): Promise<UpdateInfo> {
 		result.restartRequired = true;
 		result.pendingVersion = pendingRestartVersion;
 
-		if (result.latestVersion && compareVersions(result.latestVersion, pendingRestartVersion) === 0) {
+		if (result.latestVersion && compareVersions(result.latestVersion, pendingRestartVersion) <= 0) {
 			result.updateAvailable = false;
 		}
 	}
@@ -776,10 +789,28 @@ export async function runUpdate(targetVersion?: string, deps: RunUpdateDeps = {}
 	try {
 		if (!normalizedTargetVersion) {
 			const check = await checkForUpdates();
+			const pending = check.updateAvailable ? undefined : check.pendingVersion;
+			if (pending) {
+				const unchecked = check.checkError ? ` Could not check for a newer version: ${check.checkError}` : "";
+				return {
+					success: true,
+					message: `Update ${pending} installed. Restart daemon to apply.${unchecked}`,
+					installedVersion: pending,
+					restartRequired: true,
+				};
+			}
+			if (!check.latestVersion) {
+				return updateFailure("check_failed", `Could not check for updates: ${check.checkError}`);
+			}
+			if (!check.updateAvailable) {
+				return {
+					success: true,
+					message: "Already running the latest version.",
+					installedVersion: check.currentVersion,
+					restartRequired: false,
+				};
+			}
 			normalizedTargetVersion = check.latestVersion;
-		}
-		if (!normalizedTargetVersion) {
-			return updateFailure("no_target_version", "Update failed: no target version available");
 		}
 
 		const report = (deps.detectInstallations ?? (() => detectSignetInstallations()))();
@@ -951,7 +982,7 @@ async function runAutoUpdateCycle(): Promise<void> {
 
 			if (restartCallback) {
 				updateLogger.info("update", "Invoking restart callback to spawn replacement daemon");
-				restartCallback(installResult.success ? installResult.activeExecutablePath : undefined);
+				restartCallback("activeExecutablePath" in installResult ? installResult.activeExecutablePath : undefined);
 			} else {
 				updateLogger.warn(
 					"update",

@@ -183,10 +183,17 @@ Install an update. A daemon restart is required to activate it.
 
 Without `targetVersion`:
 
-- If an update is already installed and waiting for a restart, returns
-  `success: true`, `restartRequired: true`, and `installedVersion`.
+- If an update is already installed and waiting for a restart, and the check
+  finds nothing newer or fails, returns `success: true`,
+  `restartRequired: true`, and `installedVersion`. A failed check is named in
+  `message`.
+- If every release lookup fails, installs nothing and returns `success: false`
+  with `errorCode: "check_failed"` and the reason in `message`. An unusable
+  version from the lookup gives the same code.
 - If the daemon already runs the latest version, returns `success: true`,
   `restartRequired: false`, and `message: "Already running the latest version."`.
+
+Neither of these two successful results has `installMethod`.
 
 **Response** (install succeeded)
 
@@ -207,7 +214,7 @@ Without `targetVersion`:
 Install failures also return HTTP `200`, with `success: false`,
 `restartRequired: false`, `activeExecutableVerified`, a `message`, and an
 `errorCode`: `invalid_target_version`, `update_in_progress`,
-`no_target_version`, `unsupported_installation`, `unsupported_runtime_update`,
+`check_failed`, `unsupported_installation`, `unsupported_runtime_update`,
 `download_failed`, `manifest_invalid`, `checksum_mismatch`, `install_failed`,
 `verification_failed`, or `post_install_failed`.
 
