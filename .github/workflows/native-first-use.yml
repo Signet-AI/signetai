@@ -66,6 +66,8 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Build workspace dependencies
         run: bun run build
+      - name: Run startup lock and layout upgrade tests
+        run: bun test platform/daemon/src/workspace/startup-lock.test.ts surfaces/desktop/src/daemon-manager-upgrade.test.ts
       - name: Build dashboard assets
         run: bun run build:dashboard
       - name: Build native Signet binary
