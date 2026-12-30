@@ -122,7 +122,7 @@ function purgeToCompletion(core: ReturnType<typeof open>) {
 			input: { jobId, generation: progress.generation, page: { limit: 16, cursor: progress.cursor } },
 		});
 		if (progress.artifacts.length) {
-			domainCall(core, "agent.purgeFinish", {
+			progress = domainCall(core, "agent.purgeFinish", {
 				...header,
 				requestId: `fixture-finish-${index}`,
 				actor: { kind: "scheduler" },
@@ -646,6 +646,59 @@ test("agent erasure removes pinned project memories one page at a time and prese
 	}
 });
 
+test("a fenced purge erases multiple transcript rows after one shared file acknowledgement", () => {
+	const core = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = core.connection();
+		db.prepare("INSERT INTO agents(id,name,created_at,updated_at) VALUES (?,'fixture',?,?)").run(
+			scope.agentId,
+			now,
+			now,
+		);
+		for (const key of ["s1", "s2", "s3", "s4"]) {
+			db.prepare(
+				"INSERT INTO session_transcripts(session_key,agent_id,content,created_at,harness) VALUES (?,?,'evidence',?,'claude-code')",
+			).run(key, scope.agentId, now);
+		}
+		const jobId = "batched-transcript-purge";
+		domainCall(core, "agent.purgeBegin", { ...header, requestId: "admit-batch", input: { jobId, removeRoster: true } });
+		const worker = { ...header, actor: { kind: "scheduler" as const } };
+		const next = (requestId: string, cursor: string | null) =>
+			domainCall(core, "agent.purgeNext", {
+				...worker,
+				requestId,
+				input: { jobId, generation: 1, page: { limit: 3, cursor } },
+			});
+		let progress = next("first-batch", null);
+		for (let i = 0; progress.phase === "fenced" && i < 40; i++) progress = next(`counts-${i}`, progress.cursor);
+		const plan = next("plan-file", progress.cursor);
+		expect(plan.artifacts).toMatchObject([{ kind: "transcript", path: "claude-code" }]);
+		expect(
+			db
+				.prepare("SELECT session_key FROM session_transcripts WHERE agent_id=? ORDER BY session_key")
+				.all(scope.agentId),
+		).toEqual([{ session_key: "s1" }, { session_key: "s2" }, { session_key: "s3" }, { session_key: "s4" }]);
+		const finish = (requestId: string, removedArtifacts: string[]) =>
+			domainCall(core, "agent.purgeFinish", {
+				...worker,
+				requestId,
+				input: { jobId, generation: 1, removedArtifacts },
+			});
+		expect(() => finish("wrong-file", ["not-planned"])).toThrow(expect.objectContaining({ code: "AUTHORITY_CHANGED" }));
+		finish(
+			"file-erased",
+			plan.artifacts.map((item) => item.key),
+		);
+		expect(
+			db
+				.prepare("SELECT session_key FROM session_transcripts WHERE agent_id=? ORDER BY session_key")
+				.all(scope.agentId),
+		).toEqual([{ session_key: "s4" }]);
+	} finally {
+		core.close();
+	}
+});
+
 test("purge begin commits a fenced job before acknowledgement and reopen", () => {
 	const dir = mkdtempSync(join(tmpdir(), "agent-purge-"));
 	const path = join(dir, "core.db");
@@ -662,6 +715,12 @@ test("purge begin commits a fenced job before acknowledgement and reopen", () =>
 				.connection()
 				.prepare(
 					"INSERT INTO session_transcripts(session_key,agent_id,content,created_at) VALUES ('old-session',?,'evidence',?)",
+				)
+				.run(scope.agentId, now);
+			core
+				.connection()
+				.prepare(
+					"INSERT INTO session_transcript_deletions(agent_id,session_key,watermark,hard,ended,phase) VALUES (?,'old-session',?,1,1,'files')",
 				)
 				.run(scope.agentId, now);
 			const start = { ...header, requestId: "begin", input: { jobId, removeRoster: true } };

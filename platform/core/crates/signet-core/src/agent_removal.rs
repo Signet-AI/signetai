@@ -17,6 +17,10 @@ const OWNED_RELATIONS: &str = "relations.agent_id IS ?1 OR (relations.agent_id I
 const TRANSCRIPT_PROJECTION: &str =
     "source_kind IN ('transcript','summary','compaction','manifest')";
 const ARTIFACT_SESSION_KEY: &str = "COALESCE(NULLIF(session_key,''),session_id)";
+mod transcript_batch;
+use transcript_batch::{
+    TRANSCRIPT_READY, TRANSCRIPT_ROWS, purge_transcript_batch, transcript_batch_limit,
+};
 
 const LEGACY_PURGE_COUNTS: &[(&str, &str, &str)] = &[
     ("fts_shard_keys", "fts_shard_keys", "agent_id=?1"),
@@ -524,12 +528,20 @@ fn next_purge(
     match status.phase {
         PurgePhase::Fenced => count_legacy_purge_page(tx, permit, status, input.page.limit),
         PurgePhase::Transcripts => {
+            if let Some(limit) = transcript_batch_limit(status.cursor.as_deref()) {
+                return purge_transcript_batch(tx, permit, status, limit, None);
+            }
+            if status.cursor.as_deref() == Some(TRANSCRIPT_READY) {
+                return purge_transcript_batch(
+                    tx,
+                    permit,
+                    status,
+                    input.page.limit.min(TRANSCRIPT_ROWS),
+                    None,
+                );
+            }
             let pending = tx.query(
-                "SELECT session_key FROM (
-                   SELECT session_key FROM session_transcripts WHERE agent_id=?1
-                   UNION ALL
-                   SELECT session_key FROM session_transcript_deletions WHERE agent_id=?1 AND phase<>'complete'
-                 ) ORDER BY session_key LIMIT 1",
+                "SELECT session_key FROM session_transcript_deletions WHERE agent_id=?1 AND phase<>'complete' ORDER BY session_key LIMIT 1",
                 Params::Positional(&[id.into()]),
             )?;
             let session = pending
@@ -546,10 +558,7 @@ fn next_purge(
                     session,
                     None,
                 )
-            } else if let Some(session) = match journal_capture_only_erasure(tx, permit, id)? {
-                Some(session) => Some(session),
-                None => journal_artifact_only_erasure(tx, permit, id)?,
-            } {
+            } else if let Some(session) = journal_capture_only_erasure(tx, permit, id)? {
                 set_progress(
                     tx,
                     permit,
@@ -560,13 +569,11 @@ fn next_purge(
                     None,
                 )
             } else {
-                set_progress(
+                purge_transcript_batch(
                     tx,
                     permit,
                     status,
-                    "authored_evidence",
-                    PurgePhase::AuthoredEvidence,
-                    None,
+                    input.page.limit.min(TRANSCRIPT_ROWS),
                     None,
                 )
             }
@@ -780,26 +787,6 @@ fn journal_capture_only_erasure(
     Ok(Some(session.into()))
 }
 
-fn journal_artifact_only_erasure(
-    tx: &mut Tx<'_>,
-    permit: &Permit,
-    agent: &str,
-) -> Result<Option<String>> {
-    let key = canonical_artifact_session();
-    let receipt = tx.query(
-        &format!("INSERT INTO session_transcript_deletions(agent_id,session_key,watermark,harness,project,hard,ended,phase)
-         SELECT agent_id,{key},?2,harness,project,1,1,'evidence'
-         FROM memory_artifacts WHERE agent_id=?1 AND {TRANSCRIPT_PROJECTION} LIMIT 1
-         ON CONFLICT(agent_id,session_key) DO UPDATE SET phase='evidence',receipt_generation=generation,
-         hard=1,blocked=1,ended=1 WHERE phase='complete' RETURNING session_key"),
-        Params::Positional(&[agent.into(), permit.now().into()]),
-    )?;
-    Ok(receipt
-        .first("session_key")
-        .and_then(Value::as_str)
-        .map(str::to_owned))
-}
-
 fn canonical_artifact_session() -> String {
     format!(
         "CASE WHEN {ARTIFACT_SESSION_KEY} GLOB 'session:*' THEN substr({ARTIFACT_SESSION_KEY},9) ELSE {ARTIFACT_SESSION_KEY} END"
@@ -862,7 +849,10 @@ fn authorize_finish(
     permit: &Permit,
     input: &FinishAgentPurgePayload,
 ) -> Result<()> {
-    if !permit.agent_purge_worker() || input.removed_artifacts.len() != 1 {
+    if !permit.agent_purge_worker()
+        || input.removed_artifacts.is_empty()
+        || input.removed_artifacts.len() > (2 * TRANSCRIPT_ROWS) as usize
+    {
         return Err(Error::AuthorityChanged);
     }
     exact_progress(tx, permit, &input.job_id, input.generation)?;
@@ -875,6 +865,14 @@ fn acknowledge_artifact(
     input: &FinishAgentPurgePayload,
 ) -> Result<PurgeProgress> {
     let status = exact_progress(tx, permit, &input.job_id, input.generation)?;
+    if matches!(status.phase, PurgePhase::Transcripts) {
+        let limit =
+            transcript_batch_limit(status.cursor.as_deref()).ok_or(Error::AuthorityChanged)?;
+        return purge_transcript_batch(tx, permit, status, limit, Some(&input.removed_artifacts));
+    }
+    if input.removed_artifacts.len() != 1 {
+        return Err(Error::AuthorityChanged);
+    }
     let checkpoint = head_checkpoint(permit, &status)?;
     let plan = admit_head_retirement(tx, &checkpoint)?;
     if input.removed_artifacts.first().map(String::as_str) != Some(plan.artifact_key) {

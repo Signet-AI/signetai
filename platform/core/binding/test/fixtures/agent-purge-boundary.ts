@@ -26,7 +26,7 @@ const checkpoint = () => {
 const result = step === "begin"
 	? domainCall(core, "agent.purgeBegin", { ...header, actor: { kind: "principal", principal: { kind: "local" } }, input: { jobId, removeRoster: true } })
 	: artifact
-		? domainCall(core, "agent.purgeFinish", { ...header, input: { jobId, generation: checkpoint().generation, removedArtifacts: [artifact] } })
+		? domainCall(core, "agent.purgeFinish", { ...header, input: { jobId, generation: checkpoint().generation, removedArtifacts: JSON.parse(artifact) } })
 		: domainCall(core, "agent.purgeNext", { ...header, input: { jobId, generation: 1, page: { limit: 1, cursor: checkpoint().cursor } } });
 console.log(JSON.stringify(result));
 await Bun.sleep(90_000);

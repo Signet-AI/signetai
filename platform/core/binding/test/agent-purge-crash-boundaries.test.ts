@@ -45,6 +45,10 @@ test("an abrupt owner crash after each committed purge batch resumes the same jo
 		try {
 			const db = seed.connection();
 			db.prepare("INSERT INTO agents(id,name,created_at,updated_at) VALUES (?1,?1,?2,?2)").run(agentId, now);
+			for (const key of ["batch-a", "batch-b"])
+				db.prepare(
+					"INSERT INTO session_transcripts(session_key,agent_id,content,created_at,harness) VALUES (?,?,'evidence',?,'claude-code')",
+				).run(key, agentId, now);
 			for (const id of ["one", "two", "three"])
 				db.prepare(
 					"INSERT INTO memories(id,agent_id,project,content,created_at,updated_at) VALUES (?1,?2,'same-project','fixture',?3,?3)",
@@ -64,6 +68,7 @@ test("an abrupt owner crash after each committed purge batch resumes the same jo
 		const phases = new Set<string>();
 		let artifact: string | null = null;
 		let acknowledged = false;
+		let transcriptPlan = false;
 		for (let step = 0; step < 40; step++) {
 			const batch = await crashAfterBatch(path, step === 0 ? "begin" : String(step), artifact);
 			if (artifact !== null) acknowledged = true;
@@ -80,8 +85,14 @@ test("an abrupt owner crash after each committed purge batch resumes the same jo
 			phases.add(batch.phase);
 			artifact = null;
 			if (batch.artifacts.length !== 0) {
-				artifact = "generated_head:MEMORY.md";
-				expect(batch.artifacts).toMatchObject([{ key: artifact }]);
+				if (batch.phase === "transcripts") {
+					transcriptPlan = true;
+					expect(batch.artifacts).toMatchObject([{ key: "canonical:claude-code", kind: "transcript" }]);
+					artifact = JSON.stringify(["canonical:claude-code"]);
+				} else {
+					expect(batch.artifacts).toMatchObject([{ key: "generated_head:MEMORY.md" }]);
+					artifact = JSON.stringify(["generated_head:MEMORY.md"]);
+				}
 			}
 			if (batch.phase === "complete") break;
 		}
@@ -95,11 +106,12 @@ test("an abrupt owner crash after each committed purge batch resumes the same jo
 			"complete",
 		]);
 		expect(acknowledged).toBe(true);
+		expect(transcriptPlan).toBe(true);
 		const core = open(path, options);
 		try {
 			const db = core.connection();
 			expect(db.prepare("SELECT id FROM memories").all()).toEqual([{ id: "peer" }]);
-			for (const table of ["documents", "session_memories"])
+			for (const table of ["documents", "session_memories", "session_transcripts"])
 				expect(db.prepare(`SELECT 1 FROM ${table} WHERE agent_id=?`).get(agentId)).toBeNull();
 			expect(db.prepare("SELECT status FROM org_jobs WHERE id='crash-boundaries'").get()).toEqual({
 				status: "complete",
