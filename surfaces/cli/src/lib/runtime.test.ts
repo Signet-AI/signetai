@@ -1931,7 +1931,7 @@ describe("getDaemonStatus", () => {
 	});
 
 	it("reports why a live daemon refused a newer database", async () => {
-		const message = "Database schema version 206 is newer than this build supports (205). Update Signet.";
+		const message = "Database schema version 207 is newer than this build supports (206). Update Signet.";
 		globalThis.fetch = Object.assign(async (input: Parameters<typeof fetch>[0]) => {
 			const url = String(input);
 			if (url.endsWith("/health/live")) return Response.json({ status: "failed", pid: 42 });

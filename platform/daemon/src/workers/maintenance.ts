@@ -421,7 +421,7 @@ export function startMaintenanceWorker(
 			}
 		}
 		if (executed.length > 0) {
-			const postReport = await readDiagnostics("workers/maintenance.ts:422");
+			const postReport = await readDiagnostics("workers/maintenance.ts:424");
 			const improved = postReport.composite.score > preScore;
 
 			for (const exec of executed) {

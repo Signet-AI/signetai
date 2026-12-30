@@ -91,7 +91,6 @@ import {
 import { getDbAccessor } from "../../db/owner/accessor";
 import { DbOwnerError, isDbOwnerUnavailable } from "../../db/owner/client";
 import { getDbOwnerForAccessor } from "../../db/owner/runtime";
-import { ownerReadOne } from "../../db/owner/sql";
 import { isolationPrincipal } from "../../auth/principal";
 import { z } from "zod";
 import { fetchEmbedding } from "../../inference/embeddings/fetch";
@@ -158,7 +157,7 @@ import {
 } from "../../sessions/tracker.js";
 import { updateTranscriptLifecycle } from "../../transcripts/store/lifecycle";
 import {
-	COMPACTION_SESSION_SCOPE_SQL,
+	readCompactionSessionScope,
 	readTranscriptCaptureJobScopeAsync,
 	storedSessionScopeKey,
 } from "../../transcripts/store/session-transcripts";
@@ -1776,13 +1775,7 @@ function registerCompactionComplete(app: Hono): void {
 			const principal = c.get("principal");
 			if (!principal) return c.json({ error: "Principal required" }, 403);
 			const owner = await getDbOwnerForAccessor(getDbAccessor());
-			const sessionScope = await ownerReadOne<{ readonly fenced: number; readonly project: string | null }>(
-				owner,
-				COMPACTION_SESSION_SCOPE_SQL,
-				[agentId, body.sessionKey || null],
-				{ operation: "hooks.compaction.scope.read" },
-			);
-			if (sessionScope === null) throw new Error("Compaction scope unavailable");
+			const sessionScope = await readCompactionSessionScope(agentId, body.sessionKey || null);
 			if (sessionScope.fenced === 1) return c.json({ error: "agent_write_fenced" }, 409);
 			const duplicate = claimAutomaticSessionOrSkip(
 				body.sessionKey,

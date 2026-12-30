@@ -1414,7 +1414,7 @@
     },
     {
       "path": "http/routes/hooks-routes.ts",
-      "line": 1803,
+      "line": 1796,
       "api": "existsSync",
       "source": "if (!existsSync(getCurrentMemoryDbPath())) {",
       "category": "hot-path"
@@ -3379,91 +3379,91 @@
     },
     {
       "path": "transcripts/store/jsonl.ts",
-      "line": 600,
+      "line": 599,
       "api": "mkdirSync",
       "source": "mkdirSync(lockPath);",
       "category": "hot-path"
     },
     {
       "path": "transcripts/store/jsonl.ts",
-      "line": 601,
+      "line": 600,
       "api": "writeFileSync",
       "source": "writeFileSync(",
       "category": "hot-path"
     },
     {
       "path": "transcripts/store/jsonl.ts",
-      "line": 615,
+      "line": 614,
       "api": "rmSync",
       "source": "rmSync(lockPath, { recursive: true, force: true });",
       "category": "hot-path"
     },
     {
       "path": "transcripts/store/jsonl.ts",
-      "line": 625,
+      "line": 624,
       "api": "readFileSync",
       "source": "const parsed = JSON.parse(readFileSync(join(lockPath, \"owner.json\"), \"utf8\")) as { readonly token?: unknown };",
       "category": "hot-path"
     },
     {
       "path": "transcripts/store/jsonl.ts",
-      "line": 630,
+      "line": 629,
       "api": "rmSync",
       "source": "rmSync(lockPath, { recursive: true, force: true });",
       "category": "hot-path"
     },
     {
       "path": "transcripts/store/jsonl.ts",
-      "line": 639,
+      "line": 638,
       "api": "mkdirSync",
       "source": "mkdirSync(dirname(path), { recursive: true });",
       "category": "hot-path"
     },
     {
       "path": "transcripts/store/jsonl.ts",
-      "line": 693,
+      "line": 692,
       "api": "existsSync",
       "source": "if (!existsSync(path)) return null;",
       "category": "hot-path"
     },
     {
       "path": "transcripts/store/jsonl.ts",
-      "line": 694,
+      "line": 693,
       "api": "statSync",
       "source": "const stat = statSync(path);",
       "category": "hot-path"
     },
     {
       "path": "transcripts/store/jsonl.ts",
-      "line": 817,
+      "line": 816,
       "api": "existsSync",
       "source": "if (!existsSync(path)) {",
       "category": "hot-path"
     },
     {
       "path": "transcripts/store/jsonl.ts",
-      "line": 1187,
+      "line": 1186,
       "api": "existsSync",
       "source": "if (!existsSync(path)) return { outcome: \"missing\" };",
       "category": "hot-path"
     },
     {
       "path": "transcripts/store/jsonl.ts",
-      "line": 1356,
+      "line": 1355,
       "api": "existsSync",
       "source": "if (replacements.size === 0 || !existsSync(jsonlPath)) return Promise.resolve(0);",
       "category": "hot-path"
     },
     {
       "path": "transcripts/store/jsonl.ts",
-      "line": 1440,
+      "line": 1439,
       "api": "renameSync",
       "source": "renameSync(tmpPath, jsonlPath);",
       "category": "hot-path"
     },
     {
       "path": "transcripts/store/jsonl.ts",
-      "line": 1445,
+      "line": 1444,
       "api": "rmSync",
       "source": "rmSync(tmpPath, { force: true });",
       "category": "hot-path"
@@ -3567,7 +3567,7 @@
     },
     {
       "path": "transcripts/store/session-transcripts.ts",
-      "line": 2273,
+      "line": 2284,
       "api": "withReadDb",
       "source": "return getDbAccessor().withReadDb((db: ReadDb) => {",
       "category": "hot-path",

@@ -2158,9 +2158,20 @@ export async function getStoredSessionTranscriptInfoStrictAsync(
 	});
 }
 
-export const COMPACTION_SESSION_SCOPE_SQL = `SELECT
+const COMPACTION_SESSION_SCOPE_SQL = `SELECT
 	EXISTS (SELECT 1 FROM agent_write_fence WHERE agent_id = ?1) AS fenced,
 	(SELECT project FROM session_transcripts WHERE agent_id = ?1 AND session_key = ?2) AS project`;
+
+export async function readCompactionSessionScope(agentId: string, sessionKey: string | null) {
+	const scope = await ownerReadOne<{ readonly fenced: number; readonly project: string | null }>(
+		await getDbOwnerForAccessor(getDbAccessor()),
+		COMPACTION_SESSION_SCOPE_SQL,
+		[agentId, sessionKey],
+		{ operation: "hooks.compaction.scope.read" },
+	);
+	if (scope === null) throw new Error("Compaction scope unavailable");
+	return scope;
+}
 
 export interface StoredSessionRef {
 	readonly sessionKey: string;

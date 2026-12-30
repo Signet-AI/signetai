@@ -232,6 +232,17 @@ export function sourceItemPathsStatement(
 	} as const;
 }
 
+export function importPurgeWorkStatement({ sourceId, agentId }: PurgeSourceOwnedRowsInput) {
+	return {
+		sql: `SELECT EXISTS(SELECT 1 FROM source_import_files WHERE source_id = ?1 AND (?2 IS NULL OR agent_id = ?2)) AS files,
+			EXISTS(SELECT 1 FROM import_admission_ledger WHERE source_id = ?1 AND (?2 IS NULL OR agent_id = ?2))
+			OR EXISTS(SELECT 1 FROM source_import_migrations WHERE agent_id = ?2 AND state != 'complete') AS pending`,
+		params: [sourceId, agentId ?? null],
+		result: "get",
+		readonly: true,
+	} as const;
+}
+
 export function sourceImportAdmissionsStatement(sourceId: string, agentId: string | undefined) {
 	return {
 		sql: `SELECT key, agent_id, workspace_id, original_path FROM import_admission_ledger WHERE source_id = ?${agentId === undefined ? "" : " AND agent_id = ?"} LIMIT 25`,

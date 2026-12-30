@@ -3,7 +3,7 @@ import { dbOwnerQuery, dbOwnerSourcePurge } from "../../db/owner/runtime";
 import { migrateTranscriptImports } from "../../transcripts/import/migration";
 import { resolveWorkspacePath, loadSourcesConfig, type SignetSourceEntry } from "@signet/core";
 import { purgeTranscriptBytes, bindTranscriptSource } from "../../transcripts/import/bytes";
-import type { PurgeSourceOwnedRowsInput } from "./purge-tx";
+import { importPurgeWorkStatement, type PurgeSourceOwnedRowsInput } from "./purge-tx";
 import { withTranscriptImportOperationLock } from "../../transcripts/import/operation-lock";
 import { purgeImportOriginals } from "./item-purge";
 export { purgeSourceOwnedRowsInTx } from "./purge-tx";
@@ -31,17 +31,10 @@ async function invalidateTranscriptImportSource(input: PurgeSourceOwnedRowsInput
 }
 
 function readImportPurgeWork(input: PurgeSourceOwnedRowsInput) {
-	return dbOwnerQuery<{ files: number; pending: number }>(
-		{
-			sql: `SELECT EXISTS(SELECT 1 FROM source_import_files WHERE source_id = ?1 AND (?2 IS NULL OR agent_id = ?2)) AS files,
-				EXISTS(SELECT 1 FROM import_admission_ledger WHERE source_id = ?1 AND (?2 IS NULL OR agent_id = ?2))
-				OR EXISTS(SELECT 1 FROM source_import_migrations WHERE agent_id = ?2 AND state != 'complete') AS pending`,
-			params: [input.sourceId, input.agentId ?? null],
-			result: "get",
-			readonly: true,
-		},
-		{ operation: "sources.import.purge.witness", lane: "read" },
-	);
+	return dbOwnerQuery<{ files: number; pending: number }>(importPurgeWorkStatement(input), {
+		operation: "sources.import.purge.witness",
+		lane: "read",
+	});
 }
 
 export async function purgeSourceOwnedRows(
