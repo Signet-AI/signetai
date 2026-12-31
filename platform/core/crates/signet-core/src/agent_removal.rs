@@ -24,8 +24,8 @@ mod transcript_batch;
 use transcript_batch::{TRANSCRIPT_CURSOR, TRANSCRIPT_ROWS, purge_transcript_batch};
 
 const PURGE_TURN: Duration = Duration::from_millis(15);
-const ARCHIVE_TURN: Duration = Duration::from_millis(32);
-const ARCHIVE_ROWS: i64 = 128;
+const ARCHIVE_TURN: Duration = Duration::from_millis(8);
+const ARCHIVE_ROWS: i64 = 64;
 const MEMORY_ROWS: i64 = 64;
 const FTS_CURSOR: &str = "reference:fts_shard_keys";
 const PAGE_ROWS: u32 = 256;
@@ -290,6 +290,7 @@ fn archive_and_remove(
             rows: None,
         });
     }
+    let mut turn = RepairTurn::new(tx, i64::from(MAX_TURN_ROWS), ARCHIVE_TURN)?;
     let now = permit.now();
     let mut progress = match state.first("job_id").and_then(Value::as_str) {
         Some(current) if current == job => serde_json::from_str::<ArchiveCursor>(
@@ -330,7 +331,6 @@ fn archive_and_remove(
         "entity_dependencies",
         "classification_assignments",
     ];
-    let mut turn = RepairTurn::new(tx, i64::from(MAX_TURN_ROWS), ARCHIVE_TURN)?;
     while let Some(table) = tables.get(progress.table) {
         let deleting = *table == "classification_assignments";
         let bound = if progress.after.is_some() {

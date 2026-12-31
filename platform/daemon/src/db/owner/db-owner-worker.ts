@@ -517,6 +517,14 @@ export function runDbOwnerWorker(): void {
 		if (now - lastMaintenanceAt >= MAINTENANCE_STARVATION_MS) return 0;
 		return Math.max(0, FOREGROUND_GRACE_MS - (now - lastForegroundAt));
 	}
+	let lastFtsRepairAt = 0;
+	function ftsRepairHoldMs(): number {
+		const now = Date.now();
+		const lastTurnAt = foregroundQueue.length > 0 ? Math.max(lastFtsRepairAt, lastMaintenanceAt) : lastFtsRepairAt;
+		if (now - lastTurnAt >= MAINTENANCE_STARVATION_MS) return 0;
+		if (foregroundQueue.length > 0 || maintenanceQueue.length > 0) return FOREGROUND_GRACE_MS;
+		return Math.max(0, FOREGROUND_GRACE_MS - (now - lastForegroundAt));
+	}
 	let activeJob: JobExecutionContext | null = null;
 	let writeBlocked = false;
 	let draining = false;
@@ -2395,6 +2403,7 @@ export function runDbOwnerWorker(): void {
 				const base = FTS_BASES[(ftsRepairCursor + offset) % FTS_BASES.length];
 				if (base === undefined || !hasPendingFtsAdmissionRepair(db, base)) continue;
 				ftsRepairCursor = (ftsRepairCursor + offset + 1) % FTS_BASES.length;
+				lastFtsRepairAt = Date.now();
 				db.exec("PRAGMA busy_timeout=0");
 				db.exec("BEGIN IMMEDIATE");
 				try {
@@ -2432,6 +2441,11 @@ export function runDbOwnerWorker(): void {
 			if (orphanedBy(undefined)) {
 				exitAsOrphan(null);
 				return;
+			}
+			const repairHold = ftsRepairDue ? ftsRepairHoldMs() : 0;
+			if (repairHold > 0) {
+				ftsRepairDue = false;
+				scheduleFtsRepair(repairHold);
 			}
 			if (ftsRepairDue) repairFtsBatch();
 			if (exiting) return;

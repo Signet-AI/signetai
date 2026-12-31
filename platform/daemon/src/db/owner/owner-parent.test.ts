@@ -758,7 +758,7 @@ describe("DB owner parent binding", () => {
 						...process.env,
 						SIGNET_TEST_POISONED_SQL_TRACE: trace,
 						SIGNET_TEST_POISONED_FTS_ARM: arm,
-						SIGNET_DB_OWNER_TEST_COMMIT_RESULT_PAUSE_MS: "200",
+						SIGNET_DB_OWNER_TEST_COMMIT_RESULT_PAUSE_MS: "300",
 						SIGNET_DB_OWNER_TEST_COMMIT_RESULT_GATE: commitGate,
 					},
 				},

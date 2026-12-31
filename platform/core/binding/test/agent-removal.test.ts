@@ -248,7 +248,7 @@ test("a large archive finishes in full pages when planner statistics predate its
 			});
 		} while (result.status === "in_progress");
 		expect(result.rows).toEqual({ agents: 1, memories: count, "memory_history.archived": count });
-		expect(turns).toBeLessThanOrEqual(Math.ceil(count / 128) + 1);
+		expect(turns).toBeLessThanOrEqual(Math.ceil(count / 64) + 1);
 	} finally {
 		core.close();
 	}
