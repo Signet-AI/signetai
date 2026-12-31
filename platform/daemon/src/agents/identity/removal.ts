@@ -54,6 +54,12 @@ export function agentLifecycleHeader(p: Principal, agentId: string, deadlineMs =
 	};
 }
 
+export async function removeFromRosterFile(workspace: string, name: string): Promise<void> {
+	const [outcome] = await Promise.allSettled([pruneAgentRosterProjection(workspace, [name])]);
+	if (outcome.status === "rejected")
+		logger.warn("api", "Could not take a removed agent out of agent.yaml", { name, error: String(outcome.reason) });
+}
+
 interface ArchiveRun {
 	readonly first: Promise<NativeRemovalResult>;
 	readonly complete: Promise<NativeRemovalResult>;
@@ -109,12 +115,7 @@ export async function archiveAndRemoveAgent(
 	const complete = first
 		.then(async (initial) => {
 			if (initial.status === "not_found") return initial;
-			try {
-				await pruneAgentRosterProjection(workspace, [name]);
-			} catch (error) {
-				logger.warn("api", "Agent roster projection could not be updated", { agentId, error: String(error) });
-				throw new IdentityError(503, "archive_roster_projection", "Could not update the agent roster; retry archive");
-			}
+			await removeFromRosterFile(workspace, name);
 			let result = initial;
 			while (result.status === "in_progress" && !shouldStop()) result = await step();
 			return result;

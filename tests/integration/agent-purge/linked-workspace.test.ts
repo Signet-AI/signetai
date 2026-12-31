@@ -1,11 +1,11 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { lstatSync } from "node:fs";
-import { mkdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { cli, personalDaemon } from "../org-mode/conversion-support";
 import type { OrgDaemon } from "../org-mode/daemon";
-import { request, success } from "../org-mode/http";
+import { record, request, success, until } from "../org-mode/http";
 
 async function link(path: string, target: string): Promise<void> {
 	await rename(path, target);
@@ -94,4 +94,101 @@ test.skipIf(process.platform === "win32").each([
 		}
 	},
 	90_000,
+);
+
+test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+	"a finished removal succeeds and names a linked agent.yaml it cannot change",
+	async () => {
+		const daemon = await personalDaemon();
+		const config = join(daemon.workspace, "agent.yaml");
+		const directory = join(daemon.root, "managed");
+		const target = join(directory, "signet.yaml");
+		const database = join(daemon.workspace, "data/signet.db");
+		const large = 30_000;
+		const names = [...removed, "cli-large"];
+		try {
+			await mkdir(directory);
+			for (const name of names) success(await request(daemon.origin, "/api/agents", {}, "POST", { name }), "create");
+			await daemon.stop();
+			const seed = new Database(database);
+			try {
+				seed
+					.query(`WITH RECURSIVE batch(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM batch WHERE i<?)
+					 INSERT INTO memories(id,agent_id,content,created_at,updated_at)
+					 SELECT 'large-'||i,'cli-large','Fixture '||i,datetime('now'),datetime('now') FROM batch`)
+					.run(large);
+			} finally {
+				seed.close();
+			}
+			const roster = [...names, "keeper"].map((name) => `    - name: ${name}\n`).join("");
+			const text = `${await readFile(config, "utf8")}agents:\n  roster:\n${roster}`;
+			await writeFile(config, text);
+			await link(config, target);
+			await chmod(target, 0o444);
+			await chmod(directory, 0o555);
+			await daemon.start();
+
+			const remove = (name: string, query = "", prefer = {}) =>
+				request(daemon.origin, `/api/agents/${name}${query}`, {}, "DELETE", undefined, prefer);
+			const inBackground = { Prefer: "respond-async" };
+			const warning = expect.stringContaining(target);
+			expect(await remove("archived")).toMatchObject({ status: 200, body: { mode: "archive", warning } });
+			expect((await remove("archived")).status).toBe(409);
+			expect(await remove("archived", "", inBackground)).toMatchObject({
+				status: 200,
+				body: { success: true, warning },
+			});
+			expect(await remove("purged", "?purge=true")).toMatchObject({ status: 200, body: { purged: true, warning } });
+			expect((await remove("purged", "?purge=true")).status).toBe(404);
+			const job = await remove("job", "?purge=true", inBackground);
+			expect(job.status).toBe(202);
+			const status = `/api/agents/job?purgeJob=${record(job.body).jobId}`;
+			await until(async () => record((await request(daemon.origin, status)).body).phase === "complete", "purge job");
+			expect((await request(daemon.origin, status)).body).toMatchObject({ warning });
+			for (const args of [
+				["remove", "cli-archived"],
+				["remove", "cli-large"],
+				["remove", "cli-large", "--status"],
+				["purge", "cli-purged", "--force"],
+			]) {
+				const result = await cli(daemon, ["agent", ...args]);
+				expect(result.code, result.stdout + result.stderr).toBe(0);
+				expect(result.stderr).toContain(target);
+			}
+
+			const survivors = () => {
+				const db = new Database(database, { readonly: true });
+				try {
+					return {
+						agents: db.query("SELECT id FROM agents ORDER BY id").values().flat(),
+						archived: db
+							.query("SELECT count(*) FROM memories WHERE agent_id='cli-large' AND visibility='archived'")
+							.values()
+							.flat(),
+					};
+				} finally {
+					db.close();
+				}
+			};
+			const expected = { agents: ["default", "keeper"], archived: [large] };
+			expect(survivors()).toEqual(expected);
+			await daemon.restart();
+			expect(survivors()).toEqual(expected);
+			expect(await readFile(target, "utf8")).toBe(text);
+
+			await chmod(directory, 0o755);
+			await daemon.restart();
+			expect([...(await readFile(target, "utf8")).matchAll(/- name: (\S+)/g)].map((match) => match[1])).toEqual([
+				"keeper",
+			]);
+			expect((await request(daemon.origin, "/api/agents/archived?archiveStatus=true")).body).toEqual({
+				agentId: "archived",
+				phase: "complete",
+			});
+		} finally {
+			await chmod(directory, 0o755);
+			await daemon.dispose();
+		}
+	},
+	120_000,
 );

@@ -112,6 +112,9 @@ function addToRoster(dir: string, name: string, policy: string, group: string | 
 	cfg.agents = { ...agents, roster: filtered };
 	writeYaml(dir, cfg);
 }
+function printWarning(warning: string | undefined): void {
+	if (warning) console.error(chalk.yellow(`  ${warning}`));
+}
 export function validateName(name: string): string | null {
 	if (name === "default") return "Cannot use reserved name 'default'";
 	if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) return "Name must be lowercase alphanumeric + hyphens only";
@@ -262,11 +265,16 @@ export function registerAgentCommands(program: Command, deps: AgentDeps): void {
 			const path = `/api/agents/${encodeURIComponent(name)}`;
 			const statusPath = (agentId: string) => `/api/agents/${encodeURIComponent(agentId)}?archiveStatus=true`;
 			const command = `signet agent remove --status -- '${name.replaceAll("'", "'\\''")}'`;
-			type ArchiveStatus = { readonly agentId: string; readonly phase: "running" | "paused" | "complete" };
+			type ArchiveStatus = {
+				readonly agentId: string;
+				readonly phase: "running" | "paused" | "complete";
+				readonly warning?: string;
+			};
 			if (options.status) {
 				const status = await deps.fetchDaemonResult<ArchiveStatus>(statusPath(name));
 				if (status.ok && status.data.agentId === name) {
 					console.log(`Agent ${name} archive: ${status.data.phase}`);
+					printWarning(status.data.warning);
 					process.exitCode = status.data.phase === "complete" ? 0 : status.data.phase === "paused" ? 1 : 2;
 					return;
 				}
@@ -279,6 +287,7 @@ export function registerAgentCommands(program: Command, deps: AgentDeps): void {
 				method: "DELETE",
 				headers: { Prefer: "respond-async" },
 			});
+			let warning = admission.ok ? admission.data.warning : undefined;
 			if (!admission.ok || admission.data.success !== true) {
 				const agentId = admission.ok ? admission.data.agentId : undefined;
 				if (!agentId || !admission.ok || admission.data.phase !== "running") {
@@ -303,6 +312,7 @@ export function registerAgentCommands(program: Command, deps: AgentDeps): void {
 						timeout: Math.ceil(Math.min(5_000, remaining)),
 					});
 					phase = status?.agentId === agentId ? status.phase : undefined;
+					warning = status?.warning;
 					if (phase === "complete" || phase === "paused") break;
 					await new Promise<void>((resolve) =>
 						setTimeout(resolve, Math.min(500, Math.max(0, deadline - performance.now()))),
@@ -322,6 +332,7 @@ export function registerAgentCommands(program: Command, deps: AgentDeps): void {
 
 			spinner.succeed(`Agent ${chalk.cyan(name)} removed`);
 			console.log(chalk.dim("  Memories archived. Files retained in agents/ directory."));
+			printWarning(warning);
 		});
 
 	agentCmd
@@ -386,6 +397,7 @@ export function registerAgentCommands(program: Command, deps: AgentDeps): void {
 			const admission = await deps.fetchDaemonResult<{
 				readonly success?: boolean;
 				readonly jobId?: string;
+				readonly warning?: string;
 				readonly agentId?: string;
 			}>(`/api/agents/${encodeURIComponent(name)}?purge=true`, {
 				method: "DELETE",
@@ -404,6 +416,7 @@ export function registerAgentCommands(program: Command, deps: AgentDeps): void {
 				return;
 			}
 			const result = admission.ok ? admission.data : null;
+			let warning = result?.warning;
 			if (typeof result?.jobId === "string" && typeof result.agentId === "string") {
 				const statusPath = `/api/agents/${encodeURIComponent(result.agentId)}?purgeJob=${encodeURIComponent(result.jobId)}`;
 				spinner.info(`Agent purge accepted (${result.jobId}); waiting for completion`);
@@ -414,9 +427,11 @@ export function registerAgentCommands(program: Command, deps: AgentDeps): void {
 						readonly jobId: string;
 						readonly phase: string;
 						readonly error: string | null;
+						readonly warning?: string;
 					}>(statusPath);
 					if (status?.jobId === result.jobId) {
 						unavailable = 0;
+						warning = status.warning;
 						if (status.phase === "complete") break;
 						if (status.phase === "failed") {
 							spinner.fail(`Agent purge incomplete (${result.jobId}): ${status.error ?? "cleanup failed"}`);
@@ -440,6 +455,7 @@ export function registerAgentCommands(program: Command, deps: AgentDeps): void {
 			if (existsSync(dir)) rmSync(dir, { recursive: true, force: true });
 
 			spinner.succeed(`Agent ${chalk.cyan(name)} purged`);
+			printWarning(warning);
 		});
 
 	agentCmd

@@ -6,7 +6,13 @@ import { join } from "node:path";
 import { loadMemoryConfig } from "./memory-config";
 import { livePauseState } from "./active-config";
 import { openRuntimeConfig, reloadRuntimeConfig, runtimeConfigHealth } from "./runtime-config-store";
-import { pruneAgentRosterProjection, publishRuntimeConfig, readAuthSetting, updateAuthSetting } from "./runtime-file";
+import {
+	pruneAgentRosterProjection,
+	publishRuntimeConfig,
+	readAuthSetting,
+	removedAgentRosterWarning,
+	updateAuthSetting,
+} from "./runtime-file";
 
 const dirs: string[] = [];
 
@@ -240,6 +246,24 @@ describe("POST /api/config", () => {
 		expect(await readAuthSetting(dir, "mode")).toBe("local");
 		expect(save(alias, [GRAPH_ON]).saves[0]).toMatchObject({ status: 200 });
 		expect(readFileSync(join(dir, "agent.yaml"), "utf8")).toBe(GRAPH_ON);
+	});
+
+	it("warns about a removed agent only while agent.yaml lists it or cannot be checked", async () => {
+		const roster = (name: string) => `agents:\n  roster:\n    - name: ${name}\n`;
+		for (const [text, warning] of [
+			[roster("gone"), "still lists it"],
+			["agents: [", "could not be checked"],
+			[roster("kept"), null],
+			[GRAPH_OFF, null],
+		] as const) {
+			const dir = workspace(text);
+			const result = await removedAgentRosterWarning(dir, "gone");
+			if (warning === null) expect(result).toBeUndefined();
+			else {
+				expect(result).toContain(warning);
+				expect(result).toContain("agent.yaml");
+			}
+		}
 	});
 
 	it.skipIf(process.platform === "win32")("prunes a linked agent.yaml in place but refuses auth edits", async () => {

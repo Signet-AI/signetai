@@ -5,7 +5,12 @@ import { resolveAgentMemoryPolicy } from "@signet/core";
 import type { Env, Hono, MiddlewareHandler } from "hono";
 import { invalidateAgentScopeCache } from "../../agents/identity/agent-id.js";
 import { purgeAndRemoveAgent, readAgentPurge, scheduleAgentPurge } from "../../agents/identity/purge.js";
-import { archiveAndRemoveAgent, readAgentArchive, retiredAgentPurgeTarget } from "../../agents/identity/removal.js";
+import {
+	archiveAndRemoveAgent,
+	readAgentArchive,
+	removeFromRosterFile,
+	retiredAgentPurgeTarget,
+} from "../../agents/identity/removal.js";
 import { DbOwnerError, isDbOwnerUnavailable } from "../../db/owner/client";
 import { hintConfigRetry } from "../../auth/identity-middleware";
 import { IdentityError } from "../../auth/organization-store";
@@ -22,7 +27,7 @@ import { type LogCategory, type LogEntry, logger } from "../../runtime/logging/l
 import { livePauseState } from "../../config/active-config.js";
 import {
 	publishRuntimeConfig,
-	pruneAgentRosterProjection,
+	removedAgentRosterWarning,
 	requireValidConfig,
 	saveUpdateConfig,
 	withConfigLock,
@@ -297,11 +302,13 @@ export function registerMiscRoutes(app: Hono): void {
 			if (jobId === undefined) {
 				const phase = await readAgentArchive(name);
 				if (phase === null) return c.json({ error: "Agent archive not found" }, 404);
-				return c.json({ agentId: name, phase });
+				const warning = phase === "complete" ? await removedAgentRosterWarning(AGENTS_DIR, name) : undefined;
+				return c.json({ agentId: name, phase, warning });
 			}
 			const status = await readAgentPurge(p, name, jobId);
 			if (!status) return c.json({ error: "Purge job not found" }, 404);
-			return c.json({ jobId, phase: status.phase, error: status.error, rows: status.rows });
+			const warning = status.phase === "complete" ? await removedAgentRosterWarning(AGENTS_DIR, name) : undefined;
+			return c.json({ jobId, phase: status.phase, error: status.error, rows: status.rows, warning });
 		} catch (error) {
 			logger.warn("api", "Agent removal status unavailable", { agentId: name, jobId, error: String(error) });
 			return c.json({ error: "Removal status unavailable" }, 503);
@@ -482,8 +489,9 @@ export function registerMiscRoutes(app: Hono): void {
 		try {
 			if (!purge && !agent && (await readAgentArchive(target.id)) === "complete") {
 				if (!preferAsync) return c.json({ error: "Agent is already archived" }, 409);
-				await pruneAgentRosterProjection(AGENTS_DIR, [name]);
-				return c.json({ success: true, purged: false, mode: "archive" });
+				await removeFromRosterFile(AGENTS_DIR, name);
+				const warning = await removedAgentRosterWarning(AGENTS_DIR, name);
+				return c.json({ success: true, purged: false, mode: "archive", warning });
 			}
 			result =
 				purge && preferAsync
@@ -510,22 +518,14 @@ export function registerMiscRoutes(app: Hono): void {
 			c.header("Location", `/api/agents/${encodeURIComponent(target.id)}?archiveStatus=true`);
 			return c.json({ agentId: target.id, phase: "running" }, 202);
 		}
-		try {
-			if (purge) await pruneAgentRosterProjection(AGENTS_DIR, [name]);
-		} catch (error) {
-			logger.error("api", "Agent roster projection could not be updated", error instanceof Error ? error : undefined, {
-				agentId: target.id,
-			});
-			if (!("jobId" in result)) {
-				return c.json({ error: "Agent removed, but its roster projection could not be updated", removed: true }, 503);
-			}
-		}
+		if (purge) await removeFromRosterFile(AGENTS_DIR, name);
 		if ("jobId" in result) {
 			c.header("Preference-Applied", "respond-async");
 			c.header("Location", `/api/agents/${encodeURIComponent(target.id)}?purgeJob=${encodeURIComponent(result.jobId)}`);
 			return c.json({ jobId: result.jobId, agentId: target.id }, 202);
 		}
-		return c.json({ success: true, purged: purge, mode: result.mode, rows: result.rows });
+		const warning = await removedAgentRosterWarning(AGENTS_DIR, name);
+		return c.json({ success: true, purged: purge, mode: result.mode, rows: result.rows, warning });
 	});
 
 	app.get("/api/update/check", async (c) => {

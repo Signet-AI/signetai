@@ -17,7 +17,8 @@ after it commits the purge job and blocks new writes for that agent.
 Without that preference, the request waits for completion.
 
 Poll the `Location` (`GET /api/agents/:agentId?purgeJob=:jobId`) for
-`{ jobId, phase, error, rows? }`. `complete` includes the deletion receipt;
+`{ jobId, phase, error, rows?, warning? }`. `complete` includes the deletion
+receipt, and a `warning` if `agent.yaml` still lists the agent;
 `failed` means the purge did not finish. Other phases are in progress.
 Disconnecting does not cancel the purge. The local `signet agent purge`
 command reports acceptance immediately and waits for the terminal receipt.

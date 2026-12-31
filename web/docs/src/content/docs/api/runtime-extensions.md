@@ -131,12 +131,17 @@ With `purge=true`, the daemon fences the agent and waits for deletion to finish.
 
 `rows` counts changed rows by kind; keys vary with what the agent owned.
 
+The agent is also taken out of `agents.roster` in `agent.yaml`. If Signet
+cannot do that, for example because `agent.yaml` links to a read-only file, the
+removal still succeeds and the response has a `warning` that names the file.
+Delete the entry yourself, or make the file writable and restart the daemon.
+Don't repeat the removal. Background removals report the same `warning` in
+their `complete` status, and the CLI prints it and exits `0`.
+
 **Errors:** `404` if the agent does not exist; `409` with
 `reason: "purge_already_admitted"` if a purge is already running. `503` with
 `reason: "purge_incomplete"` means deletion started but did not finish. It can
-resume after restart; retry the same request if the job is incomplete. A
-`503` with `removed: true` means removal finished but the roster file could
-not be updated.
+resume after restart; retry the same request if the job is incomplete.
 
 ## Skills
 
