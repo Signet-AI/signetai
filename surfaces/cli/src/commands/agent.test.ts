@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { Command } from "commander";
 import { registerAgentCommands } from "./agent";
 import { createDaemonClient } from "../lib/daemon";
+import { selectDaemon } from "../lib/organization-target";
 
 const prevLog = console.log;
 const tempDirs: string[] = [];
@@ -114,7 +115,7 @@ describe("registerAgentCommands", () => {
 		process.env.SIGNET_DAEMON_URL = server.url.origin;
 		try {
 			const program = new Command();
-			registerAgentCommands(program, { AGENTS_DIR: dir, ...createDaemonClient(Number(server.url.port)) });
+			registerAgentCommands(program, { AGENTS_DIR: dir, ...createDaemonClient(await selectDaemon({ path: dir })) });
 			await program.parseAsync(["node", "test", "agent", "remove", "writer"]);
 			expect(process.exitCode).toBe(2);
 			expect(requests).toEqual(["DELETE /api/agents/writer", "GET /api/agents/writer?archiveStatus=true"]);
