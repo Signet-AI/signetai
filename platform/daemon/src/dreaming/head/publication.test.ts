@@ -73,6 +73,11 @@ test.each([
 			rmSync(join(workspace, "agents"), { recursive: true });
 			expect(publish()).toMatchObject({ ok: true, publication: "completed" });
 			expect(readFileSync(target, "utf8")).toContain("- Meeting is Tuesday.");
+			if (process.platform !== "win32") {
+				for (const directory of [join(workspace, "agents"), agent]) {
+					expect(lstatSync(directory).mode & 0o777).toBe(0o755 & ~process.umask());
+				}
+			}
 			return;
 		}
 		const authored = "<!-- generated 2026-01-01 by my script -->\nHand-maintained notes\n";

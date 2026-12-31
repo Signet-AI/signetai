@@ -63,7 +63,7 @@ function unixProjectionFilesystem(): ProjectionFilesystem {
 			return code === osConstants.errno.ENOENT ? null : fail("open", code);
 		},
 		mkdir(parent: number, name: string): void {
-			if (library.symbols.mkdirat(parent, ptr(cstr(name)), 0o700) < 0) {
+			if (library.symbols.mkdirat(parent, ptr(cstr(name)), 0o755) < 0) {
 				const code = errno();
 				if (code !== osConstants.errno.EEXIST) fail("mkdir", code);
 			}
