@@ -1139,7 +1139,7 @@ route_domain! {
     PlanHeadPublication => "head.publicationPlan", Read;
     AckHeadPublication => "head.ackPublication", Admin;
     SetAgentArchived => "agent.setArchived", Admin;
-    ArchiveAndRemoveAgent => "agent.archiveAndRemove", Local;
+    ArchiveAndRemoveAgent => "agent.archiveAndRemove", Admin;
     BeginAgentPurge => "agent.purgeBegin", Admin;
     NextAgentPurge => "agent.purgeNext", Admin;
     FinishAgentPurge => "agent.purgeFinish", Admin;

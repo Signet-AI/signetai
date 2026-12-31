@@ -41,6 +41,14 @@ impl Authority {
         self.kind == AuthorityKind::Local
     }
 
+    pub(crate) fn unscoped_personal(&self) -> bool {
+        self.local()
+            || (self.kind == AuthorityKind::Legacy
+                && !self.organization_mode()
+                && self.bound_agent_id.is_none()
+                && self.allowed_projects.is_none())
+    }
+
     pub(crate) fn uses_agent_audience(&self) -> bool {
         self.local() || (self.kind == AuthorityKind::Legacy && !self.organization_mode())
     }

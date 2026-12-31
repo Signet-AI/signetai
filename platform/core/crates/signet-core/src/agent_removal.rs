@@ -235,6 +235,12 @@ fn authorize_remove(
     if id == "default" || organization_agent_in_tx(tx)?.is_some() {
         return Err(Error::Isolation(IsolationErrorCode::OrgPolicy));
     }
+    if !permit
+        .principal()
+        .is_some_and(|actor| actor.unscoped_personal())
+    {
+        return Err(Error::Isolation(IsolationErrorCode::Permission));
+    }
     if !tx
         .query(
             "SELECT 1 FROM agents WHERE id=? AND (name='default' OR kind='organization')",
@@ -476,7 +482,7 @@ fn authorize_begin(tx: &mut Tx<'_>, permit: &Permit, input: &BeginAgentPurgePayl
         return Err(Error::Conflict("protected_agent".into()));
     }
     if (organization.is_some() && actor.user_id().is_none())
-        || (organization.is_none() && !actor.local())
+        || (organization.is_none() && !actor.unscoped_personal())
     {
         return Err(Error::Isolation(IsolationErrorCode::Permission));
     }
@@ -2077,7 +2083,9 @@ pub fn retry_plan(
     use crate::isolation_contract::{IsolationPermission, IsolationPrincipal};
     if !matches!(
         input.principal,
-        IsolationPrincipal::User { .. } | IsolationPrincipal::Local { .. }
+        IsolationPrincipal::User { .. }
+            | IsolationPrincipal::Local { .. }
+            | IsolationPrincipal::Legacy { .. }
     ) || input.agent_id.trim().is_empty()
         || input.agent_id.len() > 4096
     {
@@ -2089,7 +2097,7 @@ pub fn retry_plan(
     if actor.bound_agent_id().is_some()
         || actor.allowed_projects().is_some()
         || (organization && actor.user_id().is_none())
-        || (!organization && !actor.local())
+        || (!organization && !actor.unscoped_personal())
     {
         return Err(Error::Isolation(IsolationErrorCode::Permission));
     }

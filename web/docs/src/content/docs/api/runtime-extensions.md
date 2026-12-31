@@ -94,7 +94,8 @@ Changing from `group` to another policy requires clearing the group.
 
 ### DELETE /api/agents/:name
 
-Remove an agent. Requires `admin`. The `default` agent cannot be removed
+Remove an agent. Requires `admin`; a credential limited to an agent or project
+gets `403`. The `default` agent cannot be removed
 (`400`).
 
 Without `purge=true`, the daemon fences the agent against writes, archives its
@@ -103,7 +104,7 @@ archives on startup. `GET /api/agents` marks unfinished archives with
 `status: "archiving"`. This is not the reversible archive operation available
 in an [organization](/api/organization/#agents).
 
-An unscoped local administrator can send `Prefer: respond-async` to receive
+An unscoped administrator can send `Prefer: respond-async` to receive
 `202` and a `Location` header if archiving continues after admission. Poll
 `GET /api/agents/:id?archiveStatus=true` for `running`, `paused`, or `complete`.
 Repeat the DELETE to resume a paused archive. The same preference makes a

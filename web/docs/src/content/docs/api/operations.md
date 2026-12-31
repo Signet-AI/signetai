@@ -10,7 +10,7 @@ Health probes, `GET /api/status`, and queue diagnostics are documented in the
 
 ## Local agent purge
 
-An unscoped local administrator can send
+An unscoped administrator can send
 `DELETE /api/agents/:name?purge=true` with `Prefer: respond-async`. The
 daemon returns `202` with `{ jobId, agentId }` and a `Location` header
 after it commits the purge job and blocks new writes for that agent.

@@ -281,14 +281,15 @@ export function registerMiscRoutes(app: Hono): void {
 		const p = c.get("principal");
 		const scoped = resolveScopedAgentId(c, name);
 		if (
-			p?.kind !== "local" ||
+			!p ||
+			p.kind === "user" ||
 			p.boundAgentId !== null ||
 			p.allowedProjects !== null ||
 			scoped.error ||
 			scoped.agentId !== name ||
 			c.get("auth")?.claims?.scope.project
 		) {
-			return c.json({ error: "Removal status requires an unscoped local administrator" }, 403);
+			return c.json({ error: "Removal status requires an unscoped administrator" }, 403);
 		}
 		if (jobId !== undefined && !/^job_[a-f0-9]{32}$/.test(jobId)) return c.json({ error: "Invalid purge job id" }, 400);
 		c.header("Cache-Control", "no-store");
@@ -477,7 +478,6 @@ export function registerMiscRoutes(app: Hono): void {
 		if (c.get("auth")?.claims?.scope.project || p.boundAgentId !== null || p.allowedProjects !== null) {
 			return c.json({ error: "Agent removal requires an unscoped administrator" }, 403);
 		}
-		if (!purge && p.kind !== "local") return c.json({ error: "Archive requires an unscoped local administrator" }, 403);
 		let result: Awaited<ReturnType<typeof archiveAndRemoveAgent>> | { readonly jobId: string };
 		try {
 			if (!purge && !agent && (await readAgentArchive(target.id)) === "complete") {
@@ -486,7 +486,7 @@ export function registerMiscRoutes(app: Hono): void {
 				return c.json({ success: true, purged: false, mode: "archive" });
 			}
 			result =
-				purge && p.kind === "local" && preferAsync
+				purge && preferAsync
 					? await scheduleAgentPurge(p, target.id)
 					: purge
 						? await purgeAndRemoveAgent(p, target.id)

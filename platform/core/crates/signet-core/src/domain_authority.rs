@@ -6,8 +6,7 @@ use crate::domain_types::{
 use crate::executor::{Tx, WriteResult};
 use crate::isolation_admission::{CompartmentWriteScope, classifications_for_write_in_tx};
 use crate::isolation_authorization::{
-    Authority, AuthorityKind, require_agent_in_tx, require_permission, require_principal_in_tx,
-    require_project,
+    Authority, require_agent_in_tx, require_permission, require_principal_in_tx, require_project,
 };
 use crate::isolation_contract::{
     IsolationErrorCode, IsolationPermission, IsolationPrincipal, RequestedReach,
@@ -143,11 +142,7 @@ impl Permit<'_> {
         let authority = self.principal().ok_or(Error::AuthorityChanged)?;
         if has_reader
             || authority.local()
-            || (matches!(self.target(), DomainTarget::Workspace)
-                && authority.kind() == AuthorityKind::Legacy
-                && !authority.organization_mode()
-                && authority.bound_agent_id().is_none()
-                && authority.allowed_projects().is_none())
+            || (matches!(self.target(), DomainTarget::Workspace) && authority.unscoped_personal())
         {
             return Ok(authority);
         }
