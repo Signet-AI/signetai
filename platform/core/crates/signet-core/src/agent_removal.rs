@@ -291,14 +291,6 @@ fn archive_and_remove(
         });
     }
     let now = permit.now();
-    let tables = [
-        "memories",
-        "entities",
-        "entity_aspects",
-        "entity_attributes",
-        "entity_dependencies",
-        "classification_assignments",
-    ];
     let mut progress = match state.first("job_id").and_then(Value::as_str) {
         Some(current) if current == job => serde_json::from_str::<ArchiveCursor>(
             state
@@ -318,12 +310,6 @@ fn archive_and_remove(
                 "UPDATE agents SET archived_at=COALESCE(archived_at,?2),updated_at=?2 WHERE id=?1",
                 Params::Positional(&[id.into(), now.into()]),
             )?;
-            for table in tables
-                .into_iter()
-                .chain(["fts_shard_dirty", "fts_shard_pending_rows"])
-            {
-                tx.execute(&format!("ANALYZE {table}"), Params::None)?;
-            }
             ArchiveCursor {
                 table: 0,
                 after: None,
@@ -336,13 +322,21 @@ fn archive_and_remove(
             }
         }
     };
+    let tables = [
+        "memories",
+        "entities",
+        "entity_aspects",
+        "entity_attributes",
+        "entity_dependencies",
+        "classification_assignments",
+    ];
     let mut turn = RepairTurn::new(tx, i64::from(MAX_TURN_ROWS), ARCHIVE_TURN)?;
-    tx.execute("ANALYZE fts_shard_members", Params::None)?;
-    if progress.table == 0
-        && progress.after.is_none()
-        && !tx.fts_flush_archive_backlog(id, &mut turn)?
-    {
-        return checkpoint_archive(tx, id, now, &progress);
+    if progress.table == 0 && progress.after.is_none() {
+        let flushed = tx.fts_flush_archive_backlog(id, &mut turn)?;
+        tx.execute("ANALYZE fts_shard_members", Params::None)?;
+        if !flushed {
+            return checkpoint_archive(tx, id, now, &progress);
+        }
     }
     while let Some(table) = tables.get(progress.table) {
         let deleting = *table == "classification_assignments";
@@ -474,6 +468,7 @@ fn install_fence(tx: &mut Tx<'_>, agent: &str, job: &str, now: &str) -> Result<(
     {
         return Err(Error::AuthorityChanged);
     }
+    tx.execute("ANALYZE", Params::None)?;
     Ok(())
 }
 

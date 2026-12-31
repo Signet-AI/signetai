@@ -163,18 +163,22 @@ test("legacy archive resumes after reopening without repeating the audit or admi
 	}
 });
 
+function outgrowStatistics(core: ReturnType<typeof open>, count: number) {
+	const db = core.connection();
+	db.prepare("INSERT INTO agents(id,name,created_at,updated_at) VALUES (?1,?1,?2,?2)").run(scope.agentId, now);
+	const seed = db.prepare(`WITH RECURSIVE batch(i) AS (VALUES(?2) UNION ALL SELECT i+1 FROM batch WHERE i<?3)
+		INSERT INTO memories(id,agent_id,content,created_at,updated_at)
+		SELECT 'fixture-'||i,?1,'fixture',?4,?4 FROM batch`);
+	seed.run(scope.agentId, 1, 1, now);
+	db.exec("ANALYZE");
+	seed.run(scope.agentId, 2, count, now);
+}
+
 test("a large archive finishes in full pages when planner statistics predate its rows", () => {
 	const core = open(":memory:", { now, networkFilesystem: false });
 	const count = 4_000;
 	try {
-		const db = core.connection();
-		db.prepare("INSERT INTO agents(id,name,created_at,updated_at) VALUES (?1,?1,?2,?2)").run(scope.agentId, now);
-		const seed = db.prepare(`WITH RECURSIVE batch(i) AS (VALUES(?2) UNION ALL SELECT i+1 FROM batch WHERE i<?3)
-			INSERT INTO memories(id,agent_id,content,created_at,updated_at)
-			SELECT 'archive-'||i,?1,'fixture',?4,?4 FROM batch`);
-		seed.run(scope.agentId, 1, 1, now);
-		db.exec("ANALYZE");
-		seed.run(scope.agentId, 2, count, now);
+		outgrowStatistics(core, count);
 		let turns = 0;
 		let result: ReturnType<typeof domainCall<"agent.archiveAndRemove">>;
 		do {
@@ -191,18 +195,29 @@ test("a large archive finishes in full pages when planner statistics predate its
 	}
 }, 30_000);
 
-function purgeToCompletion(core: ReturnType<typeof open>) {
+test("a large purge finishes when planner statistics predate its rows", () => {
+	const core = open(":memory:", { now, networkFilesystem: false });
+	const count = 8_000;
+	try {
+		outgrowStatistics(core, count);
+		expect(purgeToCompletion(core, 4_096, 400)?.rows).toMatchObject({ agents: 1, memories: count });
+	} finally {
+		core.close();
+	}
+}, 30_000);
+
+function purgeToCompletion(core: ReturnType<typeof open>, limit = 16, turns = 30) {
 	const jobId = "purge-fixture";
 	let progress = domainCall(core, "agent.purgeBegin", {
 		...header,
 		requestId: "begin",
 		input: { jobId, removeRoster: true },
 	});
-	for (let index = 0; index < 30 && progress.phase !== "complete"; index++) {
+	for (let index = 0; index < turns && progress.phase !== "complete"; index++) {
 		progress = domainCall(core, "agent.purgeNext", {
 			...header,
 			requestId: `fixture-page-${index}`,
-			input: { jobId, generation: progress.generation, page: { limit: 16, cursor: progress.cursor } },
+			input: { jobId, generation: progress.generation, page: { limit, cursor: progress.cursor } },
 		});
 		if (progress.artifacts.length) {
 			progress = domainCall(core, "agent.purgeFinish", {
