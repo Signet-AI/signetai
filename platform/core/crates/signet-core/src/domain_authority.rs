@@ -1029,7 +1029,7 @@ fn resolve_memory_object(
         return Ok(None);
     };
     scope_shape(&scope)?;
-    if scope.project.is_none() && authority.project_required() {
+    if scope.project.is_none() && authority.organization_mode() && authority.project_required() {
         return Ok(None);
     }
     let checked = require_project(authority, scope.project.as_deref())
