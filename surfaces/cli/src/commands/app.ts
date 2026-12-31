@@ -208,14 +208,13 @@ export function registerAppCommands(program: Command, deps: AppDeps): void {
 
 interface DefaultActionDeps {
 	readonly agentsDir: string;
-	readonly defaultPort: number;
 	readonly getStatusReport: (
 		basePath: string,
 		deps: unknown,
 	) => Promise<{
-		installed: boolean;
+		installed: boolean | null;
 		basePath: string;
-		daemon: { running: boolean };
+		daemon: { running: boolean; probe?: { readonly url: string | null } };
 	}>;
 	readonly signetBanner: () => string;
 	readonly statusDeps: unknown;
@@ -236,7 +235,11 @@ export function registerDefaultAction(program: Command, deps: DefaultActionDeps)
 		if (!report.installed) {
 			console.log(chalk.dim("Run `signet setup` to initialize a workspace."));
 		} else if (report.daemon.running) {
-			console.log(chalk.dim(`Daemon running at http://127.0.0.1:${deps.defaultPort} • ${report.basePath}`));
+			console.log(
+				chalk.dim(
+					`Daemon running${report.daemon.probe?.url ? ` at ${report.daemon.probe.url}` : ""} • ${report.basePath}`,
+				),
+			);
 		} else {
 			console.log(chalk.dim("Workspace found. Run `signet daemon start` or `signet doctor`."));
 		}

@@ -7,7 +7,7 @@ import { resolveWorkspacePath } from "@signet/core";
 import { workspaceSocketPath } from "@signet/core/local-endpoint";
 import { bindLocalEndpoint } from "../../../../platform/daemon/src/http/server/local-endpoint";
 import { createDaemonClient } from "./daemon";
-import { cliTarget, cliTransportContext, registerOrganizationTarget, resolveCliTarget } from "./organization-target";
+import { cliSelection, registerOrganizationTarget, selectHostDaemon } from "./organization-target";
 import { createCliNodeTransport } from "./socket-transport";
 
 afterEach(() => registerOrganizationTarget(new Command()));
@@ -27,16 +27,11 @@ test("explicit loopback URLs never fall through to the default private socket", 
 				configUrl: source === "config" ? tcp.url.origin : undefined,
 			});
 			program.command("whoami").action(async () => {
-				const client = createDaemonClient(1, resolveWorkspacePath().path);
+				const client = createDaemonClient(cliSelection());
 				expect(await client.fetchFromDaemon("/api/auth/whoami"), source).toEqual({ via: "tcp" });
 				expect(client.transport).toBe("tcp");
 				expect(client.localWorkspace).toBe(false);
-				const target = cliTarget();
-				if (!target) throw new Error("Missing target");
-				expect(
-					await createCliNodeTransport(target, cliTransportContext(target)).get("/api/auth/whoami"),
-					source,
-				).toEqual({ via: "tcp" });
+				expect(await createCliNodeTransport(cliSelection()).get("/api/auth/whoami"), source).toEqual({ via: "tcp" });
 			});
 			await program.parseAsync([...(source === "flag" ? ["--url", tcp.url.origin] : []), "whoami"], { from: "user" });
 		}
@@ -55,12 +50,10 @@ test("--path selects the intended workspace socket for both CLI transports", asy
 		const program = new Command().option("--path <path>");
 		registerOrganizationTarget(program, { env: { SIGNET_PORT: String(tcp.port) } });
 		program.command("whoami").action(async () => {
-			const target = cliTarget();
-			if (!target) throw new Error("Missing target");
-			const client = createDaemonClient(1);
+			const client = createDaemonClient(cliSelection());
 			expect(await client.fetchFromDaemon("/api/auth/whoami")).toEqual({ workspace: root });
 			expect(client.transport).toBe("socket");
-			expect(await createCliNodeTransport(target, cliTransportContext(target)).get("/api/auth/whoami")).toEqual({
+			expect(await createCliNodeTransport(cliSelection()).get("/api/auth/whoami")).toEqual({
 				workspace: root,
 			});
 		});
@@ -91,11 +84,17 @@ test("target-owning commands honor --path, --socket and --no-socket (#2417, #241
 				.command("password")
 				.command("reset")
 				.action(async () => {
-					const target = await resolveCliTarget({ local: true }, { env: { SIGNET_PORT: String(tcp.port) } });
-					const host = createCliNodeTransport(target, cliTransportContext(target));
+					const host = createCliNodeTransport(await selectHostDaemon());
 					expect(await host.get("/api/auth/whoami"), args.join(" ")).toEqual({ via: expected });
 				});
-			await program.parseAsync([...args, "org", "password", "reset"], { from: "user" });
+			const port = process.env.SIGNET_PORT;
+			process.env.SIGNET_PORT = String(tcp.port);
+			try {
+				await program.parseAsync([...args, "org", "password", "reset"], { from: "user" });
+			} finally {
+				if (port === undefined) Reflect.deleteProperty(process.env, "SIGNET_PORT");
+				else process.env.SIGNET_PORT = port;
+			}
 		}
 	} finally {
 		await endpoint.close();

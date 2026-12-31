@@ -16,6 +16,7 @@ import {
 import { offlineCoreOptions, openOfflineCoreHost } from "../lib/offline-core.js";
 import chalk from "chalk";
 import { daemonAccessLines } from "../lib/network.js";
+import { selectWorkspaceDaemon } from "../lib/organization-target.js";
 
 import { installGraphiqPlugin } from "./graphiq.js";
 import { openSetupDashboard, startSetupDaemon } from "./setup-dashboard.js";
@@ -399,7 +400,8 @@ export async function runFreshSetup(plan: SetupPlan, context: SetupApplyContext,
 			console.log(chalk.green(`  Remote daemon configured (not verified): ${plan.daemonUrl}`));
 		} else {
 			console.log(chalk.green("  ● Daemon running"));
-			for (const line of daemonAccessLines(deps.DEFAULT_PORT, plan.networkMode)) {
+			const { target } = await selectWorkspaceDaemon(context.basePath);
+			for (const line of daemonAccessLines(target.url, plan.networkMode)) {
 				console.log(chalk.dim(`    ${line}`));
 			}
 		}
@@ -409,7 +411,7 @@ export async function runFreshSetup(plan: SetupPlan, context: SetupApplyContext,
 			console.log(chalk.dim("  ✓ Changes committed to git"));
 		}
 
-		if (context.openDashboard) await openSetupDashboard(context.basePath, plan.daemonUrl, "setup", deps);
+		if (context.openDashboard) await openSetupDashboard(context.basePath, plan.daemonUrl, "setup");
 		if (failedHarnesses.length)
 			throw new Error(
 				`Workspace saved, but these agent integrations failed: ${failedHarnesses.join(", ")}. Run signet connect <harness> for each, then signet setup.`,

@@ -92,7 +92,7 @@ signet daemon logs
 signet daemon logs -n 200 --level error
 ```
 
-The command also works when the daemon is stopped.
+The command also works when the local daemon is stopped.
 
 Logs are JSON lines in `logs/signet-YYYY-MM-DD.log` under the workspace runtime directory: `runtime/` in the workspace, or `.daemon/` in a workspace that still uses the v1 layout.
 

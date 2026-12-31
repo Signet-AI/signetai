@@ -26,8 +26,8 @@ import {
 } from "../../../../libs/sdk/src/node.js";
 import { connectorRegistryKey } from "@signet/connector-base";
 import { sameWorkspace } from "../lib/host-target.js";
-import { cliTransportContext, resolveCliTarget } from "../lib/organization-target.js";
-import { createCliNodeTransport, selectLocalSocket } from "../lib/socket-transport.js";
+import { selectHostDaemon } from "../lib/organization-target.js";
+import { createCliNodeTransport } from "../lib/socket-transport.js";
 import { readPasswordFromStdin } from "../lib/stdin-secret.js";
 import { saveSnapshotProtection } from "../lib/workspace-protection.js";
 import { reportCommandError } from "./auth.js";
@@ -308,19 +308,13 @@ async function removeCredentials(workspace: string, state: ClientState, env: Nod
 type ConversionHost = Pick<NodeTransport, "get" | "post">;
 
 async function connectHost(workspace: string) {
-	const target = await resolveCliTarget({ local: true });
-	const context = cliTransportContext(target, workspace);
-	const socket = await selectLocalSocket(context.workspace, context.local, context.socket);
+	const selection = await selectHostDaemon(workspace);
 	const open = (control?: string): NodeTransport =>
-		createCliNodeTransport(
-			target,
-			{ ...context, socket: socket ?? false },
-			{
-				timeoutMs: 300_000,
-				retries: 0,
-				...(control ? { headers: { "x-signet-conversion-token": control } } : {}),
-			},
-		);
+		createCliNodeTransport(selection, {
+			timeoutMs: 300_000,
+			retries: 0,
+			...(control ? { headers: { "x-signet-conversion-token": control } } : {}),
+		});
 	const url = await workspaceDaemonUrl(open(), workspace);
 	const verify = async (): Promise<void> => {
 		try {

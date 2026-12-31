@@ -17,12 +17,10 @@ import { offlineCoreOptions, openOfflineCoreHost } from "../lib/offline-core.js"
 import { join } from "node:path";
 import chalk from "chalk";
 import { SignetApiError, SignetError } from "../../../../libs/sdk/src/errors.js";
-import { createDaemonClient } from "../lib/daemon.js";
+import type { DaemonClient } from "../lib/daemon.js";
 import { daemonAccessLines } from "../lib/network.js";
 import type { DaemonLastExit, DaemonResourceUsage } from "../lib/runtime.js";
 import { getGitRemoteState, getSnapshotProtection, hasOpenClawWorkspaceLink } from "../lib/workspace-protection.js";
-
-import { getDaemonBaseUrl } from "./repair-queue.js";
 
 interface Existing {
 	readonly agentsDir: boolean;
@@ -162,7 +160,7 @@ interface DaemonStatus {
 
 interface DbReport {
 	readonly inspectionError?: string;
-	readonly exists: boolean;
+	readonly exists: boolean | null;
 	readonly schema: SchemaType | null;
 	readonly needsMigration: boolean | null;
 	readonly memoryCount: number | null;
@@ -181,14 +179,14 @@ type ProtectionStatus =
 
 interface StatusReport {
 	readonly basePath: string;
-	readonly installed: boolean;
-	readonly validIdentity: boolean;
+	readonly installed: boolean | null;
+	readonly validIdentity: boolean | null;
 	readonly missingIdentityFiles: readonly string[];
 	readonly files: readonly FileReport[];
 	readonly db: DbReport;
 	readonly daemon: DaemonStatus;
 	readonly git: {
-		readonly isRepo: boolean;
+		readonly isRepo: boolean | null;
 		readonly origin: string | null;
 		readonly snapshot: string | null;
 	};
@@ -213,19 +211,16 @@ const HIGH_PHYSICAL_MEMORY_MIB = 1024;
 
 interface StatusDeps {
 	readonly agentsDir: string;
-	readonly defaultPort: number;
 	readonly detectExistingSetup: (basePath: string) => Existing;
 	readonly extractPathOption: (value: unknown) => string | null;
 	readonly formatUptime: (seconds: number) => string;
-	readonly getDaemonStatus: (
-		basePath?: string,
-		client?: ReturnType<typeof createDaemonClient>,
-	) => Promise<DaemonStatus>;
+	readonly getDaemonStatus: (basePath?: string, client?: DaemonClient) => Promise<DaemonStatus>;
 	readonly normalizeAgentPath: (pathValue: string) => string;
 	readonly signetLogo: () => string;
 	readonly detectInstallations?: () => SignetInstallationReport;
-	readonly fetchProtection?: (client: ReturnType<typeof createDaemonClient>) => Promise<unknown | null>;
-	readonly daemonClient?: ReturnType<typeof createDaemonClient>;
+	readonly fetchProtection?: (client: DaemonClient) => Promise<unknown | null>;
+	readonly daemonTarget: () => DaemonClient | Promise<DaemonClient>;
+	readonly namedTarget?: boolean;
 }
 
 function protectionFailureReason(error: unknown): string {
@@ -234,20 +229,23 @@ function protectionFailureReason(error: unknown): string {
 }
 
 export async function getStatusReport(basePath: string, deps: StatusDeps): Promise<StatusReport> {
-	const existing = deps.detectExistingSetup(basePath);
-	const installed = existing.agentsDir;
+	const local = deps.namedTarget !== true;
+	const existing = local ? deps.detectExistingSetup(basePath) : null;
+	const installed = existing?.agentsDir ?? null;
 	const identityMode = installed ? loadIdentityMode(basePath) : "managed";
 	const showIdentityFiles = identityMode === "managed";
-	const files = [
-		...(showIdentityFiles ? [{ name: "AGENTS.md", exists: existing.agentsMd }] : []),
-		{ name: "agent.yaml", exists: existing.agentYaml },
-		{ name: "database", exists: existing.memoryDb },
-	];
-	let client: ReturnType<typeof createDaemonClient> | undefined;
+	const files = existing
+		? [
+				...(showIdentityFiles ? [{ name: "AGENTS.md", exists: existing.agentsMd }] : []),
+				{ name: "agent.yaml", exists: existing.agentYaml },
+				{ name: "database", exists: existing.memoryDb },
+			]
+		: [];
+	let client: DaemonClient | undefined;
 	let daemon: DaemonStatus;
 	let protectionStatus: ProtectionStatus = { state: "not-applicable", reason: "no daemon for this workspace" };
 	try {
-		client = deps.daemonClient ?? createDaemonClient(deps.defaultPort, basePath);
+		client = await deps.daemonTarget();
 		daemon = await deps.getDaemonStatus(basePath, client);
 	} catch (error) {
 		const targetFailure =
@@ -274,10 +272,10 @@ export async function getStatusReport(basePath: string, deps: StatusDeps): Promi
 			transcripts: null,
 		};
 	}
-	const git = getGitRemoteState(basePath);
-	const snapshot = getSnapshotProtection(basePath);
-	const openclawWorkspaceLinked = hasOpenClawWorkspaceLink(basePath);
-	const openclawRuntime = new OpenClawConnector().getRuntimeState();
+	const git = local ? getGitRemoteState(basePath) : { isRepo: null, origin: null };
+	const snapshot = local ? getSnapshotProtection(basePath) : null;
+	const openclawWorkspaceLinked = local && hasOpenClawWorkspaceLink(basePath);
+	const openclawRuntime = local ? new OpenClawConnector().getRuntimeState() : null;
 	const owned = typeof daemon.workspacePath === "string" && deps.normalizeAgentPath(daemon.workspacePath) === basePath;
 	const workspaceStats = owned ? (daemon.workspaceStats ?? null) : null;
 	let protection: unknown;
@@ -297,11 +295,11 @@ export async function getStatusReport(basePath: string, deps: StatusDeps): Promi
 	const report: StatusReport = {
 		basePath,
 		installed,
-		validIdentity: installed ? hasValidIdentity(basePath) : false,
+		validIdentity: installed ? hasValidIdentity(basePath) : local ? false : null,
 		missingIdentityFiles: installed ? getMissingIdentityFiles(basePath) : [],
 		files,
 		db: {
-			exists: existing.memoryDb,
+			exists: existing?.memoryDb ?? null,
 			schema: workspaceStats?.schema ?? null,
 			needsMigration: workspaceStats?.needsMigration ?? null,
 			memoryCount: workspaceStats?.memoryCount ?? null,
@@ -322,7 +320,7 @@ export async function getStatusReport(basePath: string, deps: StatusDeps): Promi
 		protectionStatus,
 	};
 
-	if (!existing.memoryDb || workspaceStats !== null) {
+	if (!existing?.memoryDb || workspaceStats !== null) {
 		return report;
 	}
 
@@ -380,7 +378,7 @@ export async function showStatus(options: { path?: string; json?: boolean }, dep
 		);
 	}
 
-	if (!report.installed) {
+	if (report.installed === false) {
 		console.log(chalk.yellow("  No Signet installation found."));
 		console.log(`  Run ${chalk.bold("signet setup")} to get started.`);
 		return;
@@ -407,8 +405,10 @@ export async function showStatus(options: { path?: string; json?: boolean }, dep
 				resources.peakPhysicalFootprint === null ? "" : `, peak ${formatMemory(resources.peakPhysicalFootprint)}`;
 			console.log(chalk.dim(`    Memory: ${formatMemory(resources.physicalFootprint)} physical${rss}${peak}`));
 		}
-		for (const line of daemonAccessLines(deps.defaultPort, report.daemon)) {
-			console.log(chalk.dim(`    ${line}`));
+		if (report.daemon.probe?.url) {
+			for (const line of daemonAccessLines(report.daemon.probe.url, report.daemon)) {
+				console.log(chalk.dim(`    ${line}`));
+			}
 		}
 		if (readinessDegraded) {
 			const reasons = report.daemon.probe?.readinessReasons ?? [];
@@ -514,7 +514,7 @@ export async function showStatus(options: { path?: string; json?: boolean }, dep
 		}
 	}
 	if (report.daemon.running) {
-		await renderPipelineQueuesBlock(deps, report.daemon.queue ?? undefined);
+		await renderPipelineQueuesBlock(await deps.daemonTarget(), report.daemon.queue ?? undefined);
 		const daemonHealth = report.daemon.health;
 		if (daemonHealth?.status === "unhealthy") {
 			const score = typeof daemonHealth.score === "number" ? ` (score ${daemonHealth.score.toFixed(2)})` : "";
@@ -641,22 +641,20 @@ function parseQueueCountsForDisplay(value: unknown): QueueCountsForDisplay | nul
 	};
 }
 
-async function fetchPipelineQueueReport(baseUrl: string): Promise<PipelineQueueDisplayReport | null> {
-	try {
-		const res = await fetch(`${baseUrl}/api/diagnostics/queue`, {
-			signal: AbortSignal.timeout(2000),
-		});
-		if (!res.ok) return null;
-		const value: unknown = await res.json();
-		if (!isRecord(value) || Array.isArray(value)) return null;
-		const queues = value.queues;
-		if (!isRecord(queues) || Array.isArray(queues)) return null;
-		const memory = parseQueueCountsForDisplay(queues.memory);
-		if (memory === null) return null;
-		return { queues: { memory } };
-	} catch {
-		return null;
-	}
+type QueueClient = Pick<DaemonClient, "fetchDaemonResult">;
+
+async function fetchPipelineQueueReport(client: QueueClient): Promise<PipelineQueueDisplayReport | null> {
+	const result = await attemptAsync(() =>
+		client.fetchDaemonResult<unknown>("/api/diagnostics/queue", { timeout: 2000 }),
+	);
+	if (!result?.ok) return null;
+	const value = result.data;
+	if (!isRecord(value) || Array.isArray(value)) return null;
+	const queues = value.queues;
+	if (!isRecord(queues) || Array.isArray(queues)) return null;
+	const memory = parseQueueCountsForDisplay(queues.memory);
+	if (memory === null) return null;
+	return { queues: { memory } };
 }
 
 function formatAge(seconds: number): string {
@@ -689,7 +687,7 @@ function renderQueueRow(label: string, counts: QueueCountsForDisplay): readonly 
 }
 
 export async function renderPipelineQueuesBlock(
-	deps: { defaultPort: number },
+	client: QueueClient,
 	captured?: NonNullable<DaemonStatus["queue"]>,
 ): Promise<void> {
 	const capturedMemory = captured?.memory;
@@ -698,7 +696,7 @@ export async function renderPipelineQueuesBlock(
 	const report =
 		verifiedCapturedMemory !== null
 			? { queues: { memory: verifiedCapturedMemory } }
-			: await fetchPipelineQueueReport(getDaemonBaseUrl(deps.defaultPort));
+			: await fetchPipelineQueueReport(client);
 	if (!report?.queues) {
 		console.log("");
 		console.log(chalk.dim("  Memory job queue: counts unavailable."));
@@ -715,8 +713,6 @@ export async function renderPipelineQueuesBlock(
 		console.log(chalk.dim("    Review with 'signet repair queue {requeue|cancel|prune} [--apply]'."));
 	}
 }
-
-export { getDaemonBaseUrl };
 
 export function getExtractionStatusNotice(
 	daemon: DaemonStatus,

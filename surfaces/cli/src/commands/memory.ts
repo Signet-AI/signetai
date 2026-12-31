@@ -11,6 +11,7 @@ import { printResultAttribution } from "../lib/result-attribution.js";
 import { cliTarget } from "../lib/organization-target.js";
 import { runOrganizationOperatorJob } from "./organization-jobs.js";
 import chalk from "chalk";
+import { SignetError } from "../../../../libs/sdk/src/errors.js";
 import type { Command } from "commander";
 import ora from "ora";
 
@@ -23,7 +24,6 @@ function collectHint(value: string, previous: string[] = []): string[] {
 }
 
 interface MemoryDeps {
-	readonly requireDaemon: () => Promise<void>;
 	readonly secretApiCall: (
 		method: string,
 		path: string,
@@ -35,12 +35,37 @@ interface MemoryDeps {
 	}>;
 }
 
+type ApiCall = MemoryDeps["secretApiCall"];
+
+function checkedCall(call: ApiCall, accepts: (data: object) => unknown, spinner?: { stop(): unknown }): ApiCall {
+	return async (...request) => {
+		try {
+			const result = await call(...request);
+			const { data } = result;
+			const answer = typeof data === "object" && data !== null ? data : {};
+			const failure: unknown = Reflect.get(answer, "error");
+			if (result.ok && failure)
+				throw new SignetError(typeof failure === "string" ? failure : JSON.stringify(failure), "api_error");
+			if (result.ok && !accepts(answer))
+				throw new SignetError("The daemon returned an incomplete response", "invalid_response");
+			return result;
+		} catch (error) {
+			spinner?.stop();
+			throw error;
+		}
+	};
+}
+const isMemory = (row: unknown): boolean =>
+	typeof row === "object" && row !== null && typeof Reflect.get(row, "content") === "string";
+const isListOf = (field: string) => (data: object) => {
+	const rows: unknown = Reflect.get(data, field);
+	return Array.isArray(rows) && rows.every(isMemory);
+};
+
 export function registerMemoryCommands(program: Command, deps: MemoryDeps): void {
 	const memory = program.command("memory").description("Read visible memories");
-	const readMemory = async (path: string, json = false) => {
-		await deps.requireDaemon();
-		const result = await deps.secretApiCall("GET", path);
-		if (!result.ok) throw new Error("Memory read failed");
+	const readMemory = async (path: string, accepts: (data: object) => boolean, json = false) => {
+		const result = await checkedCall(deps.secretApiCall, accepts)("GET", path);
 		if (json) {
 			console.log(JSON.stringify(result.data, null, 2));
 			return;
@@ -67,20 +92,19 @@ export function registerMemoryCommands(program: Command, deps: MemoryDeps): void
 		.command("list")
 		.option("--json")
 		.option("--agent <id>")
-		.action(async (options) => readMemory("/api/memories?limit=100", options.json));
+		.action(async (options) => readMemory("/api/memories?limit=100", isListOf("memories"), options.json));
 	memory
 		.command("show <id>")
 		.option("--json")
 		.option("--agent <id>")
-		.action(async (id: string, options) => readMemory(`/api/memory/${encodeURIComponent(id)}`, options.json));
+		.action(async (id: string, options) => readMemory(`/api/memory/${encodeURIComponent(id)}`, isMemory, options.json));
 	program
 		.command("search <query>")
 		.option("--json")
 		.option("--agent <id>")
 		.action(async (query: string, options) => {
-			await deps.requireDaemon();
-			const result = await deps.secretApiCall("POST", "/api/memory/recall", { query });
-			if (!result.ok) throw new Error("Search failed");
+			const search = checkedCall(deps.secretApiCall, isListOf("results"));
+			const result = await search("POST", "/api/memory/recall", { query });
 			if (options.json) {
 				console.log(JSON.stringify(result.data, null, 2));
 				return;
@@ -109,10 +133,8 @@ export function registerMemoryCommands(program: Command, deps: MemoryDeps): void
 		.option("--supersedes <id>", "Id of the memory this write supersedes (wires vN -> vN+1 lineage)")
 		.option("--private", "Set visibility to private", false)
 		.action(async (content: string, options) => {
-			await deps.requireDaemon();
-
 			const spinner = ora("Saving memory...").start();
-			const { ok, data } = await deps.secretApiCall(
+			const { data } = await checkedCall(deps.secretApiCall, parseRememberResponse, spinner)(
 				"POST",
 				"/api/memory/remember",
 				buildRememberRequestBody(content, {
@@ -133,12 +155,6 @@ export function registerMemoryCommands(program: Command, deps: MemoryDeps): void
 					visibility: options.private ? "private" : undefined,
 				}),
 			);
-
-			const err = typeof data === "object" && data !== null && "error" in data ? data.error : undefined;
-			if (!ok || typeof err === "string") {
-				spinner.fail(typeof err === "string" ? err : "Failed to save memory");
-				process.exit(1);
-			}
 
 			const result = parseRememberResponse(data);
 			const label = !result.deduped
@@ -195,12 +211,10 @@ export function registerMemoryCommands(program: Command, deps: MemoryDeps): void
 		.option("--include-recalled", "Include memories already recalled in this session context", false)
 		.option("--json", "Output as JSON")
 		.action(async (query: string, options) => {
-			await deps.requireDaemon();
-
 			const aggregateRequested = options.aggregate === true || options.aggregateBudget !== "small";
 			const timeoutMs = aggregateRequested ? AGGREGATE_MEMORY_RECALL_TIMEOUT_MS : MEMORY_RECALL_TIMEOUT_MS;
 			const spinner = ora("Searching memories...").start();
-			const { ok, data } = await deps.secretApiCall(
+			const { data } = await checkedCall(deps.secretApiCall, isListOf("results"), spinner)(
 				"POST",
 				"/api/memory/recall",
 				buildRecallRequestBody(query, {
@@ -236,12 +250,6 @@ export function registerMemoryCommands(program: Command, deps: MemoryDeps): void
 				timeoutMs,
 			);
 
-			const err = typeof data === "object" && data !== null && "error" in data ? data.error : undefined;
-			if (!ok || typeof err === "string") {
-				spinner.fail(typeof err === "string" ? err : "Search failed");
-				process.exit(1);
-			}
-
 			spinner.stop();
 			const filtered = applyRecallScoreThreshold(data, options.minScore);
 			const parsed = parseRecallPayload(filtered);
@@ -270,10 +278,9 @@ export function registerMemoryCommands(program: Command, deps: MemoryDeps): void
 		.option("--json", "Output as JSON")
 		.action(async (options) => {
 			if (await runOrganizationOperatorJob({ action: "embed.audit" }, options)) return;
-			await deps.requireDaemon();
-
 			const spinner = ora("Checking embedding coverage...").start();
-			const { ok, data } = await deps.secretApiCall("GET", "/api/repair/embedding-gaps");
+			const audit = checkedCall(deps.secretApiCall, (gaps) => typeof Reflect.get(gaps, "total") === "number", spinner);
+			const { ok, data } = await audit("GET", "/api/repair/embedding-gaps");
 			const err = typeof data === "object" && data !== null && "error" in data ? data.error : undefined;
 			if (!ok || typeof err === "string") {
 				spinner.fail(typeof err === "string" ? err : "Audit failed");
@@ -347,7 +354,6 @@ export function registerMemoryCommands(program: Command, deps: MemoryDeps): void
 				);
 				return;
 			}
-			await deps.requireDaemon();
 			if (options.all === true && options.dryRun !== true && options.modelMismatch !== true) {
 				console.error(
 					"--all re-embeds every active memory; pass --dry-run to preview or --model-mismatch to confirm a migration.",
@@ -366,7 +372,7 @@ export function registerMemoryCommands(program: Command, deps: MemoryDeps): void
 						? "Migrating embeddings..."
 						: "Backfilling embeddings...",
 			).start();
-			const { ok, data } = await deps.secretApiCall(
+			const { ok, data } = await checkedCall(deps.secretApiCall, () => true, spinner)(
 				"POST",
 				migration ? "/api/repair/re-embed-migration" : "/api/repair/re-embed",
 				{

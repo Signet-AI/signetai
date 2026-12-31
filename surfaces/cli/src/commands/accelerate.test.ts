@@ -116,12 +116,14 @@ describe("accelerate verify", () => {
 
 	it("aborts a stalled daemon request at the command timeout", () => {
 		const daemon = new URL("../lib/daemon.ts", import.meta.url).href;
+		const selection = new URL("../lib/organization-target.ts", import.meta.url).href;
 		const result = run(
 			["verify", "--timeout", "5"],
 			`
 			const { createDaemonClient } = await import(${JSON.stringify(daemon)});
+			const { selectDaemon } = await import(${JSON.stringify(selection)});
 			const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Promise(() => {}) });
-			const client = createDaemonClient(server.port);
+			const client = createDaemonClient(await selectDaemon({ local: true }, { env: { SIGNET_PORT: String(server.port) } }));
 			const start = performance.now();
 			fetchFromDaemon = async (path, opts) => {
 				try { return await client.fetchFromDaemon(path, opts); }

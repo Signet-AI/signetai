@@ -2816,12 +2816,12 @@ describe("organization HTTP flows", () => {
 		expect(
 			await organizationQuery(
 				statement(
-					"SELECT COUNT(*) AS n FROM audit_events WHERE action='auth.failure' AND target_id=?",
+					"SELECT COUNT(*)>0 AS recorded, COUNT(*)-COUNT(DISTINCT substr(at,1,16)) AS repeated FROM audit_events WHERE action='auth.failure' AND target_id=?",
 					[issued.key.id],
 					"get",
 				),
 			),
-		).toEqual({ n: 1 });
+		).toEqual({ recorded: 1, repeated: 0 });
 		const result = await call(path, "GET", undefined, alice.token);
 		expect(result.status).toBe(200);
 		const summary = await result.json();

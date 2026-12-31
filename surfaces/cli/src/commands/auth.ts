@@ -13,14 +13,14 @@ import {
 } from "../../../../libs/sdk/src/index.js";
 import {
 	LoginStore,
-	type NodeTransport,
+	NodeTransport,
 	resolveTarget,
 	type ResolveTargetOptions,
 	type ResolvedTarget,
 } from "../../../../libs/sdk/src/node.js";
 import { dashboardHandoffUrl } from "../lib/dashboard-handoff.js";
 import { createCliNodeTransport } from "../lib/socket-transport.js";
-import { cliTransportContext, cliTarget, cliTransport } from "../lib/organization-target.js";
+import { cliTarget, selectionOr } from "../lib/organization-target.js";
 
 export interface AuthCommandDeps extends ResolveTargetOptions {
 	readonly print?: (value: string) => void;
@@ -73,6 +73,7 @@ export function reportCommandError(
 	error: unknown,
 	json = false,
 	unauthorizedMessage = "Signet session expired, run `signet login`",
+	stream: NodeJS.WritableStream = process.stderr,
 ): void {
 	const status = error instanceof SignetApiError ? error.status : 0;
 	const reason =
@@ -96,17 +97,15 @@ export function reportCommandError(
 				: error instanceof Error
 					? error.message
 					: "Signet request failed";
-	process.stderr.write(
+	stream.write(
 		`${json ? JSON.stringify({ error: message, reason, status, ...(error instanceof SignetForbiddenError && error.required ? { required: error.required } : {}) }) : message}\n`,
 	);
 	process.exitCode =
 		reason === "canceled" ? 130 : status === 401 ? 3 : status === 403 ? 4 : reason === "daemon_unavailable" ? 5 : 1;
 }
 export async function authTransport(options: AuthOptions, deps: AuthCommandDeps = {}): Promise<NodeTransport> {
-	const selected = cliTransport();
-	if (selected) return selected;
-	const target = cliTarget() ?? (await resolveTarget({ ...deps, flagUrl: options.url ?? deps.flagUrl }));
-	return createCliNodeTransport(target, cliTransportContext(target), { env: deps.env });
+	const selection = await selectionOr({ url: options.url }, deps);
+	return selection.transport ?? createCliNodeTransport(selection, { env: deps.env });
 }
 async function readSingleSignOn(transport: NodeTransport): Promise<SingleSignOnProfile> {
 	const profile = await transport.get<Omit<SingleSignOnProfile, "singleSignOn"> & Partial<SingleSignOnProfile>>(
@@ -212,9 +211,7 @@ export function registerAuthCommands(program: Command, deps: AuthCommandDeps = {
 							env: { ...(deps.env ?? process.env), SIGNET_API_KEY: undefined, SIGNET_API_KEY_FILE: undefined },
 						};
 						const resolved = await resolveTarget(loginOptions);
-						const authenticated = createCliNodeTransport(resolved, cliTransportContext(resolved), {
-							env: loginOptions.env,
-						});
+						const authenticated = new NodeTransport(resolved, { env: loginOptions.env });
 						await authenticated.flush();
 						const onboarding = await deps.afterLogin?.({
 							target: resolved,
@@ -256,12 +253,7 @@ export function registerAuthCommands(program: Command, deps: AuthCommandDeps = {
 				try {
 					if (await store.load()) {
 						const target = await resolveTarget({ ...deps, flagUrl: location.url });
-						await createCliNodeTransport(target, cliTransportContext(target), { env: deps.env }).post(
-							"/api/auth/logout",
-							{
-								all: opts.all === true,
-							},
-						);
+						await new NodeTransport(target, { env: deps.env }).post("/api/auth/logout", { all: opts.all === true });
 						revocationConfirmed = true;
 					}
 				} catch (error) {
@@ -282,13 +274,10 @@ export function registerAuthCommands(program: Command, deps: AuthCommandDeps = {
 		);
 	options(program.command("whoami").description("Show the authenticated identity")).action(
 		action(async (opts) => {
-			const target = cliTarget() ?? (await resolveTarget({ ...deps, flagUrl: opts.url ?? deps.flagUrl }));
-			const identity = await (
-				cliTransport() ?? createCliNodeTransport(target, cliTransportContext(target), { env: deps.env })
-			).get<{
-				mode?: string;
-				authenticated?: boolean;
-			}>("/api/auth/whoami");
+			const { target } = await selectionOr({ url: opts.url }, deps);
+			const identity = await (await authTransport(opts, deps)).get<{ mode?: string; authenticated?: boolean }>(
+				"/api/auth/whoami",
+			);
 			if (target.remote && identity.mode !== "local" && identity.authenticated !== true)
 				throw new SignetUnauthorizedError(target.credential.reason ?? "missing_credential");
 			print(
@@ -312,7 +301,7 @@ export function registerAuthCommands(program: Command, deps: AuthCommandDeps = {
 						"interactive_required",
 					);
 				const transport = await authTransport(opts, deps);
-				const target = cliTarget() ?? (await resolveTarget({ ...deps, flagUrl: opts.url ?? deps.flagUrl }));
+				const { target } = await selectionOr({ url: opts.url }, deps);
 				const say = (line: string) => (opts.json ? process.stderr.write(`${line}\n`) : print(line));
 				const report = (profile: SingleSignOnProfile) =>
 					print(

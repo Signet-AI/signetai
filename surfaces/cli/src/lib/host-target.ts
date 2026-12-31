@@ -62,7 +62,10 @@ function databasePhase(state: LiveDaemonHealthState): LiveDaemonHealthState {
 	return { ...state, kind: failed ? "failed" : "starting" };
 }
 
-export async function probeOwnedDaemon(origins: readonly string[], owner: DaemonOwner): Promise<DaemonHealthState> {
+export async function probeOwnedDaemon(
+	origins: readonly string[],
+	owner: DaemonOwner,
+): Promise<DaemonHealthState & { readonly origin?: string }> {
 	const probes = await Promise.all(
 		origins.map(async (origin) => {
 			const state = await probeDaemonHealth(origin, { timeoutMs: 1200 });
@@ -72,7 +75,7 @@ export async function probeOwnedDaemon(origins: readonly string[], owner: Daemon
 	const live = probes.flat();
 	const owned = live.filter(({ state }) => isOwnedBy(state, owner));
 	const best = owned.find(({ state }) => state.kind === "ready") ?? owned[0];
-	if (best) return best.state;
+	if (best) return { ...best.state, origin: best.origin };
 	const foreign = live[0];
 	if (!foreign) return { kind: "down" };
 	const serving = foreign.state.agentsDir === null ? "another process" : `workspace ${foreign.state.agentsDir}`;

@@ -1517,7 +1517,6 @@ describe("interactive onboarding", () => {
 		try {
 			const deps = stubDeps({
 				AGENTS_DIR: root,
-				DEFAULT_PORT: server.port,
 				detectExistingSetup: () => ({ ...fakeDetection(root), memoryDb: false, hasMemoryDir: true }),
 			});
 			await setupWizard({}, deps);
@@ -1548,7 +1547,6 @@ describe("interactive onboarding", () => {
 		try {
 			const deps = stubDeps({
 				AGENTS_DIR: root,
-				DEFAULT_PORT: server.port,
 				detectExistingSetup: () => ({ ...fakeDetection(root), agentYaml: true }),
 			});
 			await setupWizard({}, deps);
@@ -1583,7 +1581,6 @@ describe("interactive onboarding", () => {
 		try {
 			const deps = stubDeps({
 				AGENTS_DIR: root,
-				DEFAULT_PORT: server.port,
 				detectExistingSetup: () => ({ ...fakeDetection(root), agentYaml: true }),
 			});
 			await expect(setupWizard({}, { ...deps, startDaemon: async () => false })).rejects.toThrow(
@@ -1715,8 +1712,11 @@ describe("first-run setup migration onboarding handoff", () => {
 
 describe("fresh interactive dashboard setup", () => {
 	let root = "";
+	const previousPort = process.env.SIGNET_PORT;
 
 	afterEach(() => {
+		if (previousPort === undefined) Reflect.deleteProperty(process.env, "SIGNET_PORT");
+		else process.env.SIGNET_PORT = previousPort;
 		if (root) rmSync(root, { recursive: true, force: true });
 	});
 
@@ -1794,11 +1794,11 @@ describe("fresh interactive dashboard setup", () => {
 		const previousDaemonUrl = process.env.SIGNET_DAEMON_URL;
 		const previousTty = process.stdin.isTTY;
 		delete process.env.SIGNET_DAEMON_URL;
+		process.env.SIGNET_PORT = String(server.port);
 		Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
 		try {
 			const deps = stubDeps({
 				AGENTS_DIR: basePath,
-				DEFAULT_PORT: server.port,
 				getTemplatesDir: mock(() => join(import.meta.dir, "../../templates")),
 				detectExistingSetup: () => ({
 					...fakeDetection(basePath),
@@ -1864,12 +1864,12 @@ describe("fresh interactive dashboard setup", () => {
 		const previousDaemonUrl = process.env.SIGNET_DAEMON_URL;
 		const previousTty = process.stdin.isTTY;
 		delete process.env.SIGNET_DAEMON_URL;
+		process.env.SIGNET_PORT = String(server.port);
 		Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
 		const gitInit = mock(async () => true);
 		try {
 			const deps = stubDeps({
 				AGENTS_DIR: basePath,
-				DEFAULT_PORT: server.port,
 				detectExistingSetup: () => ({
 					...fakeDetection(basePath),
 					agentsDir: false,
@@ -1918,11 +1918,11 @@ describe("fresh interactive dashboard setup", () => {
 		process.env.OPENCLAW_CONFIG_PATH = configPath;
 		process.env.HOME = root;
 		delete process.env.SIGNET_DAEMON_URL;
+		process.env.SIGNET_PORT = String(server.port);
 		Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
 		try {
 			const deps = stubDeps({
 				AGENTS_DIR: basePath,
-				DEFAULT_PORT: server.port,
 				getTemplatesDir: mock(() => join(import.meta.dir, "../../templates")),
 				detectExistingSetup: () => ({
 					...fakeDetection(basePath),
@@ -1982,11 +1982,11 @@ describe("fresh interactive dashboard setup", () => {
 		const previousTty = process.stdin.isTTY;
 		process.env.OPENCLAW_CONFIG_PATH = configPath;
 		delete process.env.SIGNET_DAEMON_URL;
+		process.env.SIGNET_PORT = String(server.port);
 		Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
 		try {
 			const deps = stubDeps({
 				AGENTS_DIR: basePath,
-				DEFAULT_PORT: server.port,
 				detectExistingSetup: () => ({
 					...fakeDetection(basePath),
 					agentsDir: true,
@@ -2028,11 +2028,11 @@ describe("fresh interactive dashboard setup", () => {
 		const previousDaemonUrl = process.env.SIGNET_DAEMON_URL;
 		const previousTty = process.stdin.isTTY;
 		delete process.env.SIGNET_DAEMON_URL;
+		process.env.SIGNET_PORT = String(server.port);
 		Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
 		try {
 			const deps = stubDeps({
 				AGENTS_DIR: basePath,
-				DEFAULT_PORT: server.port,
 				detectExistingSetup: () => ({
 					...fakeDetection(basePath),
 					agentsDir: false,
@@ -2054,7 +2054,6 @@ describe("fresh interactive dashboard setup", () => {
 			const explicitBasePath = join(root, "agents-with-explicit-options");
 			const explicitDeps = stubDeps({
 				AGENTS_DIR: explicitBasePath,
-				DEFAULT_PORT: server.port,
 				detectExistingSetup: () => ({
 					...fakeDetection(explicitBasePath),
 					agentsDir: false,

@@ -65,7 +65,17 @@ Opens the dashboard in your browser, starting a local daemon first if needed. `s
 | `signet daemon resume` | Resume extraction workers. |
 | `signet daemon logs` | Show daemon logs. |
 
-All of them accept `-p, --path <path>` for the workspace.
+All of them accept `-p, --path <path>` for the workspace. `start`, `stop`, and `restart` act on a workspace and refuse `--socket`.
+
+`pause`, `resume`, `logs`, and `status` talk to the daemon you selected. `--url`, `--socket`, `SIGNET_DAEMON_URL`, and a saved login name a daemon: `pause`, `resume`, and `logs` never edit or read your local workspace for it, and `status` reports only what that daemon answers. The default address, `SIGNET_PORT`, and `--local` mean your local workspace. There, `pause` and `resume` edit `agent.yaml`, and `logs` reads the log files, only while nothing is using the workspace.
+
+These commands and the memory commands pick their daemon in this order: `--url`, `SIGNET_DAEMON_URL`, `SIGNET_HOST` and `SIGNET_PORT`, the saved URL of the workspace (`--path` or the current one), then the default address. Redirects are not followed.
+
+If a daemon runs but does not answer every status request, `status` prints what it knows, and `daemon.running` and `daemon.probe` say what is missing. If a daemon you named refuses a request, `status` exits `3` or `4`.
+
+`pause` and `resume` accept `--json` and print one JSON document.
+
+`signet daemon status` against a team daemon reports `bindHost` and `networkMode` when the daemon gives them to your account, and `network.reason: "not_disclosed"` when it does not. A refused request exits `3` or `4`.
 
 ### `signet daemon start`
 

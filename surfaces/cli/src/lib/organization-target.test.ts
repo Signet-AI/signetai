@@ -11,22 +11,22 @@ import { createDaemonClient } from "./daemon.js";
 import { offlineCoreOptions, openOfflineCoreHost } from "./offline-core.js";
 import { writePortableExport } from "./portable-streams.js";
 import {
-	cliLocalWorkspace,
+	cliSelection,
 	cliTarget,
-	resolveCliTarget,
 	localOnlyMessage,
 	registerOrganizationTarget,
+	selectDaemon,
 } from "./organization-target.js";
 
 afterEach(() => registerOrganizationTarget(new Command()));
 
 test("explicit HTTP CLI targets produce one clear-text warning without credentials in output", async () => {
 	const script = `
-const { resolveCliTarget } = await import(${JSON.stringify(new URL("./organization-target.ts", import.meta.url).href)});
+const { selectDaemon } = await import(${JSON.stringify(new URL("./organization-target.ts", import.meta.url).href)});
 const key = "cli-fixture-key-" + crypto.randomUUID();
 const results = [];
 for (const url of ["http://192.168.20.10:3850", "http://100.64.20.10:3850"]) {
- const target = await resolveCliTarget({ url }, { flagKey: key, env: { HOME: process.env.HOME, APPDATA: process.env.APPDATA } });
+ const { target } = await selectDaemon({ url }, { flagKey: key, env: { HOME: process.env.HOME, APPDATA: process.env.APPDATA } });
  results.push(target.remote && await target.credential.get() === key);
 }
 console.log(JSON.stringify(results));
@@ -69,7 +69,7 @@ test("a signed-in login for this machine's daemon keeps host commands on the loc
 			env: { SIGNET_DAEMON_URL: "http://127.0.0.1:3850", SIGNET_API_KEY: "fixture" },
 		});
 		program.command("start").action(() => {
-			ran.push(cliLocalWorkspace() ? "local" : "remote");
+			ran.push(cliSelection().local ? "local" : "remote");
 		});
 		program.command("recall").action(() => {
 			ran.push(cliTarget()?.remote ? "signed-in" : "anonymous");
@@ -275,7 +275,6 @@ test("--local routes existing clients to loopback without organization credentia
 		},
 	});
 	try {
-		const client = createDaemonClient(1);
 		const program = new Command();
 		registerOrganizationTarget(program, {
 			env: {
@@ -286,11 +285,11 @@ test("--local routes existing clients to loopback without organization credentia
 		});
 		let result: unknown;
 		program.command("recall").action(async () => {
-			result = await client.fetchFromDaemon("/api/memory/recall");
+			result = await createDaemonClient(cliSelection()).fetchFromDaemon("/api/memory/recall");
 		});
 		await program.parseAsync(["--local", "recall"], { from: "user" });
 		expect(result).toEqual({ authorization: null });
-		expect(client.url).toBe(server.url.origin);
+		expect(cliTarget()?.url).toBe(server.url.origin);
 	} finally {
 		server.stop(true);
 	}
@@ -305,14 +304,13 @@ test("raw organization streams use the resolved credential without local fallbac
 		},
 	});
 	try {
-		const client = createDaemonClient(1);
 		const program = new Command();
 		registerOrganizationTarget(program, {
 			env: { SIGNET_DAEMON_URL: server.url.origin, SIGNET_API_KEY: "stream-fixture" },
 		});
 		let text = "";
 		program.command("export").action(async () => {
-			const response = await client.fetchDaemonStream("/api/memory/export");
+			const response = await createDaemonClient(cliSelection()).fetchDaemonStream("/api/memory/export");
 			if (response.ok) text = await response.response.text();
 		});
 		await program.parseAsync(["export"], { from: "user" });
@@ -359,12 +357,11 @@ test("existing daemon clients use the resolved organization credential and agent
 		},
 	});
 	try {
-		const client = createDaemonClient(1);
 		const program = new Command();
 		registerOrganizationTarget(program, { env: { SIGNET_DAEMON_URL: server.url.origin, SIGNET_API_KEY: "fixture" } });
 		let result: unknown;
 		program.command("recall").action(async () => {
-			result = await client.fetchFromDaemon("/api/memory/recall");
+			result = await createDaemonClient(cliSelection()).fetchFromDaemon("/api/memory/recall");
 		});
 		await program.parseAsync(["--org", "--agent", "agent_team", "recall"], { from: "user" });
 		expect(result).toEqual({ authorization: "Bearer fixture", agent: "agent_team" });
@@ -398,7 +395,7 @@ const keyring = {
 	set: async () => ({ state: "unsupported" as const }),
 };
 test("explicit local target ignores organization environment and stored URL", async () => {
-	const target = await resolveCliTarget(
+	const { target } = await selectDaemon(
 		{ local: true },
 		{
 			keyring,
@@ -416,9 +413,11 @@ test("target precedence is explicit URL then environment then stored login URL",
 		env: { HOME: process.env.HOME, SIGNET_DAEMON_URL: "https://environment.example", SIGNET_API_KEY: "fixture" },
 		configUrl: "https://stored.example",
 	};
-	expect((await resolveCliTarget({ url: "https://flag.example" }, deps)).url).toBe("https://flag.example");
-	expect((await resolveCliTarget({}, deps)).url).toBe("https://environment.example");
-	expect((await resolveCliTarget({}, { ...deps, env: { HOME: process.env.HOME } })).url).toBe("https://stored.example");
+	expect((await selectDaemon({ url: "https://flag.example" }, deps)).target.url).toBe("https://flag.example");
+	expect((await selectDaemon({}, deps)).target.url).toBe("https://environment.example");
+	expect((await selectDaemon({}, { ...deps, env: { HOME: process.env.HOME } })).target.url).toBe(
+		"https://stored.example",
+	);
 });
 test.each([
 	["a daemon URL", { SIGNET_DAEMON_URL: "http://127.0.0.1:1" }, undefined],
@@ -443,13 +442,13 @@ test.each([
 		.command("setup")
 		.option("--non-interactive")
 		.action(() => {
-			local = cliLocalWorkspace();
+			local = cliSelection().local;
 		});
 	await program.parseAsync(["setup", "--non-interactive"], { from: "user" });
 	expect({ local, reads }).toEqual({ local: true, reads: 0 });
 });
 test("target overrides conflict and local-only refusal names both sides", async () => {
-	await expect(resolveCliTarget({ local: true, org: true }, { keyring })).rejects.toThrow("cannot be combined");
+	await expect(selectDaemon({ local: true, org: true }, { keyring })).rejects.toThrow("cannot be combined");
 	expect(localOnlyMessage("acme")).toBe(
 		"This manages a local daemon. Your current target is `acme` (remote). Pass `--local`, or run it on the instance host.",
 	);

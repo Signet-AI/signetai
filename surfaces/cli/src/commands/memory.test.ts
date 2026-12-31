@@ -26,7 +26,6 @@ describe("registerMemoryCommands remember", () => {
 		try {
 			const program = new Command();
 			registerMemoryCommands(program, {
-				requireDaemon: async () => {},
 				secretApiCall: async () => ({
 					ok: true,
 					data,
@@ -47,7 +46,6 @@ describe("registerMemoryCommands remember", () => {
 		let capturedBody: unknown;
 		const program = new Command();
 		registerMemoryCommands(program, {
-			requireDaemon: async () => {},
 			secretApiCall: async (_method, _path, body) => {
 				capturedBody = body;
 				return {
@@ -70,7 +68,6 @@ describe("registerMemoryCommands remember", () => {
 		let capturedBody: unknown;
 		const program = new Command();
 		registerMemoryCommands(program, {
-			requireDaemon: async () => {},
 			secretApiCall: async (_method, _path, body) => {
 				capturedBody = body;
 				return {
@@ -103,7 +100,6 @@ describe("registerMemoryCommands remember", () => {
 		const bodies: unknown[] = [];
 		const program = new Command();
 		registerMemoryCommands(program, {
-			requireDaemon: async () => {},
 			secretApiCall: async (_method, _path, body) => {
 				bodies.push(body);
 				return { ok: true, data: { id: "mem-project" } };
@@ -120,7 +116,6 @@ describe("registerMemoryCommands remember", () => {
 		let capturedBody: unknown;
 		const program = new Command();
 		registerMemoryCommands(program, {
-			requireDaemon: async () => {},
 			secretApiCall: async (_method, _path, body) => {
 				capturedBody = body;
 				return {
@@ -160,7 +155,6 @@ describe("registerMemoryCommands recall", () => {
 
 		const program = new Command();
 		registerMemoryCommands(program, {
-			requireDaemon: async () => {},
 			secretApiCall: async () => ({
 				ok: true,
 				data: {
@@ -193,7 +187,6 @@ describe("registerMemoryCommands recall", () => {
 		let capturedTimeout: number | undefined;
 		const program = new Command();
 		registerMemoryCommands(program, {
-			requireDaemon: async () => {},
 			secretApiCall: async (_method, _path, body, timeoutMs) => {
 				capturedBody = body;
 				capturedTimeout = timeoutMs;
@@ -283,7 +276,6 @@ describe("registerMemoryCommands recall", () => {
 		let capturedTimeout: number | undefined;
 		const program = new Command();
 		registerMemoryCommands(program, {
-			requireDaemon: async () => {},
 			secretApiCall: async (_method, _path, body, timeoutMs) => {
 				capturedBody = body;
 				capturedTimeout = timeoutMs;
@@ -329,7 +321,6 @@ describe("registerMemoryCommands recall", () => {
 		let capturedTimeout: number | undefined;
 		const program = new Command();
 		registerMemoryCommands(program, {
-			requireDaemon: async () => {},
 			secretApiCall: async (_method, _path, body, timeoutMs) => {
 				capturedBody = body;
 				capturedTimeout = timeoutMs;
@@ -365,7 +356,6 @@ describe("registerMemoryCommands embed backfill --all guard", () => {
 		let calledBody: unknown;
 		const program = new Command();
 		registerMemoryCommands(program, {
-			requireDaemon: async () => {},
 			secretApiCall: async (_method, path, body) => {
 				calledPath = path;
 				calledBody = body;
@@ -396,7 +386,6 @@ describe("registerMemoryCommands embed backfill --all guard", () => {
 		let calledBody: unknown;
 		const program = new Command();
 		registerMemoryCommands(program, {
-			requireDaemon: async () => {},
 			secretApiCall: async (_method, _path, body) => {
 				calledBody = body;
 				return { ok: true, data: { success: true, affected: 0, message: "ok" } };
@@ -411,7 +400,6 @@ describe("registerMemoryCommands embed backfill --all guard", () => {
 	test("surfaces a structured failure message (e.g. dimension-mismatch refusal) to the user", async () => {
 		const program = new Command();
 		registerMemoryCommands(program, {
-			requireDaemon: async () => {},
 			secretApiCall: async () => ({
 				ok: false,
 				data: {
