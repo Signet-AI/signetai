@@ -1761,17 +1761,16 @@ impl Tx<'_> {
         turn: &mut RepairTurn,
     ) -> Result<bool> {
         for base in ["memories_fts", "memory_hints_fts"] {
-            if dirty_for(self, base, Some(agent))? {
-                synchronize(self, Some(base), turn, Some(agent))?;
-                if dirty_for(self, base, Some(agent))? {
+            while dirty_for(self, base, Some(agent))? {
+                if !turn.has_work() {
                     return Ok(false);
                 }
-            }
-            if !turn.has_work() {
-                return Ok(false);
+                let limit = turn.remaining().min(PAGE);
+                synchronize(self, Some(base), &mut RepairTurn::rows(limit), Some(agent))?;
+                turn.spend(limit);
             }
         }
-        Ok(true)
+        Ok(turn.has_work())
     }
 
     pub(crate) fn fts_drain_agent_pending(

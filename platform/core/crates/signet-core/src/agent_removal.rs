@@ -24,6 +24,8 @@ mod transcript_batch;
 use transcript_batch::{TRANSCRIPT_CURSOR, TRANSCRIPT_ROWS, purge_transcript_batch};
 
 const PURGE_TURN: Duration = Duration::from_millis(15);
+const ARCHIVE_TURN: Duration = Duration::from_millis(32);
+const ARCHIVE_ROWS: i64 = 128;
 const MEMORY_ROWS: i64 = 64;
 const FTS_CURSOR: &str = "reference:fts_shard_keys";
 const PAGE_ROWS: u32 = 256;
@@ -289,6 +291,14 @@ fn archive_and_remove(
         });
     }
     let now = permit.now();
+    let tables = [
+        "memories",
+        "entities",
+        "entity_aspects",
+        "entity_attributes",
+        "entity_dependencies",
+        "classification_assignments",
+    ];
     let mut progress = match state.first("job_id").and_then(Value::as_str) {
         Some(current) if current == job => serde_json::from_str::<ArchiveCursor>(
             state
@@ -308,6 +318,12 @@ fn archive_and_remove(
                 "UPDATE agents SET archived_at=COALESCE(archived_at,?2),updated_at=?2 WHERE id=?1",
                 Params::Positional(&[id.into(), now.into()]),
             )?;
+            for table in tables
+                .into_iter()
+                .chain(["fts_shard_dirty", "fts_shard_pending_rows"])
+            {
+                tx.execute(&format!("ANALYZE {table}"), Params::None)?;
+            }
             ArchiveCursor {
                 table: 0,
                 after: None,
@@ -320,20 +336,13 @@ fn archive_and_remove(
             }
         }
     };
-    let tables = [
-        "memories",
-        "entities",
-        "entity_aspects",
-        "entity_attributes",
-        "entity_dependencies",
-        "classification_assignments",
-    ];
-    let mut remaining = 128_i64;
-    if progress.table == 0 && progress.after.is_none() {
-        let mut turn = RepairTurn::new(tx, 32, PURGE_TURN)?;
-        if !tx.fts_flush_archive_backlog(id, &mut turn)? {
-            return checkpoint_archive(tx, id, now, &progress);
-        }
+    let mut turn = RepairTurn::new(tx, i64::from(MAX_TURN_ROWS), ARCHIVE_TURN)?;
+    tx.execute("ANALYZE fts_shard_members", Params::None)?;
+    if progress.table == 0
+        && progress.after.is_none()
+        && !tx.fts_flush_archive_backlog(id, &mut turn)?
+    {
+        return checkpoint_archive(tx, id, now, &progress);
     }
     while let Some(table) = tables.get(progress.table) {
         let deleting = *table == "classification_assignments";
@@ -350,7 +359,7 @@ fn archive_and_remove(
             Params::Positional(&[
                 id.into(),
                 progress.after.map_or(Value::Null, Value::from),
-                remaining.into(),
+                ARCHIVE_ROWS.into(),
             ]),
         )?;
         let ids = (0..page.len())
@@ -364,13 +373,16 @@ fn archive_and_remove(
         if size > 0 {
             archive_rows(tx, &mut progress, id, now, table, &ids)?;
         }
-        if size == remaining {
+        turn.spend(size);
+        if size == ARCHIVE_ROWS {
             progress.after = if deleting { None } else { ids.last().copied() };
+        } else {
+            progress.table += 1;
+            progress.after = None;
+        }
+        if !turn.has_work() {
             return checkpoint_archive(tx, id, now, &progress);
         }
-        remaining -= size;
-        progress.table += 1;
-        progress.after = None;
     }
     progress.count(
         "agents",
@@ -424,7 +436,7 @@ fn archive_rows(
         now.into(),
         progress.changed_by.as_str().into(),
     ];
-    let selection = "agent_id=?1 AND rowid IN (SELECT value FROM json_each(?2))";
+    let selection = "+agent_id=?1 AND rowid IN (SELECT value FROM json_each(?2))";
     let sql = match table {
         "memories" => {
             let metadata = serde_json::json!({ "agentId": agent, "mode": "archive" }).to_string();

@@ -113,7 +113,7 @@ test("legacy archive resumes after reopening without repeating the audit or admi
 	const path = join(dir, "signet.db");
 	const options = { now, networkFilesystem: false };
 	const remove = { ...header, requestId: "archive-resume-1", input: { changedBy: "fixture" } };
-	const count = 257;
+	const count = 4_097;
 	try {
 		const initial = open(path, options);
 		try {
@@ -162,6 +162,34 @@ test("legacy archive resumes after reopening without repeating the audit or admi
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+test("a large archive finishes in full pages when planner statistics predate its rows", () => {
+	const core = open(":memory:", { now, networkFilesystem: false });
+	const count = 4_000;
+	try {
+		const db = core.connection();
+		db.prepare("INSERT INTO agents(id,name,created_at,updated_at) VALUES (?1,?1,?2,?2)").run(scope.agentId, now);
+		const seed = db.prepare(`WITH RECURSIVE batch(i) AS (VALUES(?2) UNION ALL SELECT i+1 FROM batch WHERE i<?3)
+			INSERT INTO memories(id,agent_id,content,created_at,updated_at)
+			SELECT 'archive-'||i,?1,'fixture',?4,?4 FROM batch`);
+		seed.run(scope.agentId, 1, 1, now);
+		db.exec("ANALYZE");
+		seed.run(scope.agentId, 2, count, now);
+		let turns = 0;
+		let result: ReturnType<typeof domainCall<"agent.archiveAndRemove">>;
+		do {
+			result = domainCall(core, "agent.archiveAndRemove", {
+				...header,
+				requestId: `archive-turn-${++turns}`,
+				input: { changedBy: "fixture" },
+			});
+		} while (result.status === "in_progress");
+		expect(result.rows).toEqual({ agents: 1, memories: count, "memory_history.archived": count });
+		expect(turns).toBeLessThanOrEqual(Math.ceil(count / 100) + Math.ceil(count / 128) + 1);
+	} finally {
+		core.close();
+	}
+}, 30_000);
 
 function purgeToCompletion(core: ReturnType<typeof open>) {
 	const jobId = "purge-fixture";

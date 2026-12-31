@@ -23,7 +23,7 @@ pub fn configure(
         })?;
     }
     conn.execute_batch(
-        "PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000; PRAGMA temp_store=MEMORY",
+        "PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000; PRAGMA temp_store=MEMORY; PRAGMA analysis_limit=400",
     )?;
     if readonly {
         conn.execute_batch("PRAGMA query_only=ON")?;
