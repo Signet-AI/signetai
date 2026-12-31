@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { attemptAsync } from "@signet/core/attempt";
+import { attempt, attemptAsync } from "@signet/core/attempt";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -26,6 +26,7 @@ import {
 	syncWorkspaceSourceRepo,
 	syncWorkspaceSourceRepoAsync,
 } from "@signet/core";
+import { requireWorkspaceDaemon } from "./lib/selected-daemon.js";
 import { detectExistingSetup } from "./lib/setup-detection.js";
 import chalk from "chalk";
 import { Command, CommanderError } from "commander";
@@ -44,7 +45,13 @@ import { convertWorkspace, registerOrganizationConvert } from "./commands/organi
 import { registerOrganizationPassword } from "./commands/organization-password.js";
 import { registerOrganizationEmail } from "./commands/organization-email.js";
 import { SignetError } from "../../../libs/sdk/src/errors.js";
-import { cliTarget, cliTransport, registerOrganizationTarget } from "./lib/organization-target.js";
+import {
+	cliSelection,
+	cliTarget,
+	cliTransport,
+	cliWorkspace,
+	registerOrganizationTarget,
+} from "./lib/organization-target.js";
 import {
 	organizationDashboard,
 	organizationPause,
@@ -95,7 +102,15 @@ import { copyDirRecursive, syncBuiltinSkills, syncTemplates } from "./features/s
 import { flushCliTelemetry, recordCommandInvoked } from "./features/telemetry.js";
 import { signetBanner } from "./lib/banner.js";
 import { registerCliPreAction } from "./lib/cli-pre-action.js";
-import { createDaemonClient, readDaemonUrlConfig, requireRunningDaemon, saveDaemonLoginUrl } from "./lib/daemon.js";
+import {
+	createDaemonClient,
+	type DaemonClient,
+	daemonError,
+	daemonRequestFailure,
+	readDaemonUrlConfig,
+	saveDaemonLoginUrl,
+} from "./lib/daemon.js";
+import { describeNetwork, reportedNetwork } from "./lib/network-report.js";
 import { createOfflineSecretApiCall, createSecretCommandApiCall } from "./lib/secrets.js";
 import {
 	checkForUpdates,
@@ -473,14 +488,24 @@ Examples:
 `,
 );
 
-registerOrganizationTarget(program, { configUrl: readDaemonUrlConfig(AGENTS_DIR) });
-registerOrganizationCommands(program, {
-	configUrl: readDaemonUrlConfig(AGENTS_DIR),
-	fetchStream: (path, opts) => fetchDaemonStream(path, opts),
-});
+const daemonTarget = (): DaemonClient => createDaemonClient(cliSelection());
+const fetchFromDaemon: DaemonClient["fetchFromDaemon"] = (path, opts) => daemonTarget().fetchFromDaemon(path, opts);
+const fetchDaemonResult: DaemonClient["fetchDaemonResult"] = (path, opts) =>
+	daemonTarget().fetchDaemonResult(path, opts);
+const fetchDaemonStream: DaemonClient["fetchDaemonStream"] = (path, opts) =>
+	daemonTarget().fetchDaemonStream(path, opts);
+const secretApiCall: DaemonClient["secretApiCall"] = (...request) => daemonTarget().secretApiCall(...request);
+const apiCall: DaemonClient["apiCall"] = (...request) => daemonTarget().apiCall(...request);
+const onOrganization = (work: Promise<void>): Promise<void> =>
+	work.catch((error: unknown) => {
+		throw daemonError(error, cliSelection().target.url);
+	});
+
+registerOrganizationTarget(program);
+registerOrganizationCommands(program, { fetchStream: fetchDaemonStream });
 registerOrganizationConvert(program);
 registerOrganizationPassword(program);
-registerOrganizationEmail(program, { configUrl: readDaemonUrlConfig(AGENTS_DIR) });
+registerOrganizationEmail(program);
 registerCliPreAction(program, {
 	agentsDir: AGENTS_DIR,
 	version: VERSION,
@@ -494,12 +519,12 @@ registerCliPreAction(program, {
 
 const healthDeps = {
 	agentsDir: AGENTS_DIR,
-	defaultPort: DEFAULT_PORT,
+	daemonTarget,
 	detectExistingSetup,
 	extractPathOption,
 	formatUptime,
 	getDaemonStatus,
-	fetchProtection: async (client: ReturnType<typeof createDaemonClient>): Promise<unknown | null> => {
+	fetchProtection: async (client: DaemonClient): Promise<unknown | null> => {
 		const result = await client.fetchDaemonResult<unknown>("/api/protection");
 		if (!result.ok) throw new Error(result.status === 401 || result.status === 403 ? "auth" : result.reason);
 		return result.data;
@@ -511,31 +536,52 @@ const healthDeps = {
 
 const showTargetStatus = async (options: { path?: string; json?: boolean }): Promise<void> => {
 	const remote = cliTransport();
-	if (remote) return organizationStatus(remote, options.json);
-	const selected = await attemptAsync(async () => {
-		const client = createDaemonClient(DEFAULT_PORT, options.path ?? AGENTS_DIR);
-		const mode = await client.fetchDaemonResult<{ mode: string }>("/api/mode");
-		return { client, mode };
+	if (remote) return onOrganization(organizationStatus(remote, options.json));
+	const selection = attempt(cliSelection);
+	const namedTarget = selection?.local === false;
+	const local = () => showStatus(options, { ...healthDeps, namedTarget });
+	if (!selection) return local();
+	const client = createDaemonClient(selection);
+	const mode = await client.fetchDaemonResult<{ mode?: string }>("/api/mode").catch((error: unknown) => {
+		if (namedTarget) throw error;
+		return null;
 	});
-	if (!selected) return showStatus(options, healthDeps);
-	const { client, mode } = selected;
+	if (!mode) return local();
 	if (mode.ok && mode.data.mode === "team") {
-		const health = await client.fetchDaemonResult("/health");
-		if (!health.ok) throw new Error(health.error ?? "Host status unavailable");
-		if (!options.json) console.log(`Signet organization host\nTransport: ${client.transport}`);
-		console.log(
-			JSON.stringify({ transport: client.transport, daemon: health.data }, null, options.json ? undefined : 2),
-		);
+		const { data: health } = await client.apiCall("GET", "/health");
+		const report = reportedNetwork((await client.apiCall("GET", "/api/status")).data);
+		if (!options.json)
+			console.log(`Signet organization host\nTransport: ${client.transport}\n${describeNetwork(report)}`);
+		const { network, bindHost, networkMode } = report;
+		const daemon = { ...health, bindHost, networkMode };
+		console.log(JSON.stringify({ transport: client.transport, daemon, network }, null, options.json ? undefined : 2));
 		return;
 	}
-	if (!mode.ok && mode.reason === "http" && (mode.status === 401 || mode.status === 403))
-		throw new Error("Organization host status requires the private socket or a signed-in remote target");
-	return showStatus(options, { ...healthDeps, daemonClient: client });
+	if (!mode.ok && mode.reason === "http" && (mode.status === 401 || mode.status === 403)) {
+		console.error("Organization host status requires the private socket or a signed-in remote target");
+		process.exitCode = mode.status === 401 ? 3 : 4;
+		return;
+	}
+	if (!mode.ok && namedTarget && !(await client.fetchDaemonResult("/health/live", { timeout: 1200 })).ok)
+		throw daemonRequestFailure(mode, client.url);
+	for (const path of namedTarget ? ["/health", "/api/status"] : []) {
+		const answer = await client.fetchDaemonResult(path, { timeout: 1200 });
+		if (!answer.ok && (answer.status === 401 || answer.status === 403)) throw daemonRequestFailure(answer, client.url);
+	}
+	return showStatus(options, { ...healthDeps, daemonTarget: () => client, namedTarget });
 };
 const setTargetPause = async (paused: boolean, options?: { path?: string; json?: boolean }): Promise<void> => {
 	const remote = cliTransport();
-	if (remote) return organizationPause(remote, paused, options?.json);
-	return (paused ? doPause : doResume)(options ?? {}, daemonDeps);
+	try {
+		if (remote) {
+			const selection = cliSelection();
+			if (!selection.target.named) await requireWorkspaceDaemon(createDaemonClient(selection), selection.workspace);
+			await onOrganization(organizationPause(remote, paused, options?.json));
+		} else await (paused ? doPause : doResume)(options ?? {}, daemonDeps);
+	} catch (error) {
+		if (!options?.json) throw error;
+		reportCommandError(error, true, undefined, process.stdout);
+	}
 };
 const showTargetDashboard = async (options: { path?: string }): Promise<void> => {
 	const remote = cliTransport();
@@ -568,11 +614,11 @@ const runSyncTemplates = (basePath = AGENTS_DIR): Promise<void> => {
 
 const daemonDeps = {
 	agentsDir: AGENTS_DIR,
-	defaultPort: DEFAULT_PORT,
 	extractPathOption,
-	getDaemonStatus,
+	getDaemonStatus: () => getDaemonStatus(cliWorkspace(), daemonTarget()),
 	hasDaemonProcess,
-	isDaemonRunning,
+	isDaemonRunning: async () =>
+		(await attemptAsync(() => fetchDaemonResult("/health/live", { timeout: 1200 })))?.ok === true,
 	normalizeAgentPath,
 	signetLogo,
 	sleep,
@@ -598,7 +644,7 @@ const daemonDeps = {
 	},
 	stopDaemon,
 	syncTemplates: runSyncTemplates,
-	daemonTarget: (agentsDir: string) => createDaemonClient(DEFAULT_PORT, agentsDir),
+	daemonTarget,
 };
 
 const setupDeps: import("./features/setup-types.js").SetupDeps = {
@@ -668,7 +714,7 @@ registerDaemonCommands(program, {
 	doStart: (options) => doStart(options, daemonDeps),
 	doStop: (options) => doStop(options, daemonDeps),
 	showLogs: async (options) => {
-		if (cliTransport()) return organizationLogs(fetchDaemonStream, options);
+		if (cliTransport()) return onOrganization(organizationLogs(fetchDaemonStream, options));
 		if (options.json) throw new Error("JSON log output requires an organization target");
 		return showLogs(options, daemonDeps);
 	},
@@ -676,7 +722,6 @@ registerDaemonCommands(program, {
 });
 
 registerAuthCommands(program, {
-	configUrl: readDaemonUrlConfig(AGENTS_DIR),
 	saveUrl: (url) => saveDaemonLoginUrl(url),
 	afterLogin: (context) =>
 		onboardOrganizationHarnesses(context, {
@@ -697,20 +742,17 @@ registerRemoteCommands(program, {
 	},
 });
 registerConnectorCommands(program, {
-	configUrl: readDaemonUrlConfig(AGENTS_DIR),
+	get configUrl() {
+		return readDaemonUrlConfig(cliWorkspace());
+	},
 	agentsDir: AGENTS_DIR,
 	version: VERSION,
 });
 
-async function requireDaemon(): Promise<void> {
-	await requireRunningDaemon(isDaemonRunning);
-}
-
-const { fetchFromDaemon, fetchDaemonResult, fetchDaemonStream, fetchDaemonRaw, secretApiCall } = createDaemonClient(
-	DEFAULT_PORT,
-	AGENTS_DIR,
-);
 registerGraphiqCommands(program, { agentsDir: AGENTS_DIR, fetchFromDaemon });
+async function requireDaemon(): Promise<void> {
+	await apiCall("GET", "/health/live");
+}
 const offlineSecretApiCall = createOfflineSecretApiCall();
 const secretCommandApiCall = createSecretCommandApiCall({
 	daemonApiCall: secretApiCall,
@@ -736,10 +778,7 @@ registerSecretCommands(program, {
 	secretApiCall: secretCommandApiCall,
 });
 
-registerApiKeyCommands(program, {
-	requireDaemon,
-	apiCall: secretApiCall,
-});
+registerApiKeyCommands(program, { apiCall });
 
 registerSkillCommands(program, {
 	AGENTS_DIR,
@@ -753,13 +792,10 @@ registerSourcesCommands(program, {
 	agentsDir: AGENTS_DIR,
 	secretApiCall,
 	fetchDaemonResult,
-	fetchDaemonRaw,
+	fetchDaemonRaw: fetchDaemonStream,
 });
 
-registerMemoryCommands(program, {
-	requireDaemon,
-	secretApiCall,
-});
+registerMemoryCommands(program, { secretApiCall: apiCall });
 
 registerKnowledgeCommands(program, {
 	requireDaemon,
@@ -883,7 +919,6 @@ registerDreamCommands(program, {
 registerBrowseCommand(program);
 registerDefaultAction(program, {
 	agentsDir: AGENTS_DIR,
-	defaultPort: DEFAULT_PORT,
 	getStatusReport,
 	statusDeps: healthDeps,
 	signetBanner: () => signetBanner({ version: VERSION }),

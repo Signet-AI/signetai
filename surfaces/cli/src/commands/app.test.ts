@@ -114,7 +114,6 @@ describe("registerDefaultAction", () => {
 			.action(() => {});
 		registerDefaultAction(program, {
 			agentsDir: "/tmp/agents",
-			defaultPort: 3850,
 			getStatusReport: async () => ({
 				installed: true,
 				basePath: "/tmp/agents",
@@ -146,7 +145,6 @@ describe("registerDefaultAction", () => {
 			.action(() => {});
 		registerDefaultAction(program, {
 			agentsDir: "/tmp/agents",
-			defaultPort: 3850,
 			getStatusReport: async (basePath) => {
 				calls.push(basePath);
 				return {
@@ -176,7 +174,6 @@ describe("registerDefaultAction", () => {
 			.action(() => {});
 		registerDefaultAction(program, {
 			agentsDir: "/tmp/agents",
-			defaultPort: 3850,
 			getStatusReport: async () => ({
 				installed: true,
 				basePath: "/tmp/agents",
@@ -208,7 +205,6 @@ describe("registerDefaultAction", () => {
 			.action(() => {});
 		registerDefaultAction(program, {
 			agentsDir: "/tmp/agents",
-			defaultPort: 3850,
 			getStatusReport: async (basePath) => {
 				calls.push(basePath);
 				return {

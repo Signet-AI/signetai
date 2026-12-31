@@ -8,6 +8,7 @@ import { daemonOutputLogs, persistWorkspaceLayout } from "@signet/core";
 import { openConnection } from "@signet/core-binding";
 import { SignetUnauthorizedError, SignetForbiddenError } from "../../../../libs/sdk/src/errors.js";
 import { createDaemonClient } from "../lib/daemon.js";
+import { selectDaemon } from "../lib/organization-target.js";
 import { getDaemonStatus } from "../lib/runtime.js";
 import {
 	getExtractionStatusNotice,
@@ -51,7 +52,7 @@ function withoutDaemonNetwork(): () => void {
 function depsFor(basePath: string) {
 	return {
 		agentsDir: basePath,
-		defaultPort: 3850,
+		daemonTarget: async () => createDaemonClient(await selectDaemon({ path: basePath })),
 		detectExistingSetup: () => ({
 			agentsDir: true,
 			agentsMd: true,
@@ -94,8 +95,8 @@ describe("protection availability", () => {
 		const previousUrl = process.env.SIGNET_DAEMON_URL;
 		try {
 			process.env.SIGNET_DAEMON_URL = server.url.origin;
-			const client = createDaemonClient(9, root);
-			const otherClient = createDaemonClient(9, root);
+			const client = createDaemonClient(await selectDaemon({ path: root }));
+			const otherClient = createDaemonClient(await selectDaemon({ path: root }));
 			const reports = await Promise.all([
 				getDaemonStatus(root, client),
 				getDaemonStatus(root, client),
@@ -212,6 +213,7 @@ describe("protection availability", () => {
 				return Response.json({ status: "ok", agentsDir: workspace });
 			};
 			const usesSocket = selection === "socket" && process.platform !== "win32";
+			const savedUrlOnly = selection === "path" || selection.endsWith("bad-config");
 			const server = usesSocket
 				? Bun.serve({ unix: socketPath, fetch: handler })
 				: Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: handler, idleTimeout: 0 });
@@ -226,7 +228,7 @@ describe("protection availability", () => {
 				const child = Bun.spawn(
 					[
 						process.execPath,
-						...process.execArgv,
+						...(savedUrlOnly ? [] : process.execArgv),
 						join(import.meta.dir, "../cli.ts"),
 						selection.startsWith("doctor") ? "doctor" : "status",
 						...(selection === "socket" || selection === "broken-socket" ? ["--socket", socketPath] : []),
@@ -239,8 +241,8 @@ describe("protection availability", () => {
 							...process.env,
 							HOME: root,
 							SIGNET_PATH: join(root, "default"),
-							SIGNET_DAEMON_URL:
-								selection === "path" ? "" : selection === "socket" ? "http://127.0.0.1:9" : server.url.origin,
+							...(savedUrlOnly ? { BUN_OPTIONS: "" } : {}),
+							SIGNET_DAEMON_URL: savedUrlOnly ? "" : selection === "socket" ? "http://127.0.0.1:9" : server.url.origin,
 						},
 						stdout: "pipe",
 						stderr: "pipe",
@@ -253,10 +255,17 @@ describe("protection availability", () => {
 					child.exited,
 				]).finally(() => clearTimeout(deadline));
 				if (selection.startsWith("mode-auth")) {
-					expect(code).toBe(1);
+					expect(code).toBe(selection === "mode-auth401" ? 3 : 4);
 					expect(error).toContain("Organization host status requires the private socket or a signed-in remote target");
 					expect(output).toBe("");
 					expect(requests.filter((path) => path.startsWith("/api/"))).toEqual(["/api/mode"]);
+					return;
+				}
+				if (selection === "broken-socket") {
+					expect(code).toBe(1);
+					expect(output).toBe("");
+					expect(error).toContain(process.platform === "win32" ? "Windows" : "ENOENT");
+					expect(requests).toEqual([]);
 					return;
 				}
 				expect(code, error).toBe(selection.startsWith("doctor") ? 1 : 0);
@@ -290,11 +299,7 @@ describe("protection availability", () => {
 					expect(report.daemon.probe.status).toBe(selection === "health-error" ? "starting" : "listener-unhealthy");
 					expect(report.daemon.probe.listenerPresent).toBe(true);
 					expect(requests).not.toContain("/api/protection");
-				} else if (
-					selection.endsWith("bad-config") ||
-					selection === "broken-socket" ||
-					(selection === "socket" && !usesSocket)
-				) {
+				} else if (selection.endsWith("bad-config") || (selection === "socket" && !usesSocket)) {
 					expect(requests.filter((path) => path === "/api/protection")).toEqual([]);
 					expect(report.protectionStatus.state).toBe("unavailable");
 					expect(report.protectionStatus.reason).toContain(
@@ -339,11 +344,11 @@ describe("protection availability", () => {
 		const lines: string[] = [];
 		try {
 			process.env.SIGNET_DAEMON_URL = server.url.origin;
-			const client = createDaemonClient(9, root);
+			const client = createDaemonClient(await selectDaemon({ path: root }));
 			console.log = (...args: unknown[]) => lines.push(args.join(" "));
 			const deps = {
 				...depsFor(root),
-				daemonClient: client,
+				daemonTarget: () => client,
 				getDaemonStatus: async () => {
 					throw new Error("status metadata unreadable");
 				},
@@ -2080,7 +2085,7 @@ async function captureDoctorJson(
 			{ json: true },
 			{
 				agentsDir,
-				defaultPort: 3850,
+				daemonTarget: async () => createDaemonClient(await selectDaemon({ path: agentsDir })),
 				detectExistingSetup: () => ({
 					agentsDir: true,
 					agentsMd: true,
@@ -2249,23 +2254,20 @@ describe("status queue diagnostics fallback", () => {
 			lines.push(args.join(" "));
 		};
 		try {
-			await renderPipelineQueuesBlock(
-				{ defaultPort: 3850 },
-				{
-					memory: {
-						pending: 0,
-						leased: 0,
-						completed: 0,
-						failed: 0,
-						dead: 0,
-						oldestAgeSec: 0,
-						oldestDeadAgeSec: 0,
-						lastError: null,
-						completeness: "truncated",
-					},
-					summary: null,
+			await renderPipelineQueuesBlock(createDaemonClient(await selectDaemon()), {
+				memory: {
+					pending: 0,
+					leased: 0,
+					completed: 0,
+					failed: 0,
+					dead: 0,
+					oldestAgeSec: 0,
+					oldestDeadAgeSec: 0,
+					lastError: null,
+					completeness: "truncated",
 				},
-			);
+				summary: null,
+			});
 		} finally {
 			console.log = previousLog;
 		}
@@ -2305,33 +2307,30 @@ describe("status queue diagnostics fallback", () => {
 			lines.push(args.join(" "));
 		};
 		try {
-			await renderPipelineQueuesBlock(
-				{ defaultPort: 3850 },
-				{
-					memory: {
-						pending: 0,
-						leased: 0,
-						completed: 0,
-						failed: 0,
-						dead: 0,
-						oldestAgeSec: 0,
-						oldestDeadAgeSec: 0,
-						lastError: null,
-						completeness: "unknown",
-					},
-					summary: {
-						pending: 0,
-						leased: 0,
-						completed: 0,
-						failed: 0,
-						dead: 0,
-						oldestAgeSec: 0,
-						oldestDeadAgeSec: 0,
-						lastError: null,
-						completeness: "unknown",
-					},
+			await renderPipelineQueuesBlock(createDaemonClient(await selectDaemon()), {
+				memory: {
+					pending: 0,
+					leased: 0,
+					completed: 0,
+					failed: 0,
+					dead: 0,
+					oldestAgeSec: 0,
+					oldestDeadAgeSec: 0,
+					lastError: null,
+					completeness: "unknown",
 				},
-			);
+				summary: {
+					pending: 0,
+					leased: 0,
+					completed: 0,
+					failed: 0,
+					dead: 0,
+					oldestAgeSec: 0,
+					oldestDeadAgeSec: 0,
+					lastError: null,
+					completeness: "unknown",
+				},
+			});
 		} finally {
 			globalThis.fetch = previousFetch;
 			console.log = previousLog;

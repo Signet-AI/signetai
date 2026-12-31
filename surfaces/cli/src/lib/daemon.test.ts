@@ -8,7 +8,7 @@ import { createServer } from "node:http";
 import { workspaceSocketPath } from "@signet/core/local-endpoint";
 import { Command } from "commander";
 import { createCliNodeTransport } from "./socket-transport.js";
-import { cliTransportContext, registerOrganizationTarget, resolveCliTarget } from "./organization-target.js";
+import { cliSelection, registerOrganizationTarget, selectDaemon } from "./organization-target.js";
 import { createDaemonClient } from "./daemon.js";
 
 const originalFetch = globalThis.fetch;
@@ -31,7 +31,7 @@ describe("createDaemonClient", () => {
 		try {
 			await new Promise<void>((resolve) => server.listen(path, resolve));
 			await chmod(path, 0o600);
-			const client = createDaemonClient(1, root);
+			const client = createDaemonClient(await selectDaemon({ path: root }));
 			expect(await client.fetchDaemonResult("/api/skills/install", { method: "POST", timeout: 100 })).toEqual({
 				ok: false,
 				reason: "timeout",
@@ -65,7 +65,7 @@ describe("createDaemonClient", () => {
 			await rename(`${path}.live`, path);
 			await chmod(path, 0o600);
 			await new Promise((resolve) => server.close(resolve));
-			const client = createDaemonClient(1, root);
+			const client = createDaemonClient(await selectDaemon({ path: root }));
 			expect(await client.fetchDaemonResult("/api/sources")).toEqual({ ok: false, reason: "offline", refused: true });
 			expect(await client.secretApiCall("GET", "/api/sources")).toMatchObject({ ok: false, unreachable: true });
 			expect(tcp).toBe(0);
@@ -94,7 +94,7 @@ describe("createDaemonClient", () => {
 		try {
 			await new Promise<void>((resolve) => server.listen(path, resolve));
 			await chmod(path, 0o600);
-			const client = createDaemonClient(1, root);
+			const client = createDaemonClient(await selectDaemon({ path: root }));
 			expect(await client.fetchDaemonResult("/api/git/status")).toEqual({ ok: true, data: { transport: "socket" } });
 			expect(await client.secretApiCall("POST", "/api/secrets/exec", { command: "test" })).toEqual({
 				ok: true,
@@ -104,19 +104,21 @@ describe("createDaemonClient", () => {
 			expect(stream.ok).toBe(true);
 			if (!stream.ok) throw new Error("Socket stream failed");
 			expect(await stream.response.json()).toEqual({ transport: "socket" });
-			const localTarget = await resolveCliTarget({ local: true }, { env: { SIGNET_PORT: "1" } });
-			const node = createCliNodeTransport(localTarget, cliTransportContext(localTarget));
+			const node = createCliNodeTransport(await selectDaemon({ local: true }, { env: { SIGNET_PORT: "1" } }));
 			expect(await node.get<{ transport: string }>("/api/org/remote-features")).toEqual({ transport: "socket" });
 			const program = new Command();
 			registerOrganizationTarget(program);
 			program.command("probe").action(async () => {
 				globalThis.fetch = async () => Response.json({ transport: "tcp" });
-				expect(await client.fetchDaemonResult("/api/git/status")).toEqual({ ok: true, data: { transport: "tcp" } });
+				expect(await createDaemonClient(cliSelection()).fetchDaemonResult("/api/git/status")).toEqual({
+					ok: true,
+					data: { transport: "tcp" },
+				});
 			});
 			await program.parseAsync(["--local", "--no-socket", "probe"], { from: "user" });
 			await chmod(path, 0o666);
-			registerOrganizationTarget(new Command());
-			await expect(client.fetchDaemonResult("/api/git/status")).rejects.toThrow("Unsafe local socket");
+			const next = createDaemonClient(await selectDaemon({ path: root }));
+			await expect(next.fetchDaemonResult("/api/git/status")).rejects.toThrow("Unsafe local socket");
 		} finally {
 			await new Promise<void>((resolve) => server.close(() => resolve()));
 			if (previousPath === undefined) Reflect.deleteProperty(process.env, "SIGNET_PATH");
@@ -138,7 +140,7 @@ describe("createDaemonClient", () => {
 		};
 
 		try {
-			const client = createDaemonClient(3850);
+			const client = createDaemonClient(await selectDaemon());
 			await client.fetchDaemonResult("/api/auth/whoami");
 			expect(authorization).toBe("Bearer sig_sk_test_secret");
 		} finally {
@@ -160,7 +162,7 @@ describe("createDaemonClient", () => {
 		};
 
 		try {
-			const client = createDaemonClient(3850);
+			const client = createDaemonClient(await selectDaemon());
 			await client.fetchDaemonResult("/api/hooks/session-start");
 
 			expect(client.url).toBe("http://192.168.0.60:3850");
@@ -171,26 +173,26 @@ describe("createDaemonClient", () => {
 		}
 	});
 
-	test("rejects invalid SIGNET_DAEMON_URL instead of falling back to localhost", () => {
+	test("rejects invalid SIGNET_DAEMON_URL instead of falling back to localhost", async () => {
 		const previous = process.env.SIGNET_DAEMON_URL;
 		process.env.SIGNET_DAEMON_URL = "ssh://192.168.0.60:3850";
 
 		try {
-			expect(() => createDaemonClient(3850)).toThrow("SIGNET_DAEMON_URL must use http or https");
+			await expect(selectDaemon()).rejects.toThrow("SIGNET_DAEMON_URL must use http or https");
 		} finally {
 			if (previous === undefined) Reflect.deleteProperty(process.env, "SIGNET_DAEMON_URL");
 			else process.env.SIGNET_DAEMON_URL = previous;
 		}
 	});
 
-	test("rejects a malformed persisted URL instead of contacting another daemon", () => {
+	test("rejects a malformed persisted URL instead of contacting another daemon", async () => {
 		const dir = join(tmpdir(), `daemon-badurl-${Date.now()}`);
 		mkdirSync(dir, { recursive: true });
 		writeFileSync(join(dir, "agent.yaml"), "daemon:\n  url: https://host.example/signet\n");
 		const previous = process.env.SIGNET_DAEMON_URL;
 		Reflect.deleteProperty(process.env, "SIGNET_DAEMON_URL");
 		try {
-			expect(() => createDaemonClient(3850, dir)).toThrow("daemon.url must point at the daemon origin");
+			await expect(selectDaemon({ path: dir })).rejects.toThrow("daemon.url must point at the daemon origin");
 		} finally {
 			if (previous === undefined) Reflect.deleteProperty(process.env, "SIGNET_DAEMON_URL");
 			else process.env.SIGNET_DAEMON_URL = previous;
@@ -215,7 +217,7 @@ describe("createDaemonClient", () => {
 		};
 
 		try {
-			const client = createDaemonClient(3000);
+			const client = createDaemonClient(await selectDaemon());
 			await client.fetchDaemonResult("/api/status");
 
 			expect(client.url).toBe("http://192.168.0.60:3850");
@@ -230,14 +232,14 @@ describe("createDaemonClient", () => {
 		}
 	});
 
-	test("rejects invalid SIGNET_PORT instead of falling back to the default port", () => {
+	test("rejects invalid SIGNET_PORT instead of falling back to the default port", async () => {
 		const previousUrl = process.env.SIGNET_DAEMON_URL;
 		const previousPort = process.env.SIGNET_PORT;
 		Reflect.deleteProperty(process.env, "SIGNET_DAEMON_URL");
 		process.env.SIGNET_PORT = "nope";
 
 		try {
-			expect(() => createDaemonClient(3850)).toThrow("SIGNET_PORT must be an integer");
+			await expect(selectDaemon()).rejects.toThrow("SIGNET_PORT must be an integer");
 		} finally {
 			if (previousUrl === undefined) Reflect.deleteProperty(process.env, "SIGNET_DAEMON_URL");
 			else process.env.SIGNET_DAEMON_URL = previousUrl;
@@ -251,7 +253,7 @@ describe("createDaemonClient", () => {
 			throw new Error("boom");
 		};
 
-		const client = createDaemonClient(3850);
+		const client = createDaemonClient(await selectDaemon());
 		const result = await client.secretApiCall("GET", "/api/status");
 
 		expect(result.ok).toBe(false);
@@ -265,7 +267,7 @@ describe("createDaemonClient", () => {
 			throw err;
 		};
 
-		const client = createDaemonClient(3850);
+		const client = createDaemonClient(await selectDaemon());
 		const result = await client.secretApiCall("POST", "/api/inference/execute", { prompt: "hi" }, 60000);
 
 		expect(result.ok).toBe(false);
@@ -279,7 +281,7 @@ describe("createDaemonClient", () => {
 				headers: { "Content-Type": "text/plain" },
 			});
 
-		const client = createDaemonClient(3850);
+		const client = createDaemonClient(await selectDaemon());
 		const result = await client.secretApiCall("GET", "/api/status");
 
 		expect(result.ok).toBe(false);
@@ -293,7 +295,7 @@ describe("createDaemonClient", () => {
 				headers: { "Content-Type": "application/json" },
 			});
 
-		const client = createDaemonClient(3850);
+		const client = createDaemonClient(await selectDaemon());
 		const result = await client.secretApiCall("GET", "/api/status");
 
 		expect(result.ok).toBe(true);
@@ -307,7 +309,7 @@ describe("createDaemonClient", () => {
 			throw err;
 		};
 
-		const client = createDaemonClient(3850);
+		const client = createDaemonClient(await selectDaemon());
 		const result = await client.fetchDaemonResult("/api/hooks/session-start");
 
 		expect(result).toEqual({ ok: false, reason: "timeout" });
@@ -320,7 +322,7 @@ describe("createDaemonClient", () => {
 				headers: { "Content-Type": "text/plain" },
 			});
 
-		const client = createDaemonClient(3850);
+		const client = createDaemonClient(await selectDaemon());
 		const result = await client.fetchDaemonResult("/api/hooks/session-start");
 
 		expect(result).toEqual({ ok: false, reason: "http", status: 502 });
@@ -333,7 +335,7 @@ describe("createDaemonClient", () => {
 				headers: { "Content-Type": "application/json" },
 			});
 
-		const client = createDaemonClient(3850);
+		const client = createDaemonClient(await selectDaemon());
 		const result = await client.fetchDaemonResult("/api/dream/tools/apply_ontology_ops");
 
 		expect(result).toEqual({

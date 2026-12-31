@@ -96,7 +96,7 @@ export function resolveDaemonProbeUrls(
 			env,
 			defaultHost: "127.0.0.1",
 			defaultPort: DEFAULT_PORT,
-			configUrl: readConfiguredDaemonUrl(agentsDir),
+			configUrl: env.SIGNET_HOST?.trim() || env.SIGNET_PORT?.trim() ? undefined : readConfiguredDaemonUrl(agentsDir),
 		});
 	} catch {
 		primary = `http://127.0.0.1:${DEFAULT_PORT}`;
@@ -510,6 +510,7 @@ async function isDaemonHealthyAt(baseUrl: string): Promise<boolean> {
 	try {
 		const response = await fetch(`${baseUrl}/health`, {
 			signal: AbortSignal.timeout(1200),
+			redirect: "manual",
 		});
 		return response.ok;
 	} catch {
@@ -520,6 +521,7 @@ async function isDaemonAliveAt(baseUrl: string): Promise<boolean> {
 	try {
 		const response = await fetch(`${baseUrl}/health/live`, {
 			signal: AbortSignal.timeout(1200),
+			redirect: "manual",
 		});
 		return response.ok;
 	} catch {
@@ -558,7 +560,10 @@ async function fetchDaemonReadiness(
 			if (!result.ok && result.status !== 503) return null;
 			data = result.ok ? result.data : result.body;
 		} else {
-			const response = await fetch(`${baseUrl}/health/ready`, { signal: AbortSignal.timeout(1200) });
+			const response = await fetch(`${baseUrl}/health/ready`, {
+				signal: AbortSignal.timeout(1200),
+				redirect: "manual",
+			});
 			if (!response.ok && response.status !== 503) return null;
 			data = await response.json();
 		}
@@ -602,6 +607,7 @@ async function fetchJsonOrNull<T>(baseUrl: string, path: string, timeoutMs = 120
 	try {
 		const response = await fetch(`${baseUrl}${path}`, {
 			signal: AbortSignal.timeout(timeoutMs),
+			redirect: "manual",
 		});
 		if (!response.ok) return null;
 		return (await response.json()) as T;
@@ -660,11 +666,11 @@ function readPidArtifact(agentsDir: string): { pid: number | null; stale: boolea
 	}
 }
 
-async function buildUnreachableDaemonProbe(agentsDir: string, selectedUrl?: string): Promise<DaemonHealthProbe> {
-	const artifact = readPidArtifact(agentsDir);
-	const managedPid = readManagedDaemonPid(agentsDir);
-	const processPid = managedPid ?? findMarkedDaemonProcessPids(agentsDir)[0] ?? null;
-	const url = selectedUrl ?? resolveDaemonProbeUrls(agentsDir)[0] ?? `http://127.0.0.1:${DEFAULT_PORT}`;
+async function buildUnreachableDaemonProbe(agentsDir: string | null, selectedUrl?: string): Promise<DaemonHealthProbe> {
+	const artifact = agentsDir === null ? { pid: null, stale: false } : readPidArtifact(agentsDir);
+	const managedPid = agentsDir === null ? null : readManagedDaemonPid(agentsDir);
+	const processPid = managedPid ?? (agentsDir === null ? null : (findMarkedDaemonProcessPids(agentsDir)[0] ?? null));
+	const url = selectedUrl ?? resolveDaemonProbeUrls(agentsDir ?? undefined)[0] ?? `http://127.0.0.1:${DEFAULT_PORT}`;
 	const parsedUrl = new URL(url);
 	const listenerPort = parsedUrl.port
 		? Number.parseInt(parsedUrl.port, 10)
@@ -672,8 +678,7 @@ async function buildUnreachableDaemonProbe(agentsDir: string, selectedUrl?: stri
 			? 443
 			: 80;
 	const listenerPresent = await canConnect(parsedUrl.hostname, listenerPort);
-	const lastExit = readDaemonLifecycleRecord(agentsDir);
-
+	const lastExit = agentsDir === null ? null : readDaemonLifecycleRecord(agentsDir);
 	if (listenerPresent) {
 		return {
 			status: "listener-unhealthy",
@@ -814,11 +819,26 @@ function workspaceLayoutUpgradeReason(
 	return upgrade.state === "unreadable" ? "the upgrade record could not be read" : null;
 }
 
+interface DaemonIdentity {
+	readonly pid?: unknown;
+	readonly agentsDir?: unknown;
+	readonly port?: unknown;
+}
+
+async function tcpUrlOfDaemon(identity: DaemonIdentity): Promise<string | null> {
+	if (typeof identity.port !== "number" || typeof identity.pid !== "number") return null;
+	const url = `http://127.0.0.1:${identity.port}`;
+	const answered = await fetchJsonOrNull<DaemonIdentity>(url, "/health");
+	return answered?.pid === identity.pid && answered.agentsDir === identity.agentsDir ? url : null;
+}
+
 async function getDaemonInstances(client?: ReturnType<typeof createDaemonClient>): Promise<DaemonInstance[]> {
 	let urls: string[];
+	let link: { url: string | null } | undefined;
 	if (client) {
-		const result = await client.fetchDaemonResult("/health", { timeout: 1200 });
-		urls = result.ok ? [client.url] : [];
+		const health = await client.fetchDaemonResult<DaemonIdentity>("/health", { timeout: 1200 });
+		urls = health.ok ? [client.url] : [];
+		if (health.ok && client.transport === "socket") link = { url: await tcpUrlOfDaemon(health.data) };
 	} else {
 		urls = await getReachableDaemonUrls();
 	}
@@ -986,7 +1006,7 @@ async function getDaemonInstances(client?: ReturnType<typeof createDaemonClient>
 						scheduler,
 						dreaming,
 						workspaceStats,
-						probe: reachableDaemonProbe(baseUrl, data.pid ?? null, readiness),
+						probe: { ...reachableDaemonProbe(baseUrl, data.pid ?? null, readiness), ...link },
 						openclaw: summarizeOpenClawHealth(openclawReport),
 					};
 				}
@@ -1021,6 +1041,7 @@ async function getDaemonInstances(client?: ReturnType<typeof createDaemonClient>
 						await fetchDaemonReadiness(baseUrl, client),
 						`; /api/status did not return full metadata${metadataError ? ` (${metadataError})` : ""}`,
 					),
+					...link,
 					metadataUnavailable: true,
 				},
 				openclaw: null,
@@ -1482,7 +1503,7 @@ async function readDaemonStatus(
 	const probe: DaemonHealthProbe = pending
 		? pendingDaemonProbe(pending.url, pending.state)
 		: client
-			? await buildUnreachableDaemonProbe(agentsDir, client.url)
+			? await buildUnreachableDaemonProbe(client.localWorkspace ? agentsDir : null, client.url)
 			: await buildUnreachableDaemonProbe(agentsDir);
 	return {
 		running: false,
@@ -1999,6 +2020,7 @@ export async function startDaemon(
 	agentsDir: string = AGENTS_DIR,
 	preferredSpec?: DaemonLaunchSpec,
 	target?: { readonly origin: string },
+	onReady?: (url: string) => void,
 ): Promise<boolean> {
 	if (target) await assertHostPortAvailable(target.origin, resolveDaemonNetwork(agentsDir, process.env).bind);
 	const workspace = preflightWorkspace({
@@ -2012,16 +2034,20 @@ export async function startDaemon(
 	const daemonProcess = await hasDaemonProcess(agentsDir);
 	if (target && daemonProcess) throw new Error("This workspace already owns a daemon; stop it before setup --host");
 	let spec: DaemonLaunchSpec;
+	const reporting = (probe: () => ReturnType<typeof probeOwnedDaemon>) => async () => {
+		const state = await probe();
+		if (state.kind === "ready" && state.origin) onReady?.(state.origin);
+		return state;
+	};
 	try {
 		spec = preferredSpec ?? resolveDaemonLaunchSpec(process.env, { origin: target?.origin });
-		const existing = (): Promise<DaemonHealthState> =>
-			probeOwnedDaemon(resolveDaemonProbeUrls(agentsDir), { agentsDir });
+		const existing = reporting(() => probeOwnedDaemon(resolveDaemonProbeUrls(agentsDir), { agentsDir }));
 		const daemonRunning = !target && (await existing()).kind !== "down";
 		if (daemonRunning || daemonProcess) {
 			if (!spec.runtimeRequested) return await waitForLocalDaemonReady(existing);
 			if (daemonRunning && !(await waitForLocalDaemonReady(existing))) return false;
-			const current = await getDaemonStatus();
-			if (current.running && current.runtime === spec.runtime) return true;
+			const current = await existing();
+			if (current.kind === "ready" && current.body.runtime === spec.runtime) return true;
 			const refusal = await checkDaemonLaunch(agentsDir, spec);
 			if (refusal !== null) {
 				console.error(chalk.red(refusal));
@@ -2239,11 +2265,11 @@ export async function startDaemon(
 					env: { SIGNET_HOST: process.env.SIGNET_HOST, SIGNET_PORT: String(port) },
 				}),
 			});
-	const launchedState = async (): Promise<DaemonHealthState> => {
+	const launchedState = reporting(async () => {
 		const pid = ownedPid();
 		if (pid === null) return { kind: "down" };
 		return await probeOwnedDaemon(launchedUrls, { agentsDir, pid });
-	};
+	});
 	const launchedIsLive = async (): Promise<boolean> => (await launchedState()).kind !== "down";
 	let ready: boolean;
 	try {

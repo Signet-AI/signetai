@@ -20,7 +20,7 @@ import { existsSync, realpathSync, statfsSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { createDaemonClient } from "./daemon.js";
 import type { TargetCredential } from "../../../../libs/sdk/src/node.js";
-import { cliLocalCredential, cliTarget } from "./organization-target.js";
+import { selectWorkspaceDaemon } from "./organization-target.js";
 
 export function offlineCoreOptions(
 	workspace: string,
@@ -147,9 +147,9 @@ export const openOfflineCoreHost = async (
 			error.message.includes("workspace is read-only: cannot take the workspace lock")
 		)
 			throw error;
-		const client = createDaemonClient(3850, workspace);
-		if (cliTarget()?.remote === true || !["127.0.0.1", "localhost", "[::1]"].includes(new URL(client.url).hostname))
-			throw new Error("A local workspace requires a local owner transport");
+		const selection = await selectWorkspaceDaemon(workspace);
+		const client = createDaemonClient(selection);
+		if (selection.target.remote) throw new Error("A local workspace requires a local owner transport");
 		const health = await client.fetchDaemonResult<{
 			readonly agentsDir?: string;
 			readonly epoch?: number;
@@ -179,7 +179,7 @@ export const openOfflineCoreHost = async (
 				: undefined;
 		let exportCredential: Promise<{ readonly source: TargetCredential; token: string } | null> | undefined;
 		const resolveExportCredential = async (origin: string) => {
-			const source = await cliLocalCredential(origin);
+			const source = await selection.localCredential(origin);
 			const token = await source?.get();
 			return source && token ? { source, token } : null;
 		};

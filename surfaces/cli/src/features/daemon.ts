@@ -1,25 +1,35 @@
 import { DASHBOARD_HANDOFF_PARAM } from "../../../../libs/sdk/src/dashboard-handoff";
 import type { ChildProcess, DaemonRuntime } from "@signet/core";
 import { existsSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { confirm } from "../lib/prompts.js";
 import { attempt, resolveDaemonRuntime, resolveWorkspaceLayout } from "@signet/core";
 import { offlineCoreOptions, openOfflineCoreHost } from "../lib/offline-core.js";
 import chalk from "chalk";
 import ora from "ora";
-import type { LogOptions, PathOptions, RestartOptions, StartOptions } from "../commands/shared.js";
-import type { DaemonFetchResult } from "../lib/daemon.js";
+import type {
+	LogOptions,
+	PathOptions,
+	RestartOptions,
+	StartOptions,
+	StatusOptions as ToggleOptions,
+} from "../commands/shared.js";
+import type { DaemonFetchResult, DaemonStreamResult } from "../lib/daemon.js";
 import type { DaemonLaunchRequest, DaemonLaunchSpec } from "../lib/daemon-launch-spec.js";
 import { type DaemonStopOutcome, type DaemonStopTarget, inspectDaemonJsBundle } from "../lib/runtime.js";
 import { LOG_TAIL_MAX_BYTES, readLogTail } from "../lib/log-tail.js";
 import { daemonAccessLines } from "../lib/network.js";
 import { openUrlWithFallback } from "../lib/open-url.js";
+import { daemonRequestFailure, requestJson } from "../lib/daemon.js";
+import { holdingStoppedWorkspace, isLocalDaemonStopped, requireWorkspaceDaemon } from "../lib/selected-daemon.js";
+import { sameWorkspace } from "../lib/host-target.js";
+import { SignetError } from "../../../../libs/sdk/src/errors.js";
 
 import { readPipelinePauseState, releaseOllamaModels, setPipelinePaused } from "./pipeline-pause.js";
 
 interface DaemonStatus {
 	readonly running: boolean;
-	readonly probe?: { readonly status: string; readonly detail: string };
+	readonly probe?: { readonly status: string; readonly detail: string; readonly url?: string | null };
 	readonly pid: number | null;
 	readonly uptime: number | null;
 	readonly version: string | null;
@@ -48,8 +58,6 @@ interface LogPayload {
 	readonly count: number;
 }
 
-type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
-
 interface DashboardTarget {
 	readonly url: string;
 	readonly localWorkspace: boolean;
@@ -58,11 +66,11 @@ interface DashboardTarget {
 		path: string,
 		opts?: RequestInit & { timeout?: number },
 	) => Promise<DaemonFetchResult<T>>;
+	readonly fetchDaemonStream: (path: string, opts?: RequestInit & { timeout?: number }) => Promise<DaemonStreamResult>;
 }
 
 interface Deps {
 	readonly agentsDir: string;
-	readonly defaultPort: number;
 	readonly extractPathOption: (value: unknown) => string | null;
 	readonly getDaemonStatus: () => Promise<DaemonStatus>;
 	readonly hasDaemonProcess: (agentsDir?: string) => Promise<boolean>;
@@ -70,23 +78,27 @@ interface Deps {
 	readonly normalizeAgentPath: (pathValue: string) => string;
 	readonly signetLogo: () => string;
 	readonly sleep: (ms: number) => Promise<void>;
-	readonly startDaemon: (agentsDir?: string, spec?: DaemonLaunchSpec) => Promise<boolean>;
+	readonly startDaemon: (
+		agentsDir?: string,
+		spec?: DaemonLaunchSpec,
+		target?: { readonly origin: string },
+		onReady?: (url: string) => void,
+	) => Promise<boolean>;
 	readonly resolveDaemonLaunchSpec: (request: DaemonLaunchRequest) => DaemonLaunchSpec;
 	readonly checkDaemonLaunch: (agentsDir: string, spec: DaemonLaunchSpec) => Promise<string | null>;
 	readonly setupUnconfiguredWorkspace?: (agentsDir: string) => Promise<boolean>;
 	readonly stopDaemon: (agentsDir: string, target: DaemonStopTarget) => Promise<DaemonStopOutcome>;
 	readonly confirmRestartSync?: () => Promise<boolean>;
-	readonly fetch?: FetchLike;
 	readonly isInteractive?: () => boolean;
 	readonly syncTemplates?: (basePath: string) => Promise<void>;
 	readonly openUrl?: (url: string) => Promise<ChildProcess | undefined>;
-	readonly daemonTarget: (agentsDir: string) => DashboardTarget;
+	readonly daemonTarget: () => DashboardTarget;
 }
 
 export async function launchDashboard(options: PathOptions, deps: Deps): Promise<void> {
 	console.log(deps.signetLogo());
 	const basePath = readPath(options, deps);
-	const target = deps.daemonTarget(basePath);
+	const target = deps.daemonTarget();
 	if (target.localWorkspace) {
 		if (await deps.setupUnconfiguredWorkspace?.(basePath)) return;
 		const before = await deps.getDaemonStatus();
@@ -205,24 +217,17 @@ export async function showLogs(options: LogOptions, deps: Deps): Promise<void> {
 
 	console.log(deps.signetLogo());
 
-	const status = await deps.getDaemonStatus();
-	if (status.running) {
-		const logs = await fetchApiLogs(limit, options, deps);
-		if (logs !== null) {
-			printApiLogs(logs);
-			if (options.follow) {
-				await followLogs(deps.defaultPort, deps.fetch ?? fetch);
-			}
-			return;
-		}
-
-		console.log(chalk.yellow("  Could not fetch logs from daemon"));
-		readFileLogs(basePath, limit, options);
+	const client = deps.daemonTarget();
+	if (await isLocalDaemonStopped(client, basePath)) {
+		holdingStoppedWorkspace(basePath, false, () => {
+			console.log(chalk.yellow("  Daemon not running - reading from log files\n"));
+			readFileLogs(basePath, limit, options);
+		});
 		return;
 	}
 
-	console.log(chalk.yellow("  Daemon not running - reading from log files\n"));
-	readFileLogs(basePath, limit, options);
+	printApiLogs(await fetchApiLogs(limit, options, client));
+	if (options.follow) await followLogs(client);
 }
 
 export async function doStart(options: StartOptions, deps: Deps): Promise<void> {
@@ -253,13 +258,13 @@ export async function doStart(options: StartOptions, deps: Deps): Promise<void> 
 	}
 
 	const spinner = ora("Starting daemon...").start();
-	const started = await deps.startDaemon(basePath, spec);
+	let answered: string | undefined;
+	const started = await deps.startDaemon(basePath, spec, undefined, (url) => {
+		answered = url;
+	});
 	if (started) {
 		spinner.succeed(running ? "Daemon ready" : "Daemon started");
-		const status = await deps.getDaemonStatus();
-		for (const line of daemonAccessLines(deps.defaultPort, status)) {
-			console.log(chalk.dim(`  ${line}`));
-		}
+		await printAccessLines(answered, deps);
 		return;
 	}
 
@@ -267,8 +272,16 @@ export async function doStart(options: StartOptions, deps: Deps): Promise<void> 
 	process.exit(1);
 }
 
+function printLines(lines: readonly string[]): void {
+	for (const line of lines) console.log(chalk.dim(`  ${line}`));
+}
+
+async function printAccessLines(url: string | undefined, deps: Deps): Promise<void> {
+	if (url !== undefined) printLines(daemonAccessLines(url, await deps.getDaemonStatus()));
+}
+
 function stopSelectedDaemon(basePath: string, deps: Deps): Promise<DaemonStopOutcome> {
-	const { url, localWorkspace } = deps.daemonTarget(basePath);
+	const { url, localWorkspace } = deps.daemonTarget();
 	return deps.stopDaemon(basePath, { url, named: !localWorkspace });
 }
 
@@ -337,14 +350,14 @@ export async function doRestart(options: RestartOptions, deps: Deps): Promise<vo
 		await deps.sleep(500);
 	}
 
-	const started = await deps.startDaemon(basePath, spec);
+	let answered: string | undefined;
+	const started = await deps.startDaemon(basePath, spec, undefined, (url) => {
+		answered = url;
+	});
 
 	if (started) {
 		spinner.succeed(running || stale ? "Daemon restarted" : "Daemon started");
-		const status = await deps.getDaemonStatus();
-		for (const line of daemonAccessLines(deps.defaultPort, status)) {
-			console.log(chalk.dim(`  ${line}`));
-		}
+		await printAccessLines(answered, deps);
 	} else {
 		spinner.fail("Failed to restart daemon");
 		process.exit(1);
@@ -369,11 +382,11 @@ export async function doRestart(options: RestartOptions, deps: Deps): Promise<vo
 	}
 }
 
-export async function doPause(options: PathOptions, deps: Deps): Promise<void> {
+export async function doPause(options: ToggleOptions, deps: Deps): Promise<void> {
 	await togglePipelinePause(options, deps, true);
 }
 
-export async function doResume(options: PathOptions, deps: Deps): Promise<void> {
+export async function doResume(options: ToggleOptions, deps: Deps): Promise<void> {
 	await togglePipelinePause(options, deps, false);
 }
 
@@ -407,15 +420,6 @@ interface PipelinePauseApiResponse {
 	readonly success: boolean;
 }
 
-type PipelinePauseApiResult =
-	| {
-			readonly kind: "fallback";
-	  }
-	| {
-			readonly data: PipelinePauseApiResponse;
-			readonly kind: "ok";
-	  };
-
 function isPipelinePauseRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -435,48 +439,6 @@ function readPipelinePauseApiResponse(value: unknown): PipelinePauseApiResponse 
 		paused: value.paused,
 		success: true,
 	};
-}
-
-function readApiError(value: unknown, fallback: string): string {
-	if (!isRecord(value)) return fallback;
-	return typeof value.error === "string" && value.error.length > 0 ? value.error : fallback;
-}
-
-export async function requestPipelinePauseApi(
-	port: number,
-	paused: boolean,
-	doFetch: FetchLike = fetch,
-): Promise<PipelinePauseApiResult> {
-	let res: Response;
-	try {
-		res = await doFetch(`http://127.0.0.1:${port}/api/pipeline/${paused ? "pause" : "resume"}`, {
-			method: "POST",
-		});
-	} catch {
-		return { kind: "fallback" };
-	}
-
-	if (res.status === 401 || res.status === 403 || res.status === 404) {
-		return { kind: "fallback" };
-	}
-
-	let body: unknown = null;
-	try {
-		body = await res.json();
-	} catch {
-		body = null;
-	}
-
-	if (!res.ok) {
-		throw new Error(readApiError(body, `Daemon returned HTTP ${res.status}`));
-	}
-
-	const data = readPipelinePauseApiResponse(body);
-	if (data === null) {
-		throw new Error("Daemon returned an invalid pause response");
-	}
-
-	return { kind: "ok", data };
 }
 
 function printReleaseResults(results: readonly Awaited<ReturnType<typeof releaseOllamaModels>>[number][]): void {
@@ -533,120 +495,89 @@ export function summarizePipelineToggle(
 	};
 }
 
-async function togglePipelinePause(options: PathOptions, deps: Deps, paused: boolean): Promise<void> {
-	console.log(deps.signetLogo());
+async function togglePipelinePause(options: ToggleOptions, deps: Deps, paused: boolean): Promise<void> {
+	const json = options.json === true;
+	if (!json) console.log(deps.signetLogo());
 	const basePath = readPath(options, deps);
+	const client = deps.daemonTarget();
+	if (await isLocalDaemonStopped(client, basePath)) {
+		pauseStoppedWorkspace(basePath, paused, json);
+		return;
+	}
+	if (client.localWorkspace) await requireWorkspaceDaemon(client, basePath);
 
-	let state: ReturnType<typeof readPipelinePauseState>;
+	const spinner = json
+		? undefined
+		: ora(paused ? "Pausing extraction pipeline..." : "Resuming extraction pipeline...").start();
+	let data: PipelinePauseApiResponse;
 	try {
-		state = readPipelinePauseState(basePath);
-	} catch (err) {
-		console.log(chalk.red(`  ${readErr(err)}`));
-		process.exitCode = 1;
-		return;
+		const action = paused ? "pause" : "resume";
+		const answer = await requestJson(client, "POST", `/api/pipeline/${action}`, undefined, 30_000);
+		const response = readPipelinePauseApiResponse(answer);
+		if (response === null || response.paused !== paused)
+			throw new SignetError(`The daemon at ${client.url} did not confirm the transition`, "invalid_response");
+		data = response;
+	} catch (error) {
+		spinner?.fail(paused ? "Failed to pause extraction pipeline" : "Failed to resume extraction pipeline");
+		throw error;
 	}
 
-	if (!state.exists) {
-		console.log(chalk.red("  No Signet config file found."));
-		console.log(chalk.dim("  Run `signet setup` first."));
-		process.exitCode = 1;
+	const ownConfig = data.file !== null && client.localWorkspace && sameWorkspace(dirname(data.file), basePath);
+	const released = paused && data.changed && ownConfig ? await releaseOllamaModels(basePath) : [];
+	if (!spinner) {
+		console.log(JSON.stringify(data));
 		return;
 	}
-
-	if (paused && state.enabled === false) {
-		console.log(chalk.yellow("  Pipeline is disabled in config, nothing to pause."));
-		return;
-	}
-
-	if (!paused && state.enabled === false && state.paused === false) {
-		console.log(chalk.yellow("  Pipeline is disabled in config. Enable it before resuming."));
-		return;
-	}
-
-	if (state.paused === paused) {
+	if (!data.changed) {
+		spinner.stop();
 		console.log(
 			chalk.yellow(paused ? "  Extraction pipeline is already paused." : "  Extraction pipeline is already active."),
 		);
 		return;
 	}
 
-	const spinner = ora(paused ? "Pausing extraction pipeline..." : "Resuming extraction pipeline...").start();
-
-	try {
-		const running = await deps.isDaemonRunning();
-		if (running) {
-			const live = await requestPipelinePauseApi(deps.defaultPort, paused);
-			if (live.kind === "ok") {
-				const summary = summarizePipelineToggle(paused, live.data.mode, true);
-				const released = paused ? await releaseOllamaModels(basePath) : [];
-				spinner.succeed(summary.title);
-				if (live.data.file) {
-					console.log(chalk.dim(`  Config: ${live.data.file}`));
-				}
-				const status = await deps.getDaemonStatus();
-				for (const line of daemonAccessLines(deps.defaultPort, status)) {
-					console.log(chalk.dim(`  ${line}`));
-				}
-				printReleaseResults(released);
-				console.log(chalk.dim(summary.detail));
-				return;
-			}
-		}
-
-		const spec = running ? deps.resolveDaemonLaunchSpec({}) : undefined;
-		const refusal = spec ? await deps.checkDaemonLaunch(basePath, spec) : null;
-		if (refusal !== null) throw new Error(refusal);
-		const next = setPipelinePaused(basePath, paused);
-		if (spec === undefined) {
-			const summary = summarizePipelineToggle(paused, readPipelineMode(next), false);
-			spinner.succeed(summary.title);
-			console.log(chalk.dim(`  Config: ${next.file}`));
-			console.log(chalk.dim(summary.detail));
-			return;
-		}
-
-		const stop = await stopSelectedDaemon(basePath, deps);
-		if ("reason" in stop) throw new Error(`Config updated, but the daemon was not restarted. ${stop.reason}`);
-
-		const released = paused ? await releaseOllamaModels(basePath) : [];
-		await deps.sleep(500);
-
-		const started = await deps.startDaemon(basePath, spec);
-		if (!started) throw new Error("Config updated, but the daemon failed to restart.");
-
-		const summary = summarizePipelineToggle(paused, readPipelineMode(next), true);
-		spinner.succeed(summary.title);
-		console.log(chalk.dim(`  Config: ${next.file}`));
-		const status = await deps.getDaemonStatus();
-		for (const line of daemonAccessLines(deps.defaultPort, status)) {
-			console.log(chalk.dim(`  ${line}`));
-		}
-		printReleaseResults(released);
-		console.log(chalk.dim(summary.detail));
-	} catch (err) {
-		spinner.fail(paused ? "Failed to pause extraction pipeline" : "Failed to resume extraction pipeline");
-		console.log(chalk.red(`  ${readErr(err)}`));
-		process.exitCode = 1;
-	}
+	const summary = summarizePipelineToggle(paused, data.mode, true);
+	spinner.succeed(summary.title);
+	if (data.file) console.log(chalk.dim(`  Config: ${data.file}`));
+	const status = await deps.getDaemonStatus();
+	printLines(status.probe?.url ? daemonAccessLines(status.probe.url, status) : []);
+	printReleaseResults(released);
+	console.log(chalk.dim(summary.detail));
 }
 
-async function fetchApiLogs(limit: number, options: LogOptions, deps: Deps): Promise<LogPayload | null> {
-	try {
-		const params = new URLSearchParams({ limit: String(limit) });
-		if (options.level) {
-			params.set("level", options.level);
-		}
-		if (options.category) {
-			params.set("category", options.category);
-		}
+function pauseStoppedWorkspace(basePath: string, paused: boolean, json: boolean): void {
+	holdingStoppedWorkspace(basePath, true, () => {
+		const state = readPipelinePauseState(basePath);
+		if (!state.exists)
+			throw new SignetError("No Signet config file found. Run `signet setup` first.", "setup_required");
+		const report = (changed: boolean, current: typeof state, lines: readonly string[]) => {
+			const result = { success: true, changed, paused: current.paused, file: current.file };
+			if (json) console.log(JSON.stringify({ ...result, mode: readPipelineMode(current) }));
+			else for (const line of lines) console.log(line);
+		};
+		if (paused && state.enabled === false)
+			return report(false, state, [chalk.yellow("  Pipeline is disabled in config, nothing to pause.")]);
+		if (!paused && state.enabled === false && state.paused === false)
+			return report(false, state, [chalk.yellow("  Pipeline is disabled in config. Enable it before resuming.")]);
+		if (state.paused === paused)
+			return report(false, state, [
+				chalk.yellow(paused ? "  Extraction pipeline is already paused." : "  Extraction pipeline is already active."),
+			]);
+		const next = setPipelinePaused(basePath, paused);
+		const summary = summarizePipelineToggle(paused, readPipelineMode(next), false);
+		report(true, next, [summary.title, chalk.dim(`  Config: ${next.file}`), chalk.dim(summary.detail)]);
+	});
+}
 
-		const fetchImpl = deps.fetch ?? fetch;
-		const res = await fetchImpl(`http://127.0.0.1:${deps.defaultPort}/api/logs?${params}`);
-		const json = await res.json();
-		return readLogPayload(json);
-	} catch {
-		return null;
-	}
+async function fetchApiLogs(limit: number, options: LogOptions, client: DashboardTarget): Promise<LogPayload> {
+	const params = new URLSearchParams({ limit: String(limit) });
+	if (options.level) params.set("level", options.level);
+	if (options.category) params.set("category", options.category);
+
+	const payload = readLogPayload(await requestJson(client, "GET", `/api/logs?${params}`));
+	if (payload === null)
+		throw new SignetError(`The daemon at ${client.url} returned an invalid log response`, "invalid_response");
+	return payload;
 }
 
 function printApiLogs(payload: LogPayload): void {
@@ -661,20 +592,17 @@ function printApiLogs(payload: LogPayload): void {
 	}
 }
 
-async function followLogs(port: number, fetchImpl: FetchLike = fetch): Promise<void> {
+async function followLogs(client: DashboardTarget): Promise<void> {
 	console.log();
 	console.log(chalk.dim("  Streaming logs... (Ctrl+C to stop)\n"));
 
-	try {
-		const res = await fetchImpl(`http://127.0.0.1:${port}/api/logs/stream`, {
-			headers: { Accept: "text/event-stream" },
-		});
-		if (!res.ok || !res.body) {
-			console.log(chalk.red("  Stream disconnected"));
-			return;
-		}
+	const stream = await client.fetchDaemonStream("/api/logs/stream", { headers: { Accept: "text/event-stream" } });
+	if (!stream.ok) throw daemonRequestFailure(stream, client.url);
+	const body = stream.response.body;
+	if (!body) throw new SignetError(`The daemon at ${client.url} returned no log stream`, "invalid_response");
 
-		const reader = res.body.getReader();
+	try {
+		const reader = body.getReader();
 		const decoder = new TextDecoder();
 		let buffer = "";
 
@@ -688,7 +616,7 @@ async function followLogs(port: number, fetchImpl: FetchLike = fetch): Promise<v
 		buffer += decoder.decode();
 		printCompleteLogEvents(`${buffer}\n\n`);
 	} catch {
-		console.log(chalk.red("  Stream disconnected"));
+		throw new SignetError(`The log stream from ${client.url} disconnected`, "network_error");
 	}
 }
 

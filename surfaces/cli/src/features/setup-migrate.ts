@@ -20,6 +20,7 @@ import type { ImportResult } from "../lib/import-log.js";
 import { readNetworkMode } from "@signet/core";
 import chalk from "chalk";
 import { daemonAccessLines } from "../lib/network.js";
+import { selectWorkspaceDaemon } from "../lib/organization-target.js";
 
 import type { AdoptAdmission } from "./setup-admission.js";
 import { installGraphiqPlugin } from "./graphiq.js";
@@ -312,7 +313,8 @@ export async function runExistingSetupWizard(setup: AdoptAdmission, deps: SetupD
 			console.log(chalk.green(`  Remote daemon configured (not verified): ${remoteUrl}`));
 		} else {
 			console.log(chalk.green("  ● Daemon running"));
-			for (const line of daemonAccessLines(deps.DEFAULT_PORT, readNetworkMode(config))) {
+			const { target } = await selectWorkspaceDaemon(basePath);
+			for (const line of daemonAccessLines(target.url, readNetworkMode(config))) {
 				console.log(chalk.dim(`    ${line}`));
 			}
 		}
@@ -331,7 +333,7 @@ export async function runExistingSetupWizard(setup: AdoptAdmission, deps: SetupD
 					return false;
 				})
 			: flags.openDashboard === true;
-		if (shouldOpenDashboard) await openSetupDashboard(basePath, remoteUrl, interactive ? "setup" : "dashboard", deps);
+		if (shouldOpenDashboard) await openSetupDashboard(basePath, remoteUrl, interactive ? "setup" : "dashboard");
 
 		console.log();
 		if (identityMode === "managed") {

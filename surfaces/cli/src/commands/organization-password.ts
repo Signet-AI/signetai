@@ -1,7 +1,7 @@
 import { password as passwordPrompt } from "../lib/prompts.js";
 import type { Command } from "commander";
 import { SignetApiError, SignetError } from "../../../../libs/sdk/src/index.js";
-import { cliTransportContext, resolveCliTarget } from "../lib/organization-target.js";
+import { selectHostDaemon } from "../lib/organization-target.js";
 import { createCliNodeTransport } from "../lib/socket-transport.js";
 import { readPasswordFromStdin } from "../lib/stdin-secret.js";
 import { reportCommandError } from "./auth.js";
@@ -43,8 +43,7 @@ export function registerOrganizationPassword(program: Command, deps: PasswordRes
 			const print = deps.print ?? console.log;
 			try {
 				const secret = await newPassword(options, deps);
-				const target = await resolveCliTarget({ local: true });
-				const host = createCliNodeTransport(target, cliTransportContext(target), { retries: 0 });
+				const host = createCliNodeTransport(await selectHostDaemon(), { retries: 0 });
 				const result = await host.post<{ userId: string; revokedSessions: number }>("/api/org/password-reset", {
 					password: secret,
 				});

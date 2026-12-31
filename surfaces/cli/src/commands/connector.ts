@@ -370,10 +370,10 @@ function addOptions(command: Command): Command {
 }
 export function registerConnectorCommands(program: Command, baseDeps: ConnectorDeps): void {
 	let deps = baseDeps;
-	program.hook("preAction", (_root, command) => {
+	const prepare = (_parent: Command, command: Command) => {
 		const nonInteractive = command.optsWithGlobals().nonInteractive === true;
 		deps = { ...credentialOptions(baseDeps, nonInteractive), nonInteractive };
-	});
+	};
 	const action =
 		(run: (harness: string, options: ConnectorInstallOptions, deps: ConnectorDeps) => Promise<void>) =>
 		async (harness: string, options: ConnectorInstallOptions) => {
@@ -409,7 +409,10 @@ export function registerConnectorCommands(program: Command, baseDeps: ConnectorD
 				);
 			}
 		};
-	const connector = program.command("connector").description("Manage harness credentials and integrations");
+	const connector = program
+		.command("connector")
+		.hook("preAction", prepare)
+		.description("Manage harness credentials and integrations");
 	connector
 		.command("mcp <harness>")
 		.description("Proxy MCP using the harness registry credential")
@@ -420,7 +423,7 @@ export function registerConnectorCommands(program: Command, baseDeps: ConnectorD
 				reportCommandError(error);
 			}
 		});
-	addOptions(program.command("connect <harness>")).action(action(installConnector));
+	addOptions(program.command("connect <harness>").hook("preAction", prepare)).action(action(installConnector));
 	addOptions(connector.command("install <harness>")).action(action(installConnector));
 	addOptions(connector.command("rotate <harness>")).action(
 		action(async (harness, opts, ctx) => {
@@ -436,7 +439,7 @@ export function registerConnectorCommands(program: Command, baseDeps: ConnectorD
 			await installConnector(harness, { ...opts, url: entry.url, agent: opts.agent ?? entry.agentId }, ctx);
 		}),
 	);
-	addOptions(program.command("disconnect <harness>"))
+	addOptions(program.command("disconnect <harness>").hook("preAction", prepare))
 		.option("--purge-outbox", "Delete this harness target’s retained session evidence")
 		.action(action(disconnect));
 	connector

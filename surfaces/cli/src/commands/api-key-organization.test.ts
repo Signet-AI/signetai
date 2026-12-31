@@ -27,9 +27,6 @@ test("organization key create uses personal permissions, warns in JSON and lists
 			const program = new Command();
 			registerOrganizationTarget(program, { env: { SIGNET_DAEMON_URL: server.url.origin, SIGNET_API_KEY: "fixture" } });
 			registerApiKeyCommands(program, {
-				requireDaemon: async () => {
-					throw new Error("local daemon checked");
-				},
 				apiCall: async () => {
 					throw new Error("local request used");
 				},

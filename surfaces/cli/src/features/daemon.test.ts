@@ -1,7 +1,7 @@
 import "../../../../tests/support/connector-safety.js";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { dirname, join, resolve } from "node:path";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolveWorkspaceLayout } from "@signet/core";
 import { open, LATEST_SCHEMA_VERSION } from "@signet/core-binding";
@@ -14,62 +14,11 @@ import {
 	doRestart,
 	doStart,
 	doStop,
-	doPause,
 	launchDashboard,
 	migrateSchema,
-	requestPipelinePauseApi,
 	showLogs,
 	summarizePipelineToggle,
 } from "./daemon.js";
-
-describe("requestPipelinePauseApi", () => {
-	it("uses the live daemon pause endpoint when available", async () => {
-		const result = await requestPipelinePauseApi(3850, true, async (input, init) => {
-			expect(String(input)).toBe("http://127.0.0.1:3850/api/pipeline/pause");
-			expect(init?.method).toBe("POST");
-			return new Response(
-				JSON.stringify({
-					success: true,
-					changed: true,
-					paused: true,
-					file: "/tmp/agent.yaml",
-					mode: "paused",
-				}),
-				{ status: 200, headers: { "Content-Type": "application/json" } },
-			);
-		});
-
-		expect(result).toEqual({
-			kind: "ok",
-			data: {
-				success: true,
-				changed: true,
-				paused: true,
-				file: "/tmp/agent.yaml",
-				mode: "paused",
-			},
-		});
-	});
-
-	it("falls back when the live endpoint is unavailable", async () => {
-		const result = await requestPipelinePauseApi(3850, false, async () => {
-			return new Response("{}", { status: 404, headers: { "Content-Type": "application/json" } });
-		});
-
-		expect(result).toEqual({ kind: "fallback" });
-	});
-
-	it("surfaces daemon API errors instead of silently falling back", async () => {
-		await expect(
-			requestPipelinePauseApi(3850, true, async () => {
-				return new Response(JSON.stringify({ error: "Pipeline transition already in progress" }), {
-					status: 409,
-					headers: { "Content-Type": "application/json" },
-				});
-			}),
-		).rejects.toThrow("Pipeline transition already in progress");
-	});
-});
 
 describe("summarizePipelineToggle", () => {
 	it("reports resume as still disabled when the pause flag clears under disabled mode", () => {
@@ -147,6 +96,7 @@ function dashboardTarget(overrides?: Partial<DashboardTarget>): DashboardTarget 
 		localWorkspace: true,
 		hasCredential: false,
 		fetchDaemonResult: async () => ({ ok: false, reason: "offline" }),
+		fetchDaemonStream: async () => ({ ok: false, reason: "offline" }),
 		...overrides,
 	};
 }
@@ -157,7 +107,6 @@ function makeDeps(overrides?: Partial<Parameters<typeof doRestart>[1]>): Paramet
 	return {
 		daemonTarget: () => dashboardTarget(),
 		agentsDir: "/tmp/.agents",
-		defaultPort: 3850,
 		extractPathOption: () => null,
 		getDaemonStatus: async () => ({
 			running: true,
@@ -318,68 +267,6 @@ describe("daemon launch command is resolved before stopping", () => {
 	});
 });
 
-describe("pipeline pause without a live pause endpoint", () => {
-	const run = async (overrides: Partial<Parameters<typeof doRestart>[1]>) => {
-		const agentsDir = mkdtempSync(join(tmpdir(), "signet-pause-fallback-"));
-		const file = join(agentsDir, "agent.yaml");
-		writeFileSync(file, "configVersion: 10\n");
-		const calls: unknown[] = [];
-		const fetched = spyOn(globalThis, "fetch").mockImplementation(async () => new Response(null, { status: 404 }));
-		const deps = makeDeps({
-			agentsDir,
-			isDaemonRunning: async () => true,
-			stopDaemon: async () => {
-				calls.push("stop");
-				return daemonStopped;
-			},
-			startDaemon: async (...args) => {
-				calls.push(args);
-				return true;
-			},
-			...overrides,
-		});
-		try {
-			await doPause({}, deps);
-			return { agentsDir, calls, config: readFileSync(file, "utf8"), exitCode: process.exitCode ?? 0 };
-		} finally {
-			process.exitCode = 0;
-			fetched.mockRestore();
-			rmSync(agentsDir, { recursive: true, force: true });
-		}
-	};
-
-	it("starts with the launch spec resolved before the stop", async () => {
-		const spec = makeDeps().resolveDaemonLaunchSpec({ daemonPath: "/opt/signet/signet-daemon" });
-		const { agentsDir, calls } = await run({ resolveDaemonLaunchSpec: () => spec });
-		expect(calls).toEqual(["stop", [agentsDir, spec]]);
-	});
-
-	for (const [name, overrides] of [
-		[
-			"cannot be launched",
-			{
-				resolveDaemonLaunchSpec: () => {
-					throw new Error("Daemon not found");
-				},
-			},
-		],
-		["is refused by the start check", { checkDaemonLaunch: async () => "agent.yaml: invalid YAML syntax" }],
-	] as const) {
-		it(`changes nothing when the replacement ${name}`, async () => {
-			const { calls, config, exitCode } = await run(overrides);
-			expect(calls).toEqual([]);
-			expect(config).toBe("configVersion: 10\n");
-			expect(exitCode).toBe(1);
-		});
-	}
-
-	it("exits with an error when the daemon does not come back or does not stop", async () => {
-		expect((await run({ startDaemon: async () => false })).exitCode).toBe(1);
-		expect((await run({ stopDaemon: async () => ({ status: "failed", reason: "still running" }) })).exitCode).toBe(1);
-		expect((await run({})).exitCode).toBe(0);
-	});
-});
-
 describe("daemon bundle flag", () => {
 	for (const action of [doStart, doRestart]) {
 		it(`${action.name} forwards the parsed absolute bundle path after stopping`, async () => {
@@ -408,7 +295,12 @@ describe("daemon bundle flag", () => {
 				expect(inspection).toHaveBeenCalledWith(path);
 				expect(calls).toEqual([
 					"stop",
-					[deps.agentsDir, deps.resolveDaemonLaunchSpec({ runtime: "bun-js", daemonPath: path })],
+					[
+						deps.agentsDir,
+						deps.resolveDaemonLaunchSpec({ runtime: "bun-js", daemonPath: path }),
+						undefined,
+						expect.any(Function),
+					],
 				]);
 			} finally {
 				inspection.mockRestore();
@@ -630,6 +522,34 @@ describe("daemon lifecycle recovery", () => {
 	});
 });
 
+describe("the dashboard link is the address that answered (#2638)", () => {
+	for (const action of [doStart, doRestart]) {
+		it(`${action.name} prints the reported address, and none when nothing was verified`, async () => {
+			const printed: string[] = [];
+			const logSpy = spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+				printed.push(args.join(" "));
+			});
+			try {
+				await action(
+					{ sync: false },
+					makeDeps({
+						startDaemon: async (_agentsDir, _spec, _target, onReady) => {
+							onReady?.("http://127.0.0.1:4871");
+							return true;
+						},
+					}),
+				);
+				expect(Bun.stripANSI(printed.join("\n"))).toContain("Dashboard: http://127.0.0.1:4871");
+				printed.length = 0;
+				await action({ sync: false }, makeDeps());
+				expect(printed.join("\n")).not.toContain("Dashboard:");
+			} finally {
+				logSpy.mockRestore();
+			}
+		});
+	}
+});
+
 describe("showLogs follow mode", () => {
 	it("streams daemon logs without relying on a global EventSource", async () => {
 		const logs: string[] = [];
@@ -646,37 +566,28 @@ describe("showLogs follow mode", () => {
 			];
 			let requestCount = 0;
 			const deps = makeDeps({
-				getDaemonStatus: async () => ({
-					running: true,
-					pid: 42,
-					uptime: 1,
-					version: "0.115.3",
-					host: "127.0.0.1",
-					bindHost: "127.0.0.1",
-					networkMode: "local",
-					extraction: null,
-				}),
-				fetch: async (input) => {
-					requestCount += 1;
-					const url = String(input);
-					if (url.includes("/api/logs/stream")) {
-						return new Response(
-							new ReadableStream({
-								start(controller) {
-									for (const chunk of streamed) {
-										controller.enqueue(encoder.encode(chunk));
-									}
-									controller.close();
-								},
-							}),
-							{ status: 200, headers: { "Content-Type": "text/event-stream" } },
-						);
-					}
-					return new Response(JSON.stringify({ logs: [], count: 0 }), {
-						status: 200,
-						headers: { "Content-Type": "application/json" },
-					});
-				},
+				daemonTarget: () =>
+					dashboardTarget({
+						localWorkspace: false,
+						fetchDaemonResult: async <T>() => {
+							requestCount += 1;
+							return { ok: true, data: { logs: [], count: 0 } as T };
+						},
+						fetchDaemonStream: async () => {
+							requestCount += 1;
+							return {
+								ok: true,
+								response: new Response(
+									new ReadableStream({
+										start(controller) {
+											for (const chunk of streamed) controller.enqueue(encoder.encode(chunk));
+											controller.close();
+										},
+									}),
+								),
+							};
+						},
+					}),
 			});
 
 			await showLogs({ follow: true }, deps);
@@ -710,16 +621,8 @@ describe("showLogs with the daemon stopped", () => {
 				options,
 				makeDeps({
 					agentsDir: root,
-					getDaemonStatus: async () => ({
-						running: false,
-						pid: null,
-						uptime: null,
-						version: null,
-						host: null,
-						bindHost: null,
-						networkMode: null,
-						extraction: null,
-					}),
+					daemonTarget: () =>
+						dashboardTarget({ fetchDaemonResult: async () => ({ ok: false, reason: "offline", refused: true }) }),
 				}),
 			);
 			return Bun.stripANSI(printed.join("\n"));
@@ -918,7 +821,6 @@ describe("launchDashboard", () => {
 		return {
 			daemonTarget: () => dashboardTarget(),
 			agentsDir: "/tmp/.agents",
-			defaultPort: 3850,
 			extractPathOption: () => null,
 			getDaemonStatus: async () => ({
 				running: true,
