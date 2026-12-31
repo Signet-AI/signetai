@@ -37,6 +37,18 @@ export async function isAgentWriteFenced(agentId: string): Promise<boolean> {
 	return Boolean(row);
 }
 
+export async function isAgentKnownFenced(agentId: string): Promise<boolean> {
+	const [outcome] = await Promise.allSettled([isAgentWriteFenced(agentId)]);
+	if (outcome.status === "fulfilled") return outcome.value;
+	const error: unknown = outcome.reason;
+	if (!isDbOwnerUnavailable(error) || error.code === "STALE_EPOCH") throw error;
+	logger.warn("hooks", "Agent removal state unavailable; the database still refuses writes for a removed agent", {
+		agentId,
+		error: error.message,
+	});
+	return false;
+}
+
 export function isAgentWriteFenceError(error: unknown): boolean {
 	return error instanceof Error && error.message.includes("agent_write_fenced");
 }

@@ -358,3 +358,42 @@ test("real ontology, compaction and cross-agent writers refuse a purged identity
 		await daemon.dispose();
 	}
 }, 90_000);
+
+test("hooks answer while the database owner is busy past their deadline", async () => {
+	const daemon = await personalDaemon();
+	const removed = "removed-hook-fixture";
+	const hook = (name: string, agentId: string) =>
+		request(daemon.origin, `/api/hooks/${name}`, {}, "POST", {
+			agentId,
+			harness: "codex",
+			hook: "UserPromptSubmit",
+			sessionKey: `busy-${agentId}-${name}`,
+			userMessage: "a prompt sent while the owner is busy",
+		});
+	const hooks = ["session-start", "user-prompt-submit", "notifications"] as const;
+	try {
+		success(await request(daemon.origin, "/api/agents", {}, "POST", { name: removed }), "create");
+		success(await request(daemon.origin, `/api/agents/${removed}`, {}, "DELETE"), "remove");
+		for (const name of hooks) expect((await hook(name, removed)).status).toBe(409);
+		const { pid } = record(record((await request(daemon.origin, "/health")).body).dbOwner);
+		if (typeof pid !== "number") throw new Error("Health does not name the database owner");
+		process.kill(pid, "SIGSTOP");
+		const pending = Promise.all(["default", removed].flatMap((agentId) => hooks.map((name) => hook(name, agentId))));
+		await Bun.sleep(7_000);
+		process.kill(pid, "SIGCONT");
+		expect((await pending).map(({ status, body }) => ({ status, body }))).toEqual(
+			Array.from({ length: hooks.length * 2 }, () => ({ status: 200, body: expect.anything() })),
+		);
+		expect(record(record((await request(daemon.origin, "/health")).body).dbOwner).pid).toBe(pid);
+		for (const name of hooks) expect((await hook(name, removed)).status).toBe(409);
+		const db = new Database(join(daemon.workspace, "data", "signet.db"), { readonly: true });
+		try {
+			for (const table of ["session_transcripts", "session_transcript_turns", "session_memories"])
+				expect(db.query(`SELECT COUNT(*) AS n FROM ${table} WHERE agent_id=?`).get(removed)).toEqual({ n: 0 });
+		} finally {
+			db.close();
+		}
+	} finally {
+		await daemon.dispose();
+	}
+}, 90_000);
