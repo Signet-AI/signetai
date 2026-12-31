@@ -301,12 +301,34 @@ export async function removeContainedTranscriptPath(
 
 export type RemoveBatchedTranscript = (path: string, validate: (file: FileHandle) => Promise<void>) => Promise<void>;
 
+interface PendingRemovalParent {
+	readonly opened: Promise<{ readonly handle: FileHandle; readonly identity: string } | null>;
+	users: number;
+	retained: boolean;
+}
+
 export async function withTranscriptRemovalBatch<T>(
 	root: string,
 	run: (remove: RemoveBatchedTranscript) => Promise<T>,
 ): Promise<T> {
 	const parents = new Map<string, FileHandle>();
+	const opening = new Map<string, PendingRemovalParent>();
 	let canonical: Promise<string> | undefined;
+	const missing = (error: unknown) => {
+		if (error instanceof Error && "code" in error && error.code === "ENOENT") return null;
+		throw normalizePathError(error);
+	};
+	const openParent = async (parts: readonly string[]) => {
+		const handle = await openContainedDirectory(await (canonical ??= realpath(root)), parts).catch(missing);
+		if (!handle) return null;
+		try {
+			const info = await handle.stat({ bigint: true });
+			return { handle, identity: `${info.dev}:${info.ino}` };
+		} catch (error) {
+			await closeQuietly(handle);
+			throw error;
+		}
+	};
 	const flush = async () => {
 		const results = await Promise.allSettled(
 			[...parents.values()].map(async (parent) => {
@@ -325,13 +347,17 @@ export async function withTranscriptRemovalBatch<T>(
 			const parts = containedParts(root, candidate);
 			const name = parts.pop();
 			if (name === undefined) throw new UnsafeManagedTranscriptPathError("managed path is empty");
-			const missing = (error: unknown) => {
-				if (error instanceof Error && "code" in error && error.code === "ENOENT") return null;
-				throw normalizePathError(error);
-			};
-			const parent = await openContainedDirectory(await (canonical ??= realpath(root)), parts).catch(missing);
-			if (parent === null) return;
-			let retained = false;
+			const key = parts.join(sep);
+			let pending = opening.get(key);
+			if (!pending) {
+				const opened = openParent(parts).finally(() => opening.delete(key));
+				pending = { opened, users: 0, retained: false };
+				opening.set(key, pending);
+			}
+			pending.users++;
+			const directory = await pending.opened;
+			if (!directory) return;
+			const { handle: parent, identity } = directory;
 			try {
 				const file = await openContainedChild(
 					parent,
@@ -344,17 +370,15 @@ export async function withTranscriptRemovalBatch<T>(
 				} finally {
 					await file.close();
 				}
-				const info = await parent.stat({ bigint: true });
-				const identity = `${info.dev}:${info.ino}`;
 				const grouped = parents.has(identity) || parents.size < 32;
 				if (grouped && !parents.has(identity)) {
 					parents.set(identity, parent);
-					retained = true;
+					pending.retained = true;
 				}
 				await removeContainedChild(parent, name, { force: true });
 				if (!grouped) await parent.sync();
 			} finally {
-				if (!retained) await closeQuietly(parent);
+				if (--pending.users === 0 && !pending.retained) await closeQuietly(parent);
 			}
 		});
 	} finally {

@@ -71,12 +71,14 @@ describe("contained transcript files", () => {
 		writeFileSync(next, "second");
 		writeFileSync(peer, "peer");
 		await withTranscriptRemovalBatch(root, async (remove) => {
-			await remove(first, async (file) => {
-				expect(await file.readFile("utf8")).toBe("first");
-			});
-			await remove(next, async (file) => {
-				expect(await file.readFile("utf8")).toBe("second");
-			});
+			await Promise.all([
+				remove(first, async (file) => {
+					expect(await file.readFile("utf8")).toBe("first");
+				}),
+				remove(next, async (file) => {
+					expect(await file.readFile("utf8")).toBe("second");
+				}),
+			]);
 			renameSync(join(root, "dir"), join(root, "moved"));
 			symlinkSync(join(peer, ".."), join(root, "dir"), "dir");
 			await expect(remove(next, async () => {})).rejects.toThrow();
