@@ -12,9 +12,14 @@ import { purgeManagedImportOriginal } from "../../sources/lifecycle/item-purge";
 import { purgeTranscriptBytes } from "../../transcripts/import/bytes";
 import { migrateTranscriptImportFile } from "../../transcripts/import/migration";
 import { withTranscriptImportOperationLock } from "../../transcripts/import/operation-lock";
+import { withTranscriptRemovalBatch, type RemoveBatchedTranscript } from "../../transcripts/import/safe-fs";
 import { controlImport, createOwnerTranscriptImportStore } from "../../transcripts/import/store";
 import { deleteSessionTranscript, type TranscriptDeleteInput } from "../../transcripts/store/lifecycle";
-import { redactTranscriptFileBatch, type TranscriptFileCheckpoint } from "../../transcripts/store/files";
+import {
+	redactTranscriptFileBatch,
+	retireFencedMarkdown,
+	type TranscriptFileCheckpoint,
+} from "../../transcripts/store/files";
 import { canonicalTranscriptPath, TranscriptLockTimeoutError } from "../../transcripts/store/jsonl";
 import { invalidateAgentScopeCache } from "./agent-id";
 import { agentScope } from "./removal";
@@ -99,13 +104,7 @@ async function retireAgentTranscript(
 
 const transcriptPath = z.tuple([z.string().min(1), z.string()]);
 
-async function retireTranscriptFile(
-	checkpoint: NativePurgeCheckpoint,
-	file: PurgeProgress["artifacts"][number],
-	retiredLogs: Set<string>,
-	shouldStop: () => boolean,
-): Promise<void> {
-	const basePath = resolveWorkspacePath().path;
+function transcriptFilePath(file: PurgeProgress["artifacts"][number], basePath: string) {
 	if (file.kind !== "transcript") throw new Error("Invalid transcript purge file kind");
 	const shared = file.key.startsWith("shared-log:");
 	const [path, reference] = file.key.startsWith("canonical:")
@@ -115,6 +114,18 @@ async function retireTranscriptFile(
 	const within = relative(basePath, target);
 	if (!within || within.startsWith("..") || isAbsolute(within))
 		throw new Error("Transcript cleanup target escapes workspace");
+	return { shared, target, reference };
+}
+
+async function retireTranscriptFile(
+	checkpoint: NativePurgeCheckpoint,
+	file: ReturnType<typeof transcriptFilePath>,
+	retiredLogs: Set<string>,
+	shouldStop: () => boolean,
+	basePath: string,
+	removeMarkdown: RemoveBatchedTranscript,
+): Promise<void> {
+	const { shared, reference, target } = file;
 	if (shared && reference !== null && target === canonicalTranscriptPath(basePath, reference)) return;
 	if (retiredLogs.has(target)) return;
 	try {
@@ -123,6 +134,8 @@ async function retireTranscriptFile(
 		if (error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ENOTDIR")) return;
 		throw error;
 	}
+	if (!shared && reference !== null && target.endsWith(".md"))
+		return retireFencedMarkdown(target, checkpoint.agentId, reference, removeMarkdown);
 	let resume: TranscriptFileCheckpoint | null = null;
 	let blockedSince: number | null = null;
 	for (;;) {
@@ -185,10 +198,33 @@ async function runAgentPurge(checkpoint: NativePurgeCheckpoint, shouldStop: () =
 			if (phase === "failed" || shouldStop()) return;
 			cursor = advanced;
 			const deadline = Date.now() + 60_000;
-			const [artifact] = artifacts;
-			if (phase === "transcripts" && artifact) {
-				await retireTranscriptFile(checkpoint, artifact, retiredLogs, shouldStop);
+			if (phase === "transcripts" && artifacts.length > 0) {
+				const root = resolveWorkspacePath().path;
+				const files = artifacts.map((artifact) => transcriptFilePath(artifact, root));
+				const { removedArtifacts, failure } = await withTranscriptRemovalBatch(root, async (remove) => {
+					let completed = 0;
+					for (let start = 0; start < artifacts.length && !shouldStop(); start += 32) {
+						const pending = new Map<string, Promise<void>>();
+						const batch = files.slice(start, start + 32).map((file) => {
+							const previous = pending.get(file.target);
+							const next = (async () => {
+								await previous;
+								await retireTranscriptFile(checkpoint, file, retiredLogs, shouldStop, root, remove);
+							})();
+							pending.set(file.target, next);
+							return next;
+						});
+						for (const result of await Promise.allSettled(batch)) {
+							if (result.status === "rejected") {
+								return { removedArtifacts: artifacts.slice(0, completed).map((file) => file.key), failure: result };
+							}
+							completed++;
+						}
+					}
+					return { removedArtifacts: artifacts.slice(0, completed).map((file) => file.key), failure: null };
+				});
 				if (shouldStop()) return;
+				if (removedArtifacts.length === 0 && failure) throw failure.reason;
 				const finish = "agent.purgeFinish";
 				const ack = purgeWorkerHeader(agentId, 5_000);
 				const committed: PurgeProgress = await (await getDbOwner()).submit<PurgeProgress>(
@@ -197,11 +233,12 @@ async function runAgentPurge(checkpoint: NativePurgeCheckpoint, shouldStop: () =
 						ownerKind: "operator_job",
 						command: {
 							op: finish,
-							payload: { ...ack, input: { jobId, generation, removedArtifacts: [artifact.key] } },
+							payload: { ...ack, input: { jobId, generation, removedArtifacts } },
 						},
 					},
 					{ operation: finish, lane: "maintenance", deadlineMs: ack.deadlineMs },
 				).result;
+				if (failure) throw failure.reason;
 				cursor = committed.cursor;
 				if (committed.artifacts.length > 0) planned = committed;
 			} else if (phase === "transcripts" && cursor !== null && !cursor.startsWith("purge-transcripts/v2:")) {
