@@ -312,7 +312,10 @@ export function resolveScopedAgentId(
 		if (organizationReadRequest(c.req.method, c.req.path)) c.set("readAuditAgent", resolved.value);
 		return { agentId: resolved.value };
 	}
-	return resolveScopedAgent(c.get("auth")?.claims ?? null, authConfig.mode, requestedAgentId, fallbackAgentId);
+	const scoped = resolveScopedAgent(c.get("auth")?.claims ?? null, authConfig.mode, requestedAgentId, fallbackAgentId);
+	if (scoped.error || principal?.kind !== "legacy") return scoped;
+	const bound = principal.boundAgentId;
+	return bound === null || bound === scoped.agentId ? scoped : { ...scoped, error: "agent_binding_conflict" };
 }
 
 export function resolveScopedProject(

@@ -661,14 +661,8 @@ let promptSubmitAdmission: PromptSubmitAdmission = createPromptSubmitAdmission(P
 export function __setPromptSubmitAdmissionForTests(admission: PromptSubmitAdmission | null): void {
 	promptSubmitAdmission = admission ?? createPromptSubmitAdmission(PROMPT_SUBMIT_MAX_IN_FLIGHT);
 }
-function captureAgentBindingDenial(c: Context, agentId: string): Response | undefined {
-	const principal = c.get("principal");
-	if (principal?.kind === "legacy" && principal.boundAgentId !== null && principal.boundAgentId !== agentId) {
-		return c.json(
-			{ error: "Capture target conflicts with credential agent binding", code: "agent_binding_conflict" },
-			403,
-		);
-	}
+function captureScopeDenial(c: Context, error: string): Response {
+	return c.json({ error, ...(error === "agent_binding_conflict" ? { code: error } : {}) }, 403);
 }
 
 function registerUserPromptSubmit(app: Hono): void {
@@ -692,11 +686,9 @@ function registerUserPromptSubmit(app: Hono): void {
 			const sessionKey = parseOptionalString(body.sessionKey);
 			const requestedAgentId = resolveAgentId({ agentId: parseOptionalString(body.agentId), sessionKey });
 			const scopedAgent = resolveScopedAgentId(c, requestedAgentId, "default");
-			if (scopedAgent.error) return c.json({ error: scopedAgent.error }, 403);
+			if (scopedAgent.error) return captureScopeDenial(c, scopedAgent.error);
 			if (await isAgentWriteFenced(scopedAgent.agentId)) return c.json({ error: "agent_write_fenced" }, 409);
 			const agentId = scopedAgent.agentId;
-			const bindingDenial = captureAgentBindingDenial(c, agentId);
-			if (bindingDenial) return bindingDenial;
 			body.agentId = agentId;
 			const promptContext = await resolveHookContext(c, body.context, sessionKey, agentId);
 			if (!promptContext.ok) return promptContext.response;
@@ -1034,10 +1026,8 @@ function registerStop(app: Hono): void {
 					resolveAgentId({ agentId: parseOptionalString(body.agentId), sessionKey }),
 					"default",
 				);
-				if (scope.error) return c.json({ error: scope.error }, 403);
+				if (scope.error) return captureScopeDenial(c, scope.error);
 				const agentId = scope.agentId;
-				const bindingDenial = captureAgentBindingDenial(c, agentId);
-				if (bindingDenial) return bindingDenial;
 				const project = await validateSessionControl(c, sessionKey, agentId, {
 					context: "sessionKey",
 					project: parseOptionalString(body.cwd),

@@ -301,9 +301,7 @@ export function createIdentityMiddleware(config: AuthConfig, secret: Buffer | nu
 				const key = await readBoundKey(verified.claims.sub.slice(8));
 				if (!key || key.revoked_at) throw new IdentityError(401, "revoked");
 				if (key.expires_at && key.expires_at <= new Date().toISOString()) throw new IdentityError(401, "expired");
-				if (key.agent_id && verified.claims.scope.agent && key.agent_id !== verified.claims.scope.agent)
-					throw new IdentityError(401, "invalid_credential");
-				const boundAgent = key.agent_id ?? verified.claims.scope.agent ?? null;
+				const boundAgent = verified.claims.scope.agent ?? null;
 				let projects = key.allowed_projects_json
 					? z.array(z.string()).parse(JSON.parse(key.allowed_projects_json))
 					: null;

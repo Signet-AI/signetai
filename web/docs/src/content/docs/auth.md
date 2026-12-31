@@ -172,7 +172,7 @@ A credential can also carry a permission list. A request then needs the permissi
 
 A scope restricts a credential to one `agent`, `project`, or `user`. A request that names a different one gets `403`. Requests that name no agent use the scoped agent. The dashboard's **Agent** field sets the agent scope of a key.
 
-- `admin` credentials ignore scope.
+- `admin` credentials ignore scope, except that one bound to an agent gets `403` when a request names another agent.
 - In `team` mode, a non-admin credential needs a scope. Without one, requests get `401 empty_scope`.
 
 ## Rate limits

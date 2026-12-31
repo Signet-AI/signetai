@@ -115,7 +115,7 @@ runtime path; `503` (see [Common rules](#common-rules)); `500` hook failure.
 
 ### POST /api/hooks/user-prompt-submit
 
-A legacy admin credential bound to an agent cannot record prompt or stop turns for another agent. Supply the bound `agentId` (or an agent-qualified session key); if the resolved target differs, the hook returns `403` with `code: "agent_binding_conflict"` without recording capture evidence.
+A legacy admin credential bound to an agent cannot call the hooks for another agent. Supply the bound `agentId` (or an agent-qualified session key); if the resolved target differs, the hook returns `403`, and the prompt and stop hooks add `code: "agent_binding_conflict"`. Nothing is read or recorded.
 
 Called on each user message. Records the prompt as transcript evidence and
 returns memory context only when the prompt names a known entity.
