@@ -10,6 +10,7 @@ import {
 	type DomainWriteHeader,
 	type IsolationPrincipal,
 } from "@signet/core-binding";
+import { hasPendingFtsAdmissionRepair, repairFtsAdmissionStepInTx } from "../../src/compartment-shards";
 
 const now = "2026-12-28T00:00:00.000Z";
 const scope = { agentId: "fixture-agent", project: null, compartmentId: null, sessionKey: null };
@@ -163,16 +164,74 @@ test("legacy archive resumes after reopening without repeating the audit or admi
 	}
 });
 
+function seedMemories(core: ReturnType<typeof open>, from: number, to: number) {
+	core
+		.connection()
+		.prepare(`WITH RECURSIVE batch(i) AS (VALUES(?2) UNION ALL SELECT i+1 FROM batch WHERE i<?3)
+			INSERT INTO memories(id,agent_id,content,created_at,updated_at)
+			SELECT 'fixture-'||i,?1,'fixture',?4,?4 FROM batch WHERE i<=?3`)
+		.run(scope.agentId, from, to, now);
+}
+
 function outgrowStatistics(core: ReturnType<typeof open>, count: number) {
 	const db = core.connection();
 	db.prepare("INSERT INTO agents(id,name,created_at,updated_at) VALUES (?1,?1,?2,?2)").run(scope.agentId, now);
-	const seed = db.prepare(`WITH RECURSIVE batch(i) AS (VALUES(?2) UNION ALL SELECT i+1 FROM batch WHERE i<?3)
-		INSERT INTO memories(id,agent_id,content,created_at,updated_at)
-		SELECT 'fixture-'||i,?1,'fixture',?4,?4 FROM batch`);
-	seed.run(scope.agentId, 1, 1, now);
+	seedMemories(core, 1, 1);
 	db.exec("ANALYZE");
-	seed.run(scope.agentId, 2, count, now);
+	seedMemories(core, 2, count);
 }
+
+function rebuildSearchIndex(core: ReturnType<typeof open>) {
+	const db = core.connection();
+	for (let turn = 0; turn < 200 && hasPendingFtsAdmissionRepair(db, "memories_fts"); turn++)
+		db.transaction(() => repairFtsAdmissionStepInTx(db, "memories_fts"))();
+	expect(hasPendingFtsAdmissionRepair(db, "memories_fts")).toBe(false);
+}
+
+function indexedMemories(core: ReturnType<typeof open>) {
+	const db = core.connection();
+	return db
+		.prepare<{ id: number; visibility: string }, []>(
+			"SELECT id,visibility FROM fts_shard_keys WHERE base='memories_fts' AND retired_generation IS NULL ORDER BY id",
+		)
+		.all()
+		.map(({ id, visibility }) => ({
+			visibility,
+			...db
+				.prepare<{ n: number }, []>(
+					`SELECT count(*) AS n FROM memories_fts__admission_${id} WHERE memories_fts__admission_${id} MATCH 'fixture'`,
+				)
+				.get(),
+		}))
+		.filter(({ n }) => n !== 0);
+}
+
+test("an archive with a search backlog leaves every memory indexed as archived", () => {
+	const core = open(":memory:", { now, networkFilesystem: false });
+	const count = 12_000;
+	const archive = (turn: number) =>
+		domainCall(core, "agent.archiveAndRemove", {
+			...header,
+			requestId: `archive-turn-${turn}`,
+			input: { changedBy: "fixture" },
+		});
+	try {
+		outgrowStatistics(core, 1);
+		rebuildSearchIndex(core);
+		core.connection().exec("ANALYZE");
+		seedMemories(core, 2, count);
+		expect(indexedMemories(core)).toEqual([{ visibility: "global", n: 1 }]);
+		expect(archive(0).status).toBe("in_progress");
+		rebuildSearchIndex(core);
+		let result = archive(1);
+		for (let turn = 2; result.status === "in_progress"; turn++) result = archive(turn);
+		expect(result.rows).toEqual({ agents: 1, memories: count, "memory_history.archived": count });
+		rebuildSearchIndex(core);
+		expect(indexedMemories(core)).toEqual([{ visibility: "archived", n: count }]);
+	} finally {
+		core.close();
+	}
+}, 60_000);
 
 test("a large archive finishes in full pages when planner statistics predate its rows", () => {
 	const core = open(":memory:", { now, networkFilesystem: false });
@@ -189,7 +248,7 @@ test("a large archive finishes in full pages when planner statistics predate its
 			});
 		} while (result.status === "in_progress");
 		expect(result.rows).toEqual({ agents: 1, memories: count, "memory_history.archived": count });
-		expect(turns).toBeLessThanOrEqual(Math.ceil(count / 100) + Math.ceil(count / 128) + 1);
+		expect(turns).toBeLessThanOrEqual(Math.ceil(count / 128) + 1);
 	} finally {
 		core.close();
 	}

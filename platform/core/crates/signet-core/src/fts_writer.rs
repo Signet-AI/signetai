@@ -1755,24 +1755,6 @@ impl Tx<'_> {
         Ok(progressed)
     }
 
-    pub(crate) fn fts_flush_archive_backlog(
-        &mut self,
-        agent: &str,
-        turn: &mut RepairTurn,
-    ) -> Result<bool> {
-        for base in ["memories_fts", "memory_hints_fts"] {
-            while dirty_for(self, base, Some(agent))? {
-                if !turn.has_work() {
-                    return Ok(false);
-                }
-                let limit = turn.remaining().min(PAGE);
-                synchronize(self, Some(base), &mut RepairTurn::rows(limit), Some(agent))?;
-                turn.spend(limit);
-            }
-        }
-        Ok(turn.has_work())
-    }
-
     pub(crate) fn fts_drain_agent_pending(
         &mut self,
         agent: &str,

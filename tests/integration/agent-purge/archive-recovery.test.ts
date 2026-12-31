@@ -114,6 +114,19 @@ test("startup resumes an interrupted archive without a repeated DELETE", async (
 			throw new Error(`${String(error)}\n${JSON.stringify({ receipt, evidence })}\n${logs.join("\n")}`);
 		});
 		expectArchived(path);
+		await until(
+			async () => withRead(path, (db) => !db.query("SELECT 1 FROM fts_shard_dirty LIMIT 1").get()),
+			"search index rebuild",
+			60_000,
+		);
+		withRead(path, (db) => {
+			expect(
+				db
+					.query(`SELECT k.visibility,COUNT(*) AS n FROM fts_shard_members m JOIN fts_shard_keys k ON k.id=m.partition_id
+					 WHERE m.base='memories_fts' AND k.agent_id=? AND k.retired_generation IS NULL GROUP BY 1`)
+					.all(agentId),
+			).toEqual([{ visibility: "archived", n: count }]);
+		});
 	} finally {
 		await daemon.dispose();
 	}

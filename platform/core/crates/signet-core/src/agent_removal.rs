@@ -331,13 +331,6 @@ fn archive_and_remove(
         "classification_assignments",
     ];
     let mut turn = RepairTurn::new(tx, i64::from(MAX_TURN_ROWS), ARCHIVE_TURN)?;
-    if progress.table == 0 && progress.after.is_none() {
-        let flushed = tx.fts_flush_archive_backlog(id, &mut turn)?;
-        tx.execute("ANALYZE fts_shard_members", Params::None)?;
-        if !flushed {
-            return checkpoint_archive(tx, id, now, &progress);
-        }
-    }
     while let Some(table) = tables.get(progress.table) {
         let deleting = *table == "classification_assignments";
         let bound = if progress.after.is_some() {
@@ -469,6 +462,11 @@ fn install_fence(tx: &mut Tx<'_>, agent: &str, job: &str, now: &str) -> Result<(
         return Err(Error::AuthorityChanged);
     }
     tx.execute("ANALYZE", Params::None)?;
+    tx.execute(
+        "DELETE FROM sqlite_stat1 WHERE tbl='fts_shard_members'",
+        Params::None,
+    )?;
+    tx.execute("ANALYZE sqlite_schema", Params::None)?;
     Ok(())
 }
 
