@@ -254,7 +254,7 @@ export function registerMiscRoutes(app: Hono): void {
 
 	app.get("/api/agents", async (c) => {
 		try {
-			const agents = await dbOwnerQuery<AgentRow[]>(
+			const agents = await dbOwnerQuery<Array<AgentRow & { readonly status: "archiving" | null }>>(
 				{
 					sql: `SELECT id, name, read_policy, policy_group, created_at, updated_at,
 					 CASE WHEN EXISTS(SELECT 1 FROM agent_purge_progress p WHERE p.agent_id=agents.id
@@ -264,7 +264,7 @@ export function registerMiscRoutes(app: Hono): void {
 				},
 				{ operation: "agents.list", lane: "read", deadlineMs: DB_OWNER_READ_DEADLINE_MS },
 			);
-			return c.json({ agents });
+			return c.json({ agents: agents.map(({ status, ...agent }) => (status ? { ...agent, status } : agent)) });
 		} catch (error) {
 			return c.json({ error: error instanceof Error ? error.message : "Database unavailable" }, 503);
 		}

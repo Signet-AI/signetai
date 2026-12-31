@@ -68,7 +68,7 @@ function archiveResponse(run: ArchiveRun, respondAsync: boolean) {
 const archives = new Map<string, ArchiveRun>();
 
 export async function readAgentArchive(agentId: string): Promise<"running" | "paused" | "complete" | null> {
-	if (archives.has(agentId)) return "running";
+	const active = archives.has(agentId);
 	const row = await dbOwnerQuery<{ readonly cursor: string | null } | null>(
 		{
 			sql: "SELECT cursor FROM agent_purge_progress WHERE agent_id=?1 AND job_id='legacy-archive:'||?1",
@@ -77,8 +77,8 @@ export async function readAgentArchive(agentId: string): Promise<"running" | "pa
 		},
 		{ operation: "agent.archiveStatus", lane: "read", deadlineMs: 5_000 },
 	);
-	if (archives.has(agentId)) return "running";
 	if (!row) return null;
+	if (active || archives.has(agentId)) return "running";
 	return row.cursor === null ? "complete" : "paused";
 }
 

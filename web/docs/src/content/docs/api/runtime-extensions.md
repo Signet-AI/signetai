@@ -108,6 +108,8 @@ An unscoped local administrator can send `Prefer: respond-async` to receive
 `GET /api/agents/:id?archiveStatus=true` for `running`, `paused`, or `complete`.
 Repeat the DELETE to resume a paused archive. The same preference makes a
 repeat request for a completed archive return success without archiving again.
+`signet agent remove <name>` waits up to one minute after admission. If it is
+still running, `signet agent remove <name> --status` checks without restarting it.
 
 With `purge=true`, the daemon fences the agent and waits for deletion to finish.
 
