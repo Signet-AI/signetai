@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { join } from "node:path";
+import { attempt } from "../../../platform/core/src";
 import { cli, personalDaemon } from "../org-mode/conversion-support";
 import { record, request, success, until } from "../org-mode/http";
 
@@ -131,3 +132,58 @@ test("startup resumes an interrupted archive without a repeated DELETE", async (
 		await daemon.dispose();
 	}
 }, 90_000);
+
+async function ownerPid(origin: string): Promise<number> {
+	const { pid } = record(record((await request(origin, "/health")).body).dbOwner);
+	if (typeof pid !== "number") throw new Error("Health does not name the database owner");
+	return pid;
+}
+
+test.each([
+	["dies", (pid: number) => process.kill(pid, "SIGKILL")],
+	[
+		"stalls past every deadline",
+		async (pid: number) => {
+			process.kill(pid, "SIGSTOP");
+			await Bun.sleep(7_000);
+			attempt(() => process.kill(pid, "SIGCONT"));
+		},
+	],
+] as const)(
+	"an archive finishes by itself when its database owner %s",
+	async (_, interrupt) => {
+		const { daemon, path } = await archiveFixture();
+		const pending = () =>
+			withRead(path, (db) =>
+				db
+					.query<{ agent: number; archiving: number; archived: number }, [string]>(
+						`SELECT (SELECT COUNT(*) FROM agents WHERE id=?1) AS agent,
+					 (SELECT COUNT(*) FROM agent_purge_progress WHERE agent_id=?1 AND cursor IS NOT NULL) AS archiving,
+					 (SELECT COUNT(*) FROM memories WHERE agent_id=?1 AND visibility='archived') AS archived`,
+					)
+					.get(agentId),
+			);
+		try {
+			const pid = await ownerPid(daemon.origin);
+			const admission = await request(daemon.origin, agentPath, {}, "DELETE", undefined, { Prefer: "respond-async" });
+			expect(admission.status, JSON.stringify(admission.body)).toBe(202);
+			await until(async () => (pending()?.archived ?? 0) > 0, "first archived batch");
+			await interrupt(pid);
+			const cut = pending();
+			expect(cut?.archived).toBeLessThan(count);
+			expect(cut).toMatchObject({ agent: 1, archiving: 1 });
+			await until(async () => {
+				const state = pending();
+				if (state?.agent === 1) expect(state.archiving).toBe(1);
+				return state?.agent === 0;
+			}, "archive completion without a request");
+			expectArchived(path);
+			expect(success(await request(daemon.origin, "/api/agents"), "agent list").agents).not.toContainEqual(
+				expect.objectContaining({ id: agentId }),
+			);
+		} finally {
+			await daemon.dispose();
+		}
+	},
+	90_000,
+);
