@@ -13,6 +13,7 @@ async function link(path: string, target: string): Promise<void> {
 }
 
 const removed = ["purged", "archived", "job", "cli-archived", "cli-purged"];
+const alreadyArchived = { status: 409, body: { reason: "already_archived" } };
 
 test.skipIf(process.platform === "win32").each([
 	["the workspace", ({ workspace, root }: OrgDaemon) => ({ path: workspace, target: join(root, "real") })],
@@ -55,6 +56,7 @@ test.skipIf(process.platform === "win32").each([
 				request(daemon.origin, `/api/agents/${name}${query}`, {}, "DELETE", undefined, prefer);
 			expect(await remove("purged", "?purge=true")).toMatchObject({ status: 200, body: { purged: true } });
 			expect(await remove("archived")).toMatchObject({ status: 200, body: { mode: "archive" } });
+			expect(await remove("archived")).toMatchObject(alreadyArchived);
 			expect((await remove("job", "?purge=true", { Prefer: "respond-async" })).status).toBe(202);
 			for (const args of [
 				["remove", "cli-archived"],
@@ -133,7 +135,7 @@ test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
 			const inBackground = { Prefer: "respond-async" };
 			const warning = expect.stringContaining(target);
 			expect(await remove("archived")).toMatchObject({ status: 200, body: { mode: "archive", warning } });
-			expect((await remove("archived")).status).toBe(409);
+			expect(await remove("archived")).toMatchObject(alreadyArchived);
 			expect(await remove("archived", "", inBackground)).toMatchObject({
 				status: 200,
 				body: { success: true, warning },

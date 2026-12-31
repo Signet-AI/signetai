@@ -139,6 +139,8 @@ Don't repeat the removal. Background removals report the same `warning` in
 their `complete` status, and the CLI prints it and exits `0`.
 
 **Errors:** `404` if the agent does not exist; `409` with
+`reason: "already_archived"` if you repeat a completed archive without
+`Prefer: respond-async`; `409` with
 `reason: "purge_already_admitted"` if a purge is already running. `503` with
 `reason: "purge_incomplete"` means deletion started but did not finish. It can
 resume after restart; retry the same request if the job is incomplete.

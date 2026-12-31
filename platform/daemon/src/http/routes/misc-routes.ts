@@ -488,7 +488,9 @@ export function registerMiscRoutes(app: Hono): void {
 		let result: Awaited<ReturnType<typeof archiveAndRemoveAgent>> | { readonly jobId: string };
 		try {
 			if (!purge && !agent && (await readAgentArchive(target.id)) === "complete") {
-				if (!preferAsync) return c.json({ error: "Agent is already archived" }, 409);
+				if (!preferAsync) {
+					return c.json({ error: "Agent is already archived", reason: "already_archived" }, 409);
+				}
 				await removeFromRosterFile(AGENTS_DIR, name);
 				const warning = await removedAgentRosterWarning(AGENTS_DIR, name);
 				return c.json({ success: true, purged: false, mode: "archive", warning });
