@@ -378,16 +378,20 @@ test("hooks answer while the database owner is busy past their deadline", async 
 		const { pid } = record(record((await request(daemon.origin, "/health")).body).dbOwner);
 		if (typeof pid !== "number") throw new Error("Health does not name the database owner");
 		process.kill(pid, "SIGSTOP");
+		const content = "a memory saved while the owner is busy";
+		const saved = request(daemon.origin, "/api/hooks/remember", {}, "POST", { harness: "codex", content });
 		const pending = Promise.all(["default", removed].flatMap((agentId) => hooks.map((name) => hook(name, agentId))));
-		await Bun.sleep(7_000);
+		await Bun.sleep(12_000);
 		process.kill(pid, "SIGCONT");
 		expect((await pending).map(({ status, body }) => ({ status, body }))).toEqual(
 			Array.from({ length: hooks.length * 2 }, () => ({ status: 200, body: expect.anything() })),
 		);
 		expect(record(record((await request(daemon.origin, "/health")).body).dbOwner).pid).toBe(pid);
 		for (const name of hooks) expect((await hook(name, removed)).status).toBe(409);
+		success(await saved, "remember");
 		const db = new Database(join(daemon.workspace, "data", "signet.db"), { readonly: true });
 		try {
+			expect(db.query("SELECT COUNT(*) AS n FROM memories WHERE content=?").get(content)).toEqual({ n: 1 });
 			for (const table of ["session_transcripts", "session_transcript_turns", "session_memories"])
 				expect(db.query(`SELECT COUNT(*) AS n FROM ${table} WHERE agent_id=?`).get(removed)).toEqual({ n: 0 });
 		} finally {

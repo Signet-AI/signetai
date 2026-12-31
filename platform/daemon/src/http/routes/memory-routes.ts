@@ -41,6 +41,7 @@ import { requireWriteAuthor } from "../../auth/audit-owner";
 import type { DbOwnerClient } from "../../db/owner/client";
 import { type DbOwnerParameter, type DbOwnerStatement } from "../../db/owner/protocol";
 import { hybridRecallResponseThroughDbOwner, hybridRecallThroughDbOwner } from "../../db/owner/recall";
+import { outlastOwnerOutage } from "../../db/owner/outage";
 import { dbOwnerQuery, dbOwnerRedactedQuery, getDbOwner } from "../../db/owner/runtime";
 import { contentRead, type ContentReadAnswer } from "../../recall/scope/content-read";
 import { readScopeSql, scopeReader, type ReadScope } from "../../recall/scope/read-scope";
@@ -133,6 +134,7 @@ async function withActiveEmbeddingConfig(cfg: ResolvedMemoryConfig): Promise<Res
 }
 
 const MAX_MUTATION_BATCH = 200;
+const REMEMBER_OUTAGE_WAIT_MS = 30_000;
 const MEMORY_LIST_MAX_LIMIT = 500;
 export const MEMORY_CAPTURE_MAX_IN_FLIGHT = 8;
 const FORGET_CONFIRM_THRESHOLD = 25;
@@ -1491,16 +1493,19 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		);
 		const now = new Date().toISOString();
 		try {
-			const owner = await getDbOwner();
-			const save = (transcript: SessionTranscriptWriteInput | null) =>
-				owner.submit<MemorySaved>(
+			const save = (transcript: SessionTranscriptWriteInput | null) => {
+				const requestId = randomUUID();
+				return outlastOwnerOutage(() => submitSave(requestId, transcript), REMEMBER_OUTAGE_WAIT_MS);
+			};
+			const submitSave = async (requestId: string, transcript: SessionTranscriptWriteInput | null) =>
+				(await getDbOwner()).submit<MemorySaved>(
 					{
 						kind: "domain",
 						ownerKind: "memory_write",
 						command: {
 							op: operation,
 							payload: {
-								requestId: randomUUID(),
+								requestId,
 								now,
 								deadlineMs,
 								actor,
@@ -1620,7 +1625,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 					for (const [compartmentId, batch] of batches) {
 						const batchSize = Math.max(1, Math.floor(65536 / embedding.dimensions));
 						for (let index = 0; index < batch.length; index += batchSize) {
-							const result = await owner.submit<MemoryEmbeddingResult>(
+							const result = await (await getDbOwner()).submit<MemoryEmbeddingResult>(
 								{
 									kind: "domain",
 									ownerKind: "memory_write",

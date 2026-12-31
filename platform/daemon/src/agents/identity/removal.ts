@@ -5,6 +5,7 @@ import { IdentityError } from "../../auth/organization-store";
 import { pruneAgentRosterProjection } from "../../config/runtime-file";
 import type { ReadDb } from "../../db/owner/accessor";
 import { isDbOwnerUnavailable } from "../../db/owner/client";
+import { outlastOwnerOutage } from "../../db/owner/outage";
 import { dbOwnerQuery, getDbOwner } from "../../db/owner/runtime";
 import { logger } from "../../runtime/logging/logger";
 
@@ -88,35 +89,6 @@ const archives = new Map<string, ArchiveRun>();
 
 const ARCHIVE_ADMISSION_WAIT_MS = 60_000;
 const ARCHIVE_STALL_LIMIT_MS = 30 * 60_000;
-const ARCHIVE_RETRY_MAX_MS = 5_000;
-const OWNER_LOST_CODES: ReadonlySet<string> = new Set([
-	"STALE_EPOCH",
-	"DB_OWNER_CLOSED",
-	"DB_OWNER_WRITES_BLOCKED",
-	"DB_OWNER_WORK_BUDGET",
-	"DB_OWNER_MIGRATION_STALLED",
-]);
-
-async function outlastOwnerOutage<Result>(
-	run: (retried: boolean) => Promise<Result>,
-	limitMs: number,
-	shouldStop: () => boolean,
-): Promise<Result> {
-	const deadline = Date.now() + limitMs;
-	for (let delay = 250, retried = false; ; delay = Math.min(delay * 2, ARCHIVE_RETRY_MAX_MS), retried = true) {
-		const [outcome] = await Promise.allSettled([run(retried)]);
-		if (outcome.status === "fulfilled") return outcome.value;
-		const error: unknown = outcome.reason;
-		if (
-			!isDbOwnerUnavailable(error) ||
-			OWNER_LOST_CODES.has(String(error.code)) ||
-			shouldStop() ||
-			Date.now() + delay >= deadline
-		)
-			throw error;
-		await new Promise<void>((resolve) => setTimeout(resolve, delay));
-	}
-}
 
 async function archiveCheckpoint(agentId: string): Promise<"pending" | "complete" | null> {
 	const row = await dbOwnerQuery<{ readonly cursor: string | null } | null>(
