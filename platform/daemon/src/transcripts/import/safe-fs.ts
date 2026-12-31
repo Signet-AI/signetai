@@ -6,6 +6,7 @@ import { constants as osConstants } from "node:os";
 import { createRequire } from "node:module";
 import { join, relative, resolve, sep } from "node:path";
 import type { ptr } from "bun:ffi";
+import type { RetainedDirectory } from "../../dreaming/head/publication-filesystem";
 
 const requireFfi: (id: string) => typeof import("bun:ffi") = createRequire(import.meta.url);
 
@@ -290,16 +291,7 @@ const retainedStamp = (info: BigIntStats) => `${info.dev}:${info.ino}:${info.cti
 export async function withRetainedDirectory<T>(
 	root: string,
 	candidate: string,
-	run: (directory: {
-		entries(): AsyncIterable<string>;
-		open(name: string): Promise<{
-			info(): Promise<{ readonly stamp: string; readonly size: number; readonly regular: boolean }>;
-			read(bytes: Buffer, offset: number): Promise<number>;
-			close(): Promise<void>;
-		} | null>;
-		unlink(name: string, expected: string, beforeUnlink: () => void): Promise<void>;
-		sync(): Promise<void>;
-	}) => Promise<T>,
+	run: (directory: RetainedDirectory) => Promise<T>,
 ): Promise<T> {
 	const parts = containedParts(root, candidate, true);
 	const parent = await openContainedDirectory(root, parts);
