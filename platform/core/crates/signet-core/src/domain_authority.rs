@@ -578,8 +578,8 @@ struct RemovedSettlement {
 
 const LIVE_TURN_OPERATION: &str = "capture.commitLiveTurn";
 
-fn live_turn_fingerprint(header: &DomainWriteHeader) -> Result<String> {
-    let identity = serde_json::to_vec(&(&header.actor, &header.target))
+fn live_turn_fingerprint(header: &DomainWriteHeader, content_digest: &str) -> Result<String> {
+    let identity = serde_json::to_vec(&(&header.actor, &header.target, content_digest))
         .map_err(|_| invalid("Invalid live turn identity"))?;
     Ok(format!(
         "{:x}",
@@ -591,6 +591,7 @@ pub(crate) fn settle_live_turn_in_tx(
     tx: &mut Tx<'_>,
     header: &DomainWriteHeader,
     permit: &Permit,
+    content_digest: &str,
     outcome: crate::domain_types::LiveTurnOutcome,
 ) -> Result<()> {
     let continuation = permit.continuation().ok_or(Error::AuthorityChanged)?;
@@ -602,7 +603,7 @@ pub(crate) fn settle_live_turn_in_tx(
     tx.keep_reply(
         &header.request_id,
         LIVE_TURN_OPERATION,
-        &live_turn_fingerprint(header)?,
+        &live_turn_fingerprint(header, content_digest)?,
         &header.now,
         &settlement,
     )
@@ -611,6 +612,7 @@ pub(crate) fn settle_live_turn_in_tx(
 pub(crate) fn settled_live_turn_in_tx(
     tx: &mut Tx<'_>,
     header: &DomainWriteHeader,
+    content_digest: &str,
 ) -> Result<Option<crate::domain_types::LiveTurnOutcome>> {
     let permit = authorize_write_in_tx(tx, DomainOperation::FinishCaptureJob, header)?;
     if !permit.replay_only() {
@@ -620,7 +622,7 @@ pub(crate) fn settled_live_turn_in_tx(
         .kept_reply(
             &header.request_id,
             LIVE_TURN_OPERATION,
-            &live_turn_fingerprint(header)?,
+            &live_turn_fingerprint(header, content_digest)?,
             &header.now,
         )?
         .ok_or(Error::AuthorityChanged)?;

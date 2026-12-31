@@ -35,7 +35,9 @@ import {
 } from "../../db/owner/runtime";
 import {
 	LIVE_CAPTURE_REQUIRES_STAGE,
+	liveTurnContentDigest,
 	type CaptureGeneration,
+	type LiveTurnCommitInput,
 	type LiveTurnDropReason,
 	type TurnStageSettlement,
 } from "../capture/owner";
@@ -534,25 +536,26 @@ async function commitLiveTurns(
 		const turns = capture.input.turns;
 		const exact = capture.input.exact === true;
 		const filled = outcome === "filled" ? (rebuild ?? null) : null;
+		const request: LiveTurnCommitInput = {
+			action: "commit-turn",
+			job: commit,
+			at,
+			index: { ...target, answered },
+			projection: { ...target, author, transcript: projection.transcript, capturedAt: at },
+			turns,
+			exact,
+			present,
+			superseded,
+			rebuild: filled,
+		};
 		const store = async (replay: boolean): Promise<void> => {
 			const requiresStage =
 				(!replay && dropped === null && filled !== null && (await transcriptStorage(owner, target)) === "rows") ||
-				(await dbOwnerCaptureTransition(
-					owner,
-					{
-						action: "commit-turn",
-						job: commit,
-						at,
-						index: { ...target, answered },
-						projection: { ...target, author, transcript: projection.transcript, capturedAt: at },
-						turns,
-						exact,
-						present,
-						superseded,
-						rebuild: filled,
-					},
-					{ operation: "transcript-capture.commit-turn", signal, workloadClass },
-				)) === LIVE_CAPTURE_REQUIRES_STAGE;
+				(await dbOwnerCaptureTransition(owner, request, {
+					operation: "transcript-capture.commit-turn",
+					signal,
+					workloadClass,
+				})) === LIVE_CAPTURE_REQUIRES_STAGE;
 			if (requiresStage) {
 				const stored = await commitTurnStage(
 					owner,
@@ -560,7 +563,7 @@ async function commitLiveTurns(
 						job: commit,
 						openedAt: at,
 						staged: { kind: "live", turns, exact, rebuild: filled },
-						settlement: { kind: "live", author, answered },
+						settlement: { kind: "live", author, answered, contentDigest: liveTurnContentDigest(request) },
 					},
 					signal,
 				);

@@ -15,7 +15,7 @@ import type { TranscriptDeleteResult } from "../../store/lifecycle";
 import { canonicalSessionText, type TranscriptTurn, type TurnRebuild } from "../../store/jsonl";
 import { convertTranscript } from "../../store/turn-conversion";
 import { readTranscriptPages, transcriptPageReader, transcriptPagesText } from "../../store/transcript-reader";
-import { LIVE_CAPTURE_REQUIRES_STAGE } from "../owner";
+import { LIVE_CAPTURE_REQUIRES_STAGE, liveTurnContentDigest, type LiveTurnCommitInput } from "../owner";
 import { commitTurnStage, type SnapshotMode } from "../turn-stage";
 
 const PAUSES = {
@@ -164,9 +164,9 @@ export async function rowOwner() {
 	async function live(
 		job: Job,
 		turns: readonly TranscriptTurn[],
-		options: { exact?: boolean; rebuild?: TurnRebuild; userId?: string } = {},
+		options: { exact?: boolean; rebuild?: TurnRebuild; userId?: string; answered?: boolean } = {},
 	) {
-		const { exact = true, rebuild = null, userId = null } = options;
+		const { exact = true, rebuild = null, userId = null, answered = false } = options;
 		const author = { userId, credential: "local" };
 		const at = tick();
 		await run(
@@ -175,27 +175,24 @@ export async function rowOwner() {
 			job.grant.lease.jobId,
 		);
 		const target = { agentId: job.agentId, sessionKey: job.sessionKey, harness: "test", project: null };
-		const result = await dbOwnerCaptureTransition(
-			owner,
-			{
-				action: "commit-turn",
-				job: job.grant,
-				at,
-				turns,
-				exact,
-				rebuild,
-				present: false,
-				index: { ...target, answered: false },
-				projection: { ...target, author, transcript: canonicalSessionText(turns), capturedAt: at },
-			},
-			{ operation: "test.commit-turn" },
-		);
+		const request: LiveTurnCommitInput = {
+			action: "commit-turn",
+			job: job.grant,
+			at,
+			turns,
+			exact,
+			rebuild,
+			present: false,
+			index: { ...target, answered },
+			projection: { ...target, author, transcript: canonicalSessionText(turns), capturedAt: at },
+		};
+		const result = await dbOwnerCaptureTransition(owner, request, { operation: "test.commit-turn" });
 		if (result !== LIVE_CAPTURE_REQUIRES_STAGE) return "stored";
 		return await commitTurnStage(owner, {
 			job: job.grant,
 			openedAt: at,
 			staged: { kind: "live", turns, exact, rebuild },
-			settlement: { kind: "live", author, answered: false },
+			settlement: { kind: "live", author, answered, contentDigest: liveTurnContentDigest(request) },
 		});
 	}
 

@@ -8556,7 +8556,7 @@
           "additionalProperties": false,
           "properties": {
             "input": {
-              "$ref": "#/components/schemas/CaptureIndexTarget"
+              "$ref": "#/components/schemas/LiveTurnCommit"
             },
             "op": {
               "const": "capture.commitLiveTurn",
@@ -13832,6 +13832,23 @@
       "title": "LiveCaptureRole",
       "type": "string"
     },
+    "LiveTurnCommit": {
+      "additionalProperties": false,
+      "properties": {
+        "contentDigest": {
+          "type": "string"
+        },
+        "target": {
+          "$ref": "#/components/schemas/CaptureIndexTarget"
+        }
+      },
+      "required": [
+        "target",
+        "contentDigest"
+      ],
+      "title": "LiveTurnCommit",
+      "type": "object"
+    },
     "LiveTurnOutcome": {
       "additionalProperties": false,
       "properties": {
@@ -13891,6 +13908,9 @@
             }
           ]
         },
+        "contentDigest": {
+          "type": "string"
+        },
         "stores": {
           "type": "boolean"
         },
@@ -13904,7 +13924,8 @@
       "required": [
         "target",
         "transcript",
-        "stores"
+        "stores",
+        "contentDigest"
       ],
       "title": "LiveTurnTarget",
       "type": "object"
@@ -19583,6 +19604,14 @@
     },
     "ReplayLiveTurn": {
       "additionalProperties": false,
+      "properties": {
+        "contentDigest": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "contentDigest"
+      ],
       "title": "ReplayLiveTurn",
       "type": "object"
     },

@@ -85,7 +85,7 @@ pub enum DomainParentOperation {
     #[serde(rename = "capture.openLiveTurn")]
     OpenLiveTurn(LiveTurnTarget),
     #[serde(rename = "capture.commitLiveTurn")]
-    CommitLiveTurn(CaptureIndexTarget),
+    CommitLiveTurn(LiveTurnCommit),
     #[serde(rename = "capture.holdLiveTurns")]
     HoldLiveTurns(HoldLiveTurns),
     #[serde(rename = "capture.finish")]
@@ -541,21 +541,23 @@ pub fn invoke(tx: &mut Tx<'_>, command: DomainParentCommand) -> Result<serde_jso
                 tx, &permit, &input,
             ))
         }
-        ReplayLiveTurn(crate::domain_types::ReplayLiveTurn {}) => {
-            result(settled_live_turn_in_tx(tx, &header))
+        ReplayLiveTurn(input) => {
+            result(settled_live_turn_in_tx(tx, &header, &input.content_digest))
         }
         OpenLiveTurn(input) => {
             let permit = capture_permit(tx, &header)?;
             let storage = crate::capture_jobs::open_live_turn_in_tx(tx, &permit, &input)?;
             if storage.dropped {
-                settle_live_turn_in_tx(tx, &header, &permit, LiveTurnOutcome { dropped: true })?;
+                let outcome = LiveTurnOutcome { dropped: true };
+                settle_live_turn_in_tx(tx, &header, &permit, &input.content_digest, outcome)?;
             }
             result(Ok(storage))
         }
         CommitLiveTurn(input) => {
             let permit = capture_permit(tx, &header)?;
             let committed = crate::capture_jobs::commit_live_turn_in_tx(tx, &permit, &input)?;
-            settle_live_turn_in_tx(tx, &header, &permit, LiveTurnOutcome { dropped: false })?;
+            let outcome = LiveTurnOutcome { dropped: false };
+            settle_live_turn_in_tx(tx, &header, &permit, &input.content_digest, outcome)?;
             result(Ok(committed))
         }
         HoldLiveTurns(input) => {

@@ -22,6 +22,7 @@ const statuses = new Map<string, IdentityError["status"]>([
 	["classification_pending", 503],
 	["classification_failed", 503],
 	["AUTHORITY_CHANGED", 409],
+	["REQUEST_ID_CONFLICT", 409],
 ]);
 
 export function classifyCoreIsolationError(error: unknown): IdentityError | undefined {

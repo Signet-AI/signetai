@@ -106,6 +106,33 @@ for (const [name, { kind, text, commit, targets }] of Object.entries(work))
 					).toEqual([{ turn_storage: 1, turn_staging: null, turn_canceled: 0, counted: 1 }]);
 				}, 60_000);
 
+for (const [size, turns] of [
+	["inline", pair],
+	["staged", large],
+] as const)
+	for (const storage of ["rows", "text"])
+		test(`a spent ${size} commit answers only the request it stored (${storage})`, async () => {
+			if (storage === "text")
+				await rows.run(
+					"INSERT INTO session_transcripts(agent_id,session_key,harness,created_at,updated_at,content) VALUES (?,?,'test','2020-01-01','2020-01-01','User: earlier')",
+					session.agentId,
+					session.sessionKey,
+				);
+			const job = await rows.addJob(session, "live");
+			expect(await rows.live(job, turns)).toBe("stored");
+			const stored = await rows.text(session);
+			await rows.restart();
+			expect(await rows.live(job, turns)).toBe("stored");
+			const changed = [...turns.slice(0, -1), { role: "assistant" as const, content: "another reply" }];
+			const conflict = { code: "REQUEST_ID_CONFLICT" };
+			await expect(rows.live(job, changed)).rejects.toMatchObject(conflict);
+			await expect(rows.live(job, turns, { answered: true })).rejects.toMatchObject(conflict);
+			await expect(rows.live(job, turns, { userId: "another" })).rejects.toMatchObject(conflict);
+			expect(await rows.text(session)).toBe(stored);
+			expect(await rows.live(await rows.addJob(session, "live"), changed)).toBe("stored");
+			expect(await rows.text(session)).toContain("another reply");
+		});
+
 test("a stage of a session that never published leaves no trace once its job is gone", async () => {
 	const job = await rows.addJob(session, "live");
 	rows.intercept(async (request) => {

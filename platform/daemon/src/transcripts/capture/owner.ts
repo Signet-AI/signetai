@@ -612,6 +612,7 @@ export type TurnStageSettlement =
 			readonly kind: "live";
 			readonly author: SessionTranscriptWriteInput["author"];
 			readonly answered: boolean;
+			readonly contentDigest: string;
 	  }
 	| {
 			readonly kind: "snapshot";
@@ -771,14 +772,23 @@ function publishCaptureStageInTx(
 			domainParentCall(db, "capture.finish", header, { outcome: { ...settlement.result, supersedesLiveIndex: true } });
 		return true;
 	}
-	const { author, answered } = settlement;
+	const { author, answered, contentDigest } = settlement;
 	const index = { ...head, answered };
 	const stores = plan.batchCount > 0;
-	const opened = domainParentCall(db, "capture.openLiveTurn", header, { target: index, transcript, author, stores });
+	const opened = domainParentCall(db, "capture.openLiveTurn", header, {
+		target: index,
+		transcript,
+		author,
+		stores,
+		contentDigest,
+	});
 	if (opened.dropped) return true;
 	publishTurnStage(db, scope, stage, plan, at, plan.rebuilt ? null : undefined);
 	if (stores) updateRowTranscriptInTx(db, scope, { ...head, project: opened.project, author: opened.author ?? author });
-	domainParentCall(db, "capture.commitLiveTurn", header, { ...index, project: opened.project });
+	domainParentCall(db, "capture.commitLiveTurn", header, {
+		target: { ...index, project: opened.project },
+		contentDigest,
+	});
 	return true;
 }
 
@@ -995,19 +1005,35 @@ function recordSkillsInTx(db: WriteDb, records: readonly SkillInvocationRecord[]
 	return total;
 }
 
-function commitLiveTurnInTx(
-	db: WriteDb,
-	input: Extract<CaptureTransitionInput, { readonly action: "commit-turn" }>,
-): number {
+export type LiveTurnCommitInput = Extract<CaptureTransitionInput, { readonly action: "commit-turn" }>;
+
+export function liveTurnContentDigest(input: LiveTurnCommitInput): string {
+	const { index, projection, turns, exact, present, superseded = false, rebuild } = input;
+	const { agentId, sessionKey, harness, project, answered } = index;
+	const { userId, credential } = projection.author ?? { userId: null, credential: null };
+	const words = (list: readonly TranscriptTurn[]) => list.map(({ role, content }) => [role, content]);
+	const content = [
+		[agentId, sessionKey, harness, project, answered],
+		[userId, credential, projection.transcript],
+		words(turns),
+		[exact, present, superseded],
+		rebuild && [words(rebuild.from), words(rebuild.to)],
+	];
+	return createHash("sha256").update(JSON.stringify(content)).digest("hex");
+}
+
+function commitLiveTurnInTx(db: WriteDb, input: LiveTurnCommitInput): number {
 	const { job, at, index, projection, exact, rebuild } = input;
 	const skipped = input.present || input.superseded === true;
 	const header = captureHeader(job, at);
-	if (domainParentCall(db, "capture.replayLiveTurn", header, {}) !== null) return 0;
+	const contentDigest = liveTurnContentDigest(input);
+	if (domainParentCall(db, "capture.replayLiveTurn", header, { contentDigest }) !== null) return 0;
 	const opened = domainParentCall(db, "capture.openLiveTurn", header, {
 		target: index,
 		transcript: projection.transcript,
 		author: projection.author,
 		stores: rebuild !== null || !skipped,
+		contentDigest,
 	});
 	if (opened.dropped) return 0;
 	const target = { ...projection, author: opened.author ?? projection.author, project: opened.project };
@@ -1035,7 +1061,10 @@ function commitLiveTurnInTx(
 		)
 			throw new Error("Transcript append did not write a row");
 	}
-	domainParentCall(db, "capture.commitLiveTurn", header, { ...index, project: opened.project });
+	domainParentCall(db, "capture.commitLiveTurn", header, {
+		target: { ...index, project: opened.project },
+		contentDigest,
+	});
 	return 0;
 }
 

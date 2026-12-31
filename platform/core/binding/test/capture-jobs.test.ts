@@ -447,26 +447,29 @@ test("native live commit schedules the index before removing its intent", () => 
 					transcript: "User: question",
 					author,
 					stores: true,
+					contentDigest: "one",
 				});
 				expect(opened).toEqual({ dropped: false, author, project: "/repo", capturedAt: now });
-				expect(domainParentCall(db, "capture.replayLiveTurn", commitHeader, {})).toBeNull();
+				expect(domainParentCall(db, "capture.replayLiveTurn", commitHeader, { contentDigest: "one" })).toBeNull();
 				expect(() =>
 					domainParentCall(db, "capture.openLiveTurn", commitHeader, {
 						target: index,
 						transcript: "User: another",
 						author,
 						stores: true,
+						contentDigest: "one",
 					}),
 				).toThrow(expect.objectContaining({ code: "AUTHORITY_CHANGED" }));
-				return domainParentCall(db, "capture.commitLiveTurn", commitHeader, index);
+				return domainParentCall(db, "capture.commitLiveTurn", commitHeader, { target: index, contentDigest: "one" });
 			})
 			.immediate();
 		expect(result).toBe(0);
-		const replay = (header: DomainWriteHeader = commitHeader) =>
-			db.transaction(() => domainParentCall(db, "capture.replayLiveTurn", header, {})).immediate();
+		const replay = (header: DomainWriteHeader = commitHeader, contentDigest = "one") =>
+			db.transaction(() => domainParentCall(db, "capture.replayLiveTurn", header, { contentDigest })).immediate();
 		const refused = expect.objectContaining({ code: "AUTHORITY_CHANGED" });
 		expect(replay()).toEqual({ dropped: false });
 		expect(replay()).toEqual({ dropped: false });
+		expect(() => replay(commitHeader, "another")).toThrow(expect.objectContaining({ code: "REQUEST_ID_CONFLICT" }));
 		expect(() => replay({ ...commitHeader, requestId: "another" })).toThrow(refused);
 		expect(() =>
 			replay({ ...commitHeader, target: { kind: "agent", scope: { ...header.target.scope, agentId: "sibling" } } }),
@@ -531,6 +534,7 @@ test.each([
 						transcript,
 						author: { userId: null, credential: "local" },
 						stores: true,
+						contentDigest: "one",
 					}),
 				)
 				.immediate();

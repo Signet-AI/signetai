@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 parent_kernels! {
     "capture.purgeSession", purge_capture_session_in_tx, TranscriptDeletion, DomainProgress, "purge_capture_session", purge_session;
     "capture.openLiveTurn", open_live_turn_in_tx, LiveTurnTarget, LiveTurnStorage, "open_live_turn", open_live_turn;
-    "capture.commitLiveTurn", commit_live_turn_in_tx, CaptureIndexTarget, u32, "commit_live_turn", commit_live_turn;
+    "capture.commitLiveTurn", commit_live_turn_in_tx, LiveTurnCommit, u32, "commit_live_turn", commit_live_turn;
     "capture.holdLiveTurns", hold_live_turns_in_tx, HoldLiveTurns, u32, "hold_live_turns", hold_live_turns;
     "capture.finish", finish_capture_in_tx, FinishCaptureJobPayload, u32, "finish_capture", finish;
     "capture.requeueQuarantined", requeue_quarantined_in_tx, RequeueQuarantinedCapturesPayload, JobRepairResult, "requeue_quarantined", requeue_quarantined_parent;
@@ -1683,7 +1683,8 @@ fn open_live_turn(
     Ok(storage)
 }
 
-fn commit_live_turn(tx: &mut Tx<'_>, permit: &Permit, target: &CaptureIndexTarget) -> Result<u32> {
+fn commit_live_turn(tx: &mut Tx<'_>, permit: &Permit, input: &LiveTurnCommit) -> Result<u32> {
+    let target = &input.target;
     let session = live_commit_session(tx, permit, target)?;
     let mut scope = permit.scope()?.clone();
     if target.project != scope.project {

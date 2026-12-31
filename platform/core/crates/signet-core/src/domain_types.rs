@@ -1499,6 +1499,15 @@ pub struct LiveTurnTarget {
     #[cfg_attr(feature = "typegen", ts(optional))]
     pub author: Option<DomainWriteAuthor>,
     pub stores: bool,
+    pub content_digest: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LiveTurnCommit {
+    pub target: CaptureIndexTarget,
+    pub content_digest: String,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -1514,7 +1523,9 @@ pub struct LiveTurnStorage {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ReplayLiveTurn {}
+pub struct ReplayLiveTurn {
+    pub content_digest: String,
+}
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
