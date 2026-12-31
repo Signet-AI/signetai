@@ -34,6 +34,7 @@ export * from "./fts.ts";
 export * from "./evidence.ts";
 export * from "./write-principal.ts";
 export { SQLiteError } from "./native.ts";
+export * from "./startup-lock.ts";
 export type { RunResult } from "./native.ts";
 export { detectSchema, ensureUnifiedSchema, initializeDatabaseSchema } from "./schema.ts";
 export type { SchemaInfo, SchemaType, MigrationResult } from "./schema.ts";

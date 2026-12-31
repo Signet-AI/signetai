@@ -97,6 +97,33 @@ describe("manual inbox worker", () => {
 		expect(await Bun.file(join(r, "files", "note.md")).exists()).toBe(false);
 		expect([...a.rows.values()][0]).toMatchObject({ status: "imported", sourceId: "import:note" });
 	});
+	test("retries a failed lease recovery and admits nothing before it succeeded", async () => {
+		const r = await root();
+		await Bun.write(join(r, "files", "note.md"), "note");
+		const a = admission();
+		a.enabled = true;
+		let recoveries = 0;
+		const w = startManualInboxWorker({
+			root: r,
+			admission: Object.assign(a, {
+				reconcile: async () => {
+					recoveries++;
+					if (recoveries < 3) throw new Error("writes are blocked");
+					a.calls.push("recovered");
+				},
+			}),
+			dispatchDocument: async () => ({ outcome: "imported", sourceId: "source" }),
+			pollMs: 10,
+			settleMs: 0,
+		});
+		for (let i = 0; i < 200 && w.status().imported === 0; i++) await Bun.sleep(10);
+		await Bun.sleep(30);
+		await w.stop();
+		expect(recoveries).toBe(3);
+		expect(a.calls).toEqual(["recovered", "claim:note.md"]);
+		expect(w.status().imported).toBe(1);
+	});
+
 	test("keeps a claimed inbox file retryable when document dispatch fails", async () => {
 		const r = await root();
 		const a = admission();

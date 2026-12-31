@@ -350,6 +350,14 @@ List every supported harness.
 
 One connector status. `404` for an unsupported id.
 
+Each check runs in its own process, and the daemon runs at most two at a time,
+for this route and `GET /api/harnesses` together. Others wait their turn, so
+listing can take longer than one check. Every check has a result within about
+nine seconds, waiting included. A check that waits for more than seven seconds
+does not run. It reports `inspectionStatus: "unavailable"` and health
+`unknown`, with a message that starts with `Not checked`. Repair and
+reinitialize return `503` with that message.
+
 ### POST /api/harnesses/:id/connect
 
 Install Signet's integration for a harness. Requires `admin`. Takes no body.

@@ -1,6 +1,7 @@
 import {
 	attempt,
 	type DaemonHealthState,
+	daemonOutputLogs,
 	describeDaemonPhase,
 	type LiveDaemonHealthState,
 	probeDaemonHealth,
@@ -30,7 +31,6 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { createServer, connect } from "node:net";
-import { homedir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import chalk from "chalk";
@@ -1867,15 +1867,6 @@ export function macOSLaunchAgentAttributionNotice(
 export { LAUNCHD_DAEMON_LABEL } from "@signet/core";
 
 export { launchdDaemonLabel, launchdDaemonLegacyPlistPath, launchdDaemonPlistPath } from "@signet/core";
-export function daemonStartupLogPath(
-	agentsDir: string,
-	platform: NodeJS.Platform = process.platform,
-	home: string = homedir(),
-): string {
-	if (platform === "darwin")
-		return join(home, "Library", "Logs", "Signet", `${launchdDaemonLabel(agentsDir)}.startup.log`);
-	return join(resolveWorkspaceLayout(agentsDir).runtime, "logs", "startup.log");
-}
 
 interface LaunchdDaemonLoadDeps {
 	readonly platform?: NodeJS.Platform;
@@ -2060,7 +2051,7 @@ export async function startDaemon(
 		console.warn(chalk.yellow(`  Note: ${attributionNotice}`));
 	}
 
-	const startupLogPath = daemonStartupLogPath(agentsDir);
+	const startupLogPath = daemonOutputLogs(agentsDir).startup;
 	mkdirSync(dirname(startupLogPath), { recursive: true });
 	const systemdUnitName = `signet-daemon-${process.pid}`;
 	const attemptStartedAt = Date.now();
@@ -2293,7 +2284,7 @@ export async function startDaemon(
 				process.platform === "linux" ? systemdUnitName : undefined,
 			);
 		const diagnostics = readDaemonStartFailureDiagnostics({
-			startupLogPath: existsSync(startupLogPath) ? startupLogPath : daemonStartupLogPath(agentsDir),
+			startupLogPath: existsSync(startupLogPath) ? startupLogPath : daemonOutputLogs(agentsDir).startup,
 			systemdUnitName: process.platform === "linux" ? systemdUnitName : undefined,
 			failureKind: processExitedDuringStart ? "process-exited" : "deadline",
 			startupDeadlineMs,

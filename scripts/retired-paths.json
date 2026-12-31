@@ -1303,5 +1303,10 @@
 		"path": "platform/daemon/src/recall/temporal/expand.ts",
 		"reason": "Temporal expansion runs in the native content.read operation summary_expand; the synchronous TypeScript copy had no production caller.",
 		"retiredIn": "2026-12-29"
+	},
+	{
+		"path": "platform/daemon/src/runtime/service/single-instance-lock.ts",
+		"reason": "The startup lock is native (signet-core-sqlite startup_lock.rs, taken through platform/daemon/src/workspace/startup-lock.ts), so Node can take it and Windows holds no file open.",
+		"retiredIn": "2026-12-30"
 	}
 ]

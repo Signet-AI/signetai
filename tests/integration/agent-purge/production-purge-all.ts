@@ -343,12 +343,18 @@ try {
 	if (!process.argv.includes("--restart")) {
 		process.env.SIGNET_PATH = root;
 		process.env.HOME = home;
-		const { initDbAccessorReadOnly, closeDbAccessor } = await import("../../../platform/daemon/src/db/owner/accessor");
+		const { initDbAccessorLite, closeDbAccessor } = await import("../../../platform/daemon/src/db/owner/accessor");
 		const { resumeAgentPurge } = await import("../../../platform/daemon/src/agents/identity/purge-recovery");
-		initDbAccessorReadOnly(path, "builtin:sqlite-vec", { agentsDir: root });
+		const { getDbOwner } = await import("../../../platform/daemon/src/db/owner/runtime");
+		const owner = await getDbOwner(path);
+		await owner.initialize(root);
+		initDbAccessorLite(
+			path,
+			"builtin:sqlite-vec",
+			() => owner.health(),
+			() => owner.retireWrites(),
+		);
 		try {
-			const { getDbOwner } = await import("../../../platform/daemon/src/db/owner/runtime");
-			await (await getDbOwner(path)).initialize(root);
 			await resumeAgentPurge({ agentId: "victim", jobId, generation: 1, cursor: null }, () => false);
 			const read = openConnection(path, { ...options, readonly: true });
 			try {

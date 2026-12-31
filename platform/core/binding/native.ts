@@ -45,6 +45,9 @@ export interface NativeHandle {
 	end(nested: boolean, commit: boolean): void;
 	close(): void;
 }
+export interface StartupLock {
+	release(): void;
+}
 interface Addon {
 	readonly NativeHandle: new (request: Uint8Array) => NativeHandle;
 	latestSchemaVersion(): number;
@@ -54,6 +57,7 @@ interface Addon {
 	migrate(request: Uint8Array): Uint8Array;
 	pure(request: Uint8Array): Uint8Array;
 	openRelativeDescriptor?(parent: number, name: string, flags: number, mode: number): number;
+	acquireStartupLock(directories: readonly string[], create: string | null): StartupLock | null;
 }
 function isAddon(value: unknown): value is Addon {
 	return (
@@ -68,7 +72,9 @@ function isAddon(value: unknown): value is Addon {
 		"migrate" in value &&
 		typeof value.migrate === "function" &&
 		"pure" in value &&
-		typeof value.pure === "function"
+		typeof value.pure === "function" &&
+		"acquireStartupLock" in value &&
+		typeof value.acquireStartupLock === "function"
 	);
 }
 const suffix =

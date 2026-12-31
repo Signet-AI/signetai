@@ -4,18 +4,18 @@ This report is generated from the deterministic migration ledger in `scripts/eve
 
 ## Current inventory
 
-- Exact ledger inventory: 547 sites
+- Exact ledger inventory: 536 sites
 - Synchronous `withWriteTx()` sites: 38
 - Synchronous `withReadDb()` sites: 41
 - Async-named DB sites: 99
 - Async-named ON-PARENT DB sites: 98
 - Async-named OFF-PARENT DB sites: 1
-- Synchronous filesystem/process sites: 369
+- Synchronous filesystem/process sites: 358
 - Compile-visible legacy DB sites remaining: 79
   - `withWriteTx`: 38
   - `withReadDb`: 41
 
-The 547-site inventory excludes test, benchmark, generated, and `__tests__` fixtures and includes every synchronous filesystem, process, and database call, including async-named DB callbacks. The 38 synchronous writes, 41 synchronous reads, and 99 async-named DB sites are the complete database-call inventory; 79 compatibility DB operations remain transitional callers for the later migration phase. The async-named DB counts above separate the 98 ON-PARENT callbacks from the 1 OFF-PARENT callbacks. Those compatibility calls are marked with `@ts-expect-error LEGACY_SYNC_DB_ACCESS`, so the compiler reports every remaining site without forcing this phase to migrate them.
+The 536-site inventory excludes test, benchmark, generated, and `__tests__` fixtures and includes every synchronous filesystem, process, and database call, including async-named DB callbacks. The 38 synchronous writes, 41 synchronous reads, and 99 async-named DB sites are the complete database-call inventory; 79 compatibility DB operations remain transitional callers for the later migration phase. The async-named DB counts above separate the 98 ON-PARENT callbacks from the 1 OFF-PARENT callbacks. Those compatibility calls are marked with `@ts-expect-error LEGACY_SYNC_DB_ACCESS`, so the compiler reports every remaining site without forcing this phase to migrate them.
 
 ## Execution-home inventory
 
@@ -58,7 +58,7 @@ The classifier follows execution home, not API spelling. A direct accessor callb
 - `db/maintenance/yielding-writes.ts:62` (withWriteTxAsync)
 - `db/maintenance/yielding-writes.ts:69` (withWriteTx)
 - `db/maintenance/yielding-writes.ts:92` (withReadDb)
-- `db/owner/accessor.ts:2735` (withWriteTxAsync)
+- `db/owner/accessor.ts:2683` (withWriteTxAsync)
 - `db:dreaming.operations.cite-evidence.read` (withReadDb)
 - `db:dreaming.operations.duplicate-group.read` (withReadDb)
 - `db:dreaming.operations.entity-name.read` (withReadDb)

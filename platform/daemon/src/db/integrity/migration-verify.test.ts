@@ -20,7 +20,7 @@ import {
 	registerParkedMigrationReverify,
 	reverifyParkedMigration,
 } from "./migration-verify";
-import { pendingMigrationBackupPath, pruneMigrationBackupsAfterIntegrity } from "../owner/accessor";
+import { pendingMigrationBackupPath, releaseMigrationBackups } from "../owner/accessor";
 import type { DbOwnerClient } from "../owner/client";
 import { createDbOwnerClient, DbOwnerAdmissionError, DbOwnerDeadlineError } from "../owner/client";
 import { DB_OWNER_MAX_MAINTENANCE_DEADLINE_MS } from "../owner/protocol";
@@ -41,6 +41,7 @@ import {
 	readMigrationVerifyCheckpoint,
 	resolveParkedMigrationVerify,
 	type MigrationVerifyCheckpoint,
+	markMigrationVerifyTerminal,
 } from "./incremental";
 
 const owner = {} as DbOwnerClient;
@@ -701,7 +702,7 @@ async function registerFixture(
 		owner,
 		pendingBackupPath: () => pendingMigrationBackupPath(fixture.dbPath),
 		databaseSizeBytes: async () => statSync(fixture.dbPath).size,
-		pruneBackup: (backupPath) => pruneMigrationBackupsAfterIntegrity(fixture.dbPath, undefined, backupPath),
+		pruneBackup: (backupPath) => releaseMigrationBackups(fixture.dbPath, backupPath),
 		publishStatus: (state, _messages, guidance) => fixture.published.push({ state, guidance }),
 		armWriteBlock: () => fixture.writeBlocks.push(1),
 		resetGlobalLatch: () => fixture.latches.push(1),
@@ -819,9 +820,10 @@ describe("manual verification of a parked migration checkpoint", () => {
 					pendingBackupPath: () => pendingMigrationBackupPath(fixture.dbPath),
 					databaseSizeBytes: async () => statSync(fixture.dbPath).size,
 					pruneBackup: (backup) => {
-						pruneMigrationBackupsAfterIntegrity(fixture.dbPath, undefined, backup);
+						const released = releaseMigrationBackups(fixture.dbPath, backup);
 						if (newer && !cleanupRetry)
 							updateDatabaseIntegrityStatus({ ...progress, unverifiedIndexes: ["new_index"] });
+						return released;
 					},
 					publishStatus: (state, messages) => publishDatabaseIntegrityStatus(state, messages),
 					resetGlobalLatch: resetGlobalIntegrityLatch,
@@ -895,8 +897,11 @@ describe("manual verification of a parked migration checkpoint", () => {
 			["running", "not_parked"],
 			[MIGRATION_VERIFY_FAILED_STATUS, "failed_terminal"],
 		] as const) {
-			const fixture = parkedFixture({ status });
+			const failed = status === MIGRATION_VERIFY_FAILED_STATUS;
+			const fixture = parkedFixture({ status: failed ? null : status });
 			await registerFixture(fixture);
+			if (status === MIGRATION_VERIFY_FAILED_STATUS)
+				await markMigrationVerifyTerminal(fixture.owner, status, fixture.key);
 			await expect(reverifyParkedMigration({ actor: "operator", reason: "r" })).rejects.toBeInstanceOf(
 				ParkedMigrationReverifyRefused,
 			);
@@ -975,7 +980,7 @@ describe("manual verification of a parked migration checkpoint", () => {
 			}),
 			pendingBackupPath: () => pendingMigrationBackupPath(fixture.dbPath),
 			databaseSizeBytes: async () => statSync(fixture.dbPath).size,
-			pruneBackup: (backup) => pruneMigrationBackupsAfterIntegrity(fixture.dbPath, undefined, backup),
+			pruneBackup: (backup) => releaseMigrationBackups(fixture.dbPath, backup),
 			resweep: () => {
 				resweeps++;
 			},
@@ -1007,7 +1012,7 @@ describe("manual verification of a parked migration checkpoint", () => {
 			}),
 			pendingBackupPath: () => pendingMigrationBackupPath(fixture.dbPath),
 			databaseSizeBytes: async () => statSync(fixture.dbPath).size,
-			pruneBackup: () => {},
+			pruneBackup: () => [],
 			resweep: () => {
 				resweeps++;
 			},

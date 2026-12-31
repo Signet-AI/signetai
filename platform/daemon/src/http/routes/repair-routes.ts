@@ -1,6 +1,5 @@
-import { spawnHidden } from "@signet/core";
+import type { spawnHidden } from "@signet/core";
 import type { Context, Hono } from "hono";
-import { requestDaemonLifecycle } from "../../runtime/shutdown/lifecycle";
 import { resolveDaemonAgentId } from "../../agents/identity/agent-id";
 import {
 	MAX_REVERIFY_REASON_BYTES,
@@ -55,10 +54,10 @@ import { decodeBody } from "../server/request-body";
 import { json, respondInvalid, respondRepair } from "../server/outcome";
 import { resolveScopedAgent } from "../server/request-scope";
 import { isolationPrincipal } from "../../auth/principal";
-import { openBoundedSse } from "../server/sse-stream.js";
-import { which } from "../../runtime/service/which.js";
+import type { which } from "../../runtime/service/which.js";
 import { purgeBackgroundSessions } from "../../transcripts/recovery/background-run-repair";
 import { AGENTS_DIR, authConfig, repairLimiter } from "./state.js";
+import { registerTroubleshootRoutes } from "./troubleshoot-routes";
 import { resolveOperationalActor } from "./utils";
 
 function resolveRepairContext(c: Context): RepairContext {
@@ -152,8 +151,6 @@ export function registerRepairRoutes(
 ): void {
 	const effectiveAuthConfig = deps.authConfig ?? authConfig;
 	const resolveMemoryConfig = deps.loadMemoryConfig ?? loadMemoryConfig;
-	const resolveExecutable = deps.resolveExecutable ?? which;
-	const spawnCommand = deps.spawnCommand ?? spawnHidden;
 	const accessor = (): DbAccessor => deps.getDbAccessor?.() ?? getDbAccessor();
 	const scopedAgent = (c: Context, body: AgentBody) =>
 		resolveScopedAgent(
@@ -644,21 +641,6 @@ export function registerRepairRoutes(
 		return json(c, { forgotten, requested: ids.length, skipped: ids.length - forgotten });
 	});
 
-	const TROUBLESHOOT_COMMANDS: Record<string, readonly [string, ReadonlyArray<string>]> = {
-		status: ["signet", ["status"]],
-		"daemon-status": ["signet", ["daemon", "status"]],
-		"daemon-logs": ["signet", ["daemon", "logs", "--lines", "50"]],
-		"embed-audit": ["signet", ["embed", "audit"]],
-		"embed-backfill": ["signet", ["embed", "backfill"]],
-		sync: ["signet", ["sync"]],
-		"recall-test": ["signet", ["recall", "test query"]],
-		"skill-list": ["signet", ["skill", "list"]],
-		"secret-list": ["signet", ["secret", "list"]],
-		"daemon-stop": ["signet", ["daemon", "stop"]],
-		"daemon-restart": ["signet", ["daemon", "restart"]],
-		update: ["signet", ["update", "install"]],
-	};
-
 	app.post("/api/repair/migration-verify", async (c) => {
 		const body = await decodeBody(c, "MigrationVerifyBody");
 		const context = resolveRepairContext(c);
@@ -705,194 +687,5 @@ export function registerRepairRoutes(
 		return json(c, result);
 	});
 
-	app.get("/api/troubleshoot/commands", (c) => {
-		return c.json({
-			commands: Object.entries(TROUBLESHOOT_COMMANDS).map(([key, [bin, args]]) => ({
-				key,
-				display: `${bin} ${args.join(" ")}`,
-			})),
-		});
-	});
-
-	app.post("/api/troubleshoot/exec", async (c) => {
-		const { key } = await decodeBody(c, "TroubleshootExecBody");
-
-		const cmd = TROUBLESHOOT_COMMANDS[key];
-		if (!cmd) {
-			return c.json({ error: `Unknown command: ${key}` }, 400);
-		}
-
-		if (key === "daemon-stop" || key === "daemon-restart") {
-			const action = key === "daemon-stop" ? "stop" : "restart";
-			const lifecycle = openBoundedSse({
-				requestSignal: c.req.raw.signal,
-				onStart(producer) {
-					if (producer.signal.aborted) return;
-					producer.write({ type: "started", key, command: `signet daemon ${action}` });
-					void requestDaemonLifecycle(action, `troubleshoot:${action}`)
-						.then(({ mode }) => {
-							producer.write({ type: "accepted", action, mode, pid: process.pid });
-							if (action === "stop")
-								producer.write({
-									type: "stdout",
-									data: "Stop accepted. The daemon is shutting down and the dashboard will lose connection.\n",
-								});
-						})
-						.catch((error: unknown) => {
-							producer.write({ type: "error", message: error instanceof Error ? error.message : String(error) });
-						})
-						.finally(() => producer.close());
-				},
-			});
-
-			return lifecycle.response;
-		}
-
-		const [bin, args] = cmd;
-		const resolved = resolveExecutable(bin);
-		if (!resolved) {
-			return c.json({ error: `Binary not found: ${bin}` }, 500);
-		}
-
-		const { CLAUDECODE: _cc, SIGNET_NO_HOOKS: _, ...baseEnv } = process.env;
-
-		const stream = openBoundedSse({
-			requestSignal: c.req.raw.signal,
-			highWaterMarkBytes: 512 * 1024,
-			maxFrameBytes: 256 * 1024,
-			onStart(producer) {
-				if (producer.signal.aborted) return;
-				const child = spawnCommand(resolved, args as string[], {
-					stdio: "pipe",
-					env: { ...baseEnv, SIGNET_NO_HOOKS: "1", FORCE_COLOR: "0" } as NodeJS.ProcessEnv,
-				});
-				let killTimer: ReturnType<typeof setTimeout> | undefined;
-				let forceKillTimer: ReturnType<typeof setTimeout> | undefined;
-				let childFinished = false;
-				let outputPaused = false;
-				let flushingOutput = false;
-				let terminalEvent:
-					| { readonly type: "exit"; readonly code: number }
-					| { readonly type: "error"; readonly message: string }
-					| undefined;
-				const outputFrameChars = 32 * 1024;
-				const outputPauseBytes = 128 * 1024;
-				const outputResumeBytes = 64 * 1024;
-				const pendingOutput: { readonly type: "stdout" | "stderr"; readonly data: string; offset: number }[] = [];
-
-				const clearTimers = (): void => {
-					if (killTimer) clearTimeout(killTimer);
-					if (forceKillTimer) clearTimeout(forceKillTimer);
-					killTimer = undefined;
-					forceKillTimer = undefined;
-				};
-				const terminateChild = (): void => {
-					if (killTimer) clearTimeout(killTimer);
-					killTimer = undefined;
-					child.stdout?.pause();
-					child.stderr?.pause();
-					if (childFinished || child.pid === undefined || child.exitCode !== null || child.killed) return;
-					try {
-						child.kill("SIGTERM");
-					} catch {}
-					forceKillTimer = setTimeout(() => {
-						if (childFinished || child.exitCode !== null) return;
-						try {
-							child.kill("SIGKILL");
-						} catch {}
-					}, 5_000);
-					forceKillTimer.unref?.();
-				};
-				producer.addDisposer(terminateChild);
-				producer.addDisposer(clearTimers);
-
-				const pauseOutput = (): void => {
-					if (outputPaused || producer.isClosed) return;
-					outputPaused = true;
-					child.stdout?.pause();
-					child.stderr?.pause();
-				};
-				const finishOutput = (): void => {
-					if (
-						!childFinished ||
-						pendingOutput.length > 0 ||
-						outputPaused ||
-						terminalEvent === undefined ||
-						producer.isClosed
-					)
-						return;
-					producer.write(terminalEvent);
-					producer.close();
-				};
-				const resumeOutput = (): void => {
-					if (outputPaused || pendingOutput.length > 0 || producer.isClosed) return;
-					child.stdout?.resume();
-					child.stderr?.resume();
-				};
-				const flushOutput = (): void => {
-					if (flushingOutput || outputPaused || producer.isClosed) return;
-					flushingOutput = true;
-					try {
-						while (pendingOutput.length > 0 && !outputPaused && !producer.isClosed) {
-							const next = pendingOutput[0];
-							if (!next) break;
-							if (next.offset >= next.data.length) {
-								pendingOutput.shift();
-								continue;
-							}
-							let end = Math.min(next.offset + outputFrameChars, next.data.length);
-							if (end < next.data.length) {
-								const before = next.data.charCodeAt(end - 1);
-								const after = next.data.charCodeAt(end);
-								if (before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff) end -= 1;
-							}
-							const status = producer.write({ type: next.type, data: next.data.slice(next.offset, end) });
-							if (status === "closed" || status === "overflow") break;
-							next.offset = end;
-							if (next.offset >= next.data.length) pendingOutput.shift();
-							if (producer.queuedBytes >= outputPauseBytes) pauseOutput();
-						}
-					} finally {
-						flushingOutput = false;
-					}
-					finishOutput();
-					resumeOutput();
-				};
-				producer.addDrainListener((queuedBytes) => {
-					if (outputPaused && queuedBytes <= outputResumeBytes && !producer.isClosed) {
-						outputPaused = false;
-						flushOutput();
-					}
-				});
-
-				const writeOutput = (type: "stdout" | "stderr", chunk: Buffer): void => {
-					if (producer.isClosed) return;
-					pendingOutput.push({ type, data: chunk.toString("utf-8"), offset: 0 });
-					flushOutput();
-				};
-
-				child.stdout?.on("data", (chunk: Buffer) => writeOutput("stdout", chunk));
-				child.stderr?.on("data", (chunk: Buffer) => writeOutput("stderr", chunk));
-				producer.write({ type: "started", key, command: `${bin} ${args.join(" ")}` });
-
-				killTimer = setTimeout(() => {
-					terminateChild();
-				}, 60_000);
-				killTimer.unref?.();
-
-				const finishChild = (event: NonNullable<typeof terminalEvent>): void => {
-					if (childFinished) return;
-					childFinished = true;
-					terminalEvent = event;
-					clearTimers();
-					flushOutput();
-				};
-
-				child.on("close", (code) => finishChild({ type: "exit", code: code ?? 1 }));
-				child.on("error", (error) => finishChild({ type: "error", message: error.message }));
-			},
-		});
-
-		return stream.response;
-	});
+	registerTroubleshootRoutes(app, deps);
 }

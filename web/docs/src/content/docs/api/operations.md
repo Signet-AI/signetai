@@ -955,13 +955,13 @@ The check can take up to 15 minutes on a large database, and other database
 work waits for it.
 
 **Response**:
-`{ status, checkpointKey, checkpointStatus, backup, messages, elapsedMs,
+`{ status, checkpointKey, checkpointStatus, backup, releasedBackups, resultStored, messages, elapsedMs,
 attemptDeadlineMs, auditId, migrationBackupPending, ftsStartupRecovery,
 outcome, success }`. Refusals give `error`, `reason`, `outcome`, and `success: false`.
 
 | Status | Meaning |
 |---|---|
-| `200` | `status: "pass"`. The database is verified and that backup is deleted. `migrationBackupPending: true` means another backup still needs verification. |
+| `200` | `status: "pass"`. The database is verified and the backups named in `releasedBackups` are deleted. `migrationBackupPending: true` means another backup still needs verification. |
 | `422` | `status: "failed"`. The check found corruption. Writes are blocked and the backup is kept. Restore the database from a verified backup. |
 | `503` | `status: "incomplete"` or `reason: "unavailable"`. The check did not finish or could not start; try again. |
 | `404` | `reason: "no_backup"`. No rollback backup is waiting for verification. |
@@ -1042,7 +1042,9 @@ Run one allowed `signet` CLI command and stream its output as server-sent
 events.
 
 **Request body**: `{ "key": "daemon-status" }`. An unknown key returns `400`;
-a missing `signet` executable returns `500`.
+a missing `signet` executable returns `500`. `embed-backfill`, `sync` and
+`update` each run once at a time; a second request returns `409` until the first
+has ended.
 
 **Events** (JSON in `data`)
 
@@ -1054,12 +1056,29 @@ a missing `signet` executable returns `500`.
 | `exit` | `code` |
 | `error` | `message` |
 
-The command is stopped after 60 seconds. `daemon-stop` and `daemon-restart` end
-the stream without `exit`, before the daemon stops.
+Each command either reads or changes something:
 
-For `daemon-restart`, `accepted` means that the running daemon is about to exit
-and a new one takes over. Before that, the new daemon checks whether it can start
-with the current `agent.yaml`. If it cannot, or if the check hangs, the stream
+| Commands | Time limit | Client disconnects |
+|---|---|---|
+| `status`, `daemon-status`, `daemon-logs`, `embed-audit`, `recall-test`, `skill-list`, `secret-list` | 60 seconds | The command is ended. |
+| `embed-backfill`, `sync`, `update` | 20 minutes | The command keeps running to its end or its time limit. You no longer get its output. |
+
+A command that reaches its time limit, or a read command whose client leaves, is
+ended together with the processes it started. On Linux and macOS they get
+`SIGTERM`, then `SIGKILL` after 5 seconds, and so does what a finished command
+leaves running in the background. A process that moved itself to another process
+group is not ended. On Windows the process tree is ended at once, but processes
+whose parent has already exited are not found. After a time limit, the stream
+ends with `error` instead of `exit`, once the command has ended. When the daemon
+exits, commands that still run are ended too.
+
+`daemon-stop` and `daemon-restart` end the stream without `exit`, before the
+daemon stops.
+
+For `daemon-restart`, `accepted` means that the restart is under way: the running
+daemon is about to exit and a new one is started. It does not mean that the new
+one is ready. Before that, the new daemon checks whether it can start with the
+current `agent.yaml`. If it cannot, or if the check hangs, the stream
 ends with `error` and the reason, and the running daemon stays up. A new version
 that exits without an answer, such as one from before this check, is started
 unchecked, and the daemon log says so. A second restart request joins the first.

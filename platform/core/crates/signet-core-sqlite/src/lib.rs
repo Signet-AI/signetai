@@ -7,6 +7,7 @@ mod phrase_counts;
 pub mod policy;
 mod read_fence;
 pub mod snapshot;
+pub mod startup_lock;
 pub mod storage;
 mod tokenizer;
 

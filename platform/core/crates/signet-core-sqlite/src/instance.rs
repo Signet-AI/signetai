@@ -1194,13 +1194,41 @@ impl Instance {
             signet_core::ordering::check_epoch(&mut self.conn, self.epoch)?;
         }
         let start = Instant::now();
-        let outcome =
-            signet_core::migrations::runner::run(&mut self.conn, target, progress, &|| {
-                signet_core::migrations::runner::Instant {
-                    timestamp: now.to_owned(),
-                    monotonic_ms: start.elapsed().as_millis() as i64,
+        use signet_core::migrations::runner::{self, Phase, Progress};
+        use std::cell::{Cell, RefCell};
+        let current = RefCell::new(None::<Progress>);
+        let ticks = Cell::new(0);
+        let report = RefCell::new(progress);
+        let outcome = Sqlite::with_migration_progress(
+            &mut self.conn,
+            || {
+                if let Some(event) = current.borrow_mut().as_mut() {
+                    ticks.set(ticks.get() + 1);
+                    event.completed_operations += 1;
+                    report.borrow_mut()(event.clone());
                 }
-            })?;
+            },
+            |conn| {
+                runner::run(
+                    conn,
+                    target,
+                    &mut |mut event| {
+                        event.completed_operations += ticks.get();
+                        if event.phase == Phase::Complete {
+                            current.replace(None);
+                            ticks.set(0);
+                        } else {
+                            current.replace(Some(event.clone()));
+                        }
+                        report.borrow_mut()(event);
+                    },
+                    &|| runner::Instant {
+                        timestamp: now.to_owned(),
+                        monotonic_ms: start.elapsed().as_millis() as i64,
+                    },
+                )
+            },
+        )?;
         if target.is_none() && self.epoch == 0 {
             policy::install_authority_epoch(&mut self.conn)?;
             self.epoch = signet_core::ordering::acquire_epoch(&mut self.conn, "native", now)?;

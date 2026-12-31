@@ -425,7 +425,6 @@
 		"GET /api/repair/dead-memories": "records",
 		"GET /api/repair/dedup-stats": "records",
 		"GET /api/repair/embedding-gaps": "records",
-		"GET /api/troubleshoot/commands": "records",
 		"POST /api/repair/backfill-hints": "records",
 		"POST /api/repair/backfill-skipped": "records",
 		"POST /api/repair/background-sessions": "records",
@@ -446,7 +445,10 @@
 		"POST /api/repair/relink-entities": "records",
 		"POST /api/repair/requeue-dead": "records",
 		"POST /api/repair/resync-vec": "records",
-		"POST /api/repair/retention-sweep": "records",
+		"POST /api/repair/retention-sweep": "records"
+	},
+	"http/routes/troubleshoot-routes.ts": {
+		"GET /api/troubleshoot/commands": "records",
 		"POST /api/troubleshoot/exec": "host"
 	},
 	"http/routes/secrets-routes.ts": {

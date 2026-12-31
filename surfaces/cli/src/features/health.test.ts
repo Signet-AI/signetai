@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { persistWorkspaceLayout } from "@signet/core";
+import { daemonOutputLogs, persistWorkspaceLayout } from "@signet/core";
 import { openConnection } from "@signet/core-binding";
 import { SignetUnauthorizedError, SignetForbiddenError } from "../../../../libs/sdk/src/errors.js";
 import { createDaemonClient } from "../lib/daemon.js";
@@ -2165,7 +2165,8 @@ describe("daemon lifecycle exit findings (#1148)", () => {
 				root,
 			);
 			const finding = jsonOut.findings.find((f) => f.message.includes("/health is unreachable"));
-			expect(finding?.fix).toContain(join(root, "runtime", "logs", "daemon.err.log"));
+			const { startup, desktopErr } = daemonOutputLogs(root);
+			expect(finding?.fix).toContain(`inspect ${startup} (or ${desktopErr} if the desktop app started it)`);
 			expect(finding?.fix).not.toContain(".daemon");
 		} finally {
 			rmSync(root, { recursive: true, force: true });

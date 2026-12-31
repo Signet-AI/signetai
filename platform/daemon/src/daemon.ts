@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { workspaceLayoutStartup } from "./workspace/layout-startup";
+import { workspaceLayoutStartup, workspaceStartupLock } from "./workspace/layout-startup";
 import { admitDaemonStart } from "./runtime/shutdown/start-admission";
 import type { ListenPlan } from "@signet/core";
 import { stopProjectionWorkers } from "./embeddings/vectors/projection-worker-client";
@@ -57,7 +57,7 @@ import { openRuntimeConfig, reloadRuntimeConfig } from "./config/runtime-config-
 import { pruneAgentRosterProjection } from "./config/runtime-file";
 import { clearAllPresence, reconcileAcpDeliveries } from "./agents/cross-agent/messages";
 import { createIntegritySweepScheduler } from "./db/integrity/sweep-scheduler";
-import { readRetainedMigrationVerifyStatus } from "./db/integrity/migration-startup";
+import { retainedMigrationNeedsOperator } from "./db/integrity/migration-startup";
 import { initializeOperatorRestart, reconcileSupervisedRestart } from "./runtime/operator/restart";
 import {
 	awaitReplacedDaemon,
@@ -85,9 +85,8 @@ import {
 	getDbAccessor,
 	getVectorRuntimeStatus,
 	initDbAccessorLite,
-	initDbAccessorReadOnly,
 	pendingMigrationBackupPath,
-	pruneMigrationBackupsAfterIntegrity,
+	releaseMigrationBackups,
 	setDatabaseIntegrityWritesBlocked,
 	VEC_EMBEDDING_POST_READY_BUDGET_MS,
 } from "./db/owner/accessor";
@@ -143,6 +142,7 @@ import { initFeatureFlags } from "./config/feature-flags";
 import { writeFileIfChangedAsync } from "./sources/providers/filesystem/file-sync";
 import { completeFtsStartupRecovery } from "./db/integrity/fts-startup-recovery";
 import { stopHarnessHealth } from "./harness/health/health";
+import { endProcessTrees } from "./runtime/process/tree";
 import { sweepStaleSessions } from "./http/hooks/hooks";
 import { closeSignetHttpServer, createSignetHttpServer } from "./http/server/server";
 import { workspaceSocketPath } from "@signet/core/local-endpoint";
@@ -167,8 +167,6 @@ import { admitImport, documentOutcome } from "./sources/imports/inbox";
 import { createManualInboxAdmission } from "./sources/imports/manual-inbox-admission";
 import {
 	INTEGRITY_SWEEP_CHECKPOINT_KEY,
-	MIGRATION_VERIFY_FAILED_STATUS,
-	MIGRATION_VERIFY_PARKED_STATUS,
 	nextIncrementalIntegrityRetryDelay,
 	runIncrementalDatabaseIntegrityCheck,
 } from "./db/integrity/incremental";
@@ -199,7 +197,6 @@ import {
 	cancelParkedMigrationReverify,
 	createMigrationVerifySetupRetry,
 	MIGRATION_VERIFY_OPERATOR_GUIDANCE,
-	migrationVerifyCheckpointKey,
 	registerParkedMigrationReverify,
 	runMigrationIntegrityVerifyGate,
 } from "./db/integrity/migration-verify";
@@ -327,7 +324,7 @@ import {
 import { restoreTranscriptBypasses } from "./transcripts/store/lifecycle";
 import { createTtlEvictionHandler } from "./sessions/ttl-finalizer";
 import { createSingleFlightRunner } from "./runtime/concurrency/single-flight-runner";
-import { acquireSingleInstanceLock, releaseSingleInstanceLock } from "./runtime/service/single-instance-lock";
+import { acquireWorkspaceStartupLock } from "./workspace/startup-lock";
 import { cleanupSourceDeletionTombstones } from "./sources/lifecycle/source-removal";
 import { sourceRuns } from "./sources/lifecycle/source-runs";
 import { startSourceSchedule } from "./sources/lifecycle/source-schedule";
@@ -377,7 +374,6 @@ let dbOwnerClient: DbOwnerClient | null = null;
 let dbOwnerMaintenanceHandle: DbOwnerMaintenance | null = null;
 let globalVerifyInFlight = false;
 let migrationIntegrityWritesBlocked = false;
-let migrationWritesDeferred = false;
 let recallDbOwner: DbOwnerClient | null = null;
 let dreamingWorkerHandle: DreamingWorkerHandle | null = null;
 let reflectionWorkerHandle: ReflectionWorkerHandle | null = null;
@@ -401,7 +397,6 @@ let checkpointPruneTimer: ReturnType<typeof setInterval> | undefined;
 
 function armMigrationIntegrityWriteBlock(): void {
 	migrationIntegrityWritesBlocked = true;
-	migrationWritesDeferred = false;
 	process.env.SIGNET_DB_WRITES_BLOCKED = "1";
 	setDatabaseIntegrityWritesBlocked(true);
 	dbOwnerClient?.setWriteBlocked(true);
@@ -415,20 +410,10 @@ function armMigrationIntegrityWriteBlock(): void {
 
 function releaseMigrationIntegrityWriteBlock(): void {
 	migrationIntegrityWritesBlocked = false;
-	migrationWritesDeferred = false;
 	delete process.env.SIGNET_DB_WRITES_BLOCKED;
 	setDatabaseIntegrityWritesBlocked(false);
 	dbOwnerClient?.setWriteBlocked(false);
 	recallDbOwner?.setWriteBlocked(false);
-}
-
-function deferMigrationWriters(): void {
-	migrationIntegrityWritesBlocked = true;
-	migrationWritesDeferred = true;
-	process.env.SIGNET_DB_WRITES_BLOCKED = "1";
-	setDatabaseIntegrityWritesBlocked(true);
-	dbOwnerClient?.setWriteBlocked(true);
-	recallDbOwner?.setWriteBlocked(true);
 }
 
 async function ownerQueuePressure(
@@ -506,12 +491,9 @@ app.use("*", async (c, next) => {
 	if (["GET", "HEAD", "OPTIONS"].includes(c.req.method)) return await next();
 	if (!migrationIntegrityWritesBlocked) return await next();
 	const databaseIntegrity = getDatabaseIntegrityStatus();
-	const error = migrationWritesDeferred
-		? "Writes are blocked: upgrade deferred pending prior-generation verification; restart completes it"
-		: new DatabaseIntegrityCorruptError().message;
 	return c.json(
 		{
-			error,
+			error: new DatabaseIntegrityCorruptError().message,
 			repairGuidance: databaseIntegrity.repairGuidance,
 		},
 		503,
@@ -1955,7 +1937,7 @@ async function cleanup() {
 	transcriptCaptureWorkerHandle = null;
 	const captureWorkerStop = captureWorker?.stop() ?? Promise.resolve();
 	await stopHarnessInstall();
-	await stopHarnessHealth();
+	await Promise.all([stopHarnessHealth(), endProcessTrees()]);
 	logger.info("daemon", "Shutting down");
 
 	if (localEndpoint) {
@@ -2296,24 +2278,21 @@ async function main() {
 		logger.info("daemon", "Workspace upgraded in place to layout v2", workspaceLayoutStartup);
 	if (workspaceLayoutStartup.status === "blocked" || workspaceLayoutStartup.status === "skipped")
 		logger.warn("daemon", "Workspace layout upgrade did not run", workspaceLayoutStartup);
-	let lock: ReturnType<typeof acquireSingleInstanceLock>;
+	let lock = workspaceStartupLock;
 	await awaitReplacedDaemon(process.env, isPidAlive, (ms) => new Promise((resolve) => setTimeout(resolve, ms)));
 	try {
-		lock = acquireSingleInstanceLock(join(DAEMON_DIR, "daemon.lock"));
+		lock ??= acquireWorkspaceStartupLock(AGENTS_DIR);
 	} catch (error) {
-		console.error(`Signet cannot start: ${error instanceof Error ? error.message : String(error)}`);
-		logger.shutdown(false);
-		process.exitCode = 1;
-		return;
+		return refuseStart(error instanceof Error ? error.message : String(error));
 	}
 	if (lock === null) {
-		logger.error("daemon", "Another daemon instance is already running or the lock is unavailable. Exiting.");
+		logger.error("daemon", "Another Signet process is already using this workspace. Exiting.");
 		logger.shutdown(false);
 		process.exitCode = 1;
 		return;
 	}
 	process.on("exit", () => {
-		releaseSingleInstanceLock(lock);
+		lock.release();
 	});
 
 	const previousLifecycle = readDaemonLifecycle(AGENTS_DIR);
@@ -2437,87 +2416,34 @@ async function main() {
 		return { bound: [...listenerAddresses.values()], failed };
 	};
 	if (schemaRefusal !== null) return;
-	const retainedMigrationBackupPath = pendingMigrationBackupPath(MEMORY_DB);
-	let retainedMigrationCorrupt = false;
-	let retainedMigrationStatus: string | null = null;
-	let retainedMigrationReadFailed = false;
-	if (retainedMigrationBackupPath !== null) {
-		try {
-			retainedMigrationStatus = await readRetainedMigrationVerifyStatus(
-				owner,
-				migrationVerifyCheckpointKey(retainedMigrationBackupPath),
-				retainedMigrationBackupPath,
-			);
-			retainedMigrationCorrupt = retainedMigrationStatus === MIGRATION_VERIFY_FAILED_STATUS;
-		} catch (error) {
-			if (refuseFutureSchema(error)) return;
-			retainedMigrationReadFailed = true;
-			logger.warn(
-				"startup-recovery",
-				"Could not read retained migration verification checkpoint before initialization; deferring mutating startup",
-				{ error: error instanceof Error ? error.message : String(error) },
-			);
-		}
-	}
-
-	const initResult =
-		retainedMigrationCorrupt || retainedMigrationReadFailed
-			? null
-			: await owner.initialize(AGENTS_DIR).catch((error: unknown) => {
-					if (!refuseFutureSchema(error)) throw error;
-					return null;
-				});
+	const initResult = await owner.initialize(AGENTS_DIR).catch((error: unknown) => {
+		if (!refuseFutureSchema(error)) throw error;
+		return null;
+	});
 	if (schemaRefusal !== null) return;
 	const initExtensionPath = initResult?.extensionPath ?? getVectorRuntimeStatus().extensionPath ?? "builtin:sqlite-vec";
-	const deferredMigrationVerification = initResult?.deferredMigrationVerification === true;
-	if (retainedMigrationCorrupt) {
-		armMigrationIntegrityWriteBlock();
-		publishDatabaseIntegrityStatus("corrupt", ["global integrity verification previously failed"], owner);
-		initDbAccessorReadOnly(MEMORY_DB, initExtensionPath ?? "", { agentsDir: AGENTS_DIR });
-		logger.error(
-			"startup-recovery",
-			"Retained migration verification confirmed database corruption; startup writes disabled before initialization",
-		);
-	} else if (retainedMigrationReadFailed) {
-		deferMigrationWriters();
-		publishDatabaseIntegrityStatus("degraded", ["degraded:integrity-unverified"], owner);
-		initDbAccessorReadOnly(MEMORY_DB, initExtensionPath ?? "", { agentsDir: AGENTS_DIR });
-		logger.warn(
-			"startup-recovery",
-			"Retained migration verification could not be read; serving reads with writes blocked until verification recovers",
-		);
-	} else if (deferredMigrationVerification) {
-		deferMigrationWriters();
+	initDbAccessorLite(
+		MEMORY_DB,
+		initExtensionPath ?? "",
+		() => owner.health(),
+		() => owner.retireWrites(),
+	);
+	releaseMigrationIntegrityWriteBlock();
+	const retainedBackupPath = pendingMigrationBackupPath(MEMORY_DB);
+	if (
+		retainedBackupPath !== null &&
+		(await retainedMigrationNeedsOperator(owner, retainedBackupPath, (error) =>
+			logger.warn("startup-recovery", "Could not read the stored migration check state", {
+				error: error instanceof Error ? error.message : String(error),
+			}),
+		))
+	)
 		publishDatabaseIntegrityStatus(
 			"degraded",
-			["upgrade deferred pending prior-generation verification; restart completes it"],
+			["degraded:integrity-unverified", MIGRATION_VERIFY_OPERATOR_GUIDANCE],
 			owner,
+			MIGRATION_VERIFY_OPERATOR_GUIDANCE,
 		);
-		initDbAccessorReadOnly(MEMORY_DB, initExtensionPath ?? "", { agentsDir: AGENTS_DIR });
-		logger.warn(
-			"startup-recovery",
-			"Prior-generation migration verification is still running; serving reads with writes blocked until restart",
-		);
-	} else {
-		initDbAccessorLite(
-			MEMORY_DB,
-			initExtensionPath ?? "",
-			() => owner.health(),
-			() => owner.retireWrites(),
-		);
-		releaseMigrationIntegrityWriteBlock();
-		if (retainedMigrationStatus === MIGRATION_VERIFY_PARKED_STATUS || retainedMigrationReadFailed) {
-			const parked = retainedMigrationStatus === MIGRATION_VERIFY_PARKED_STATUS;
-			publishDatabaseIntegrityStatus(
-				"degraded",
-				parked
-					? ["degraded:integrity-unverified", MIGRATION_VERIFY_OPERATOR_GUIDANCE]
-					: ["degraded:integrity-unverified"],
-				owner,
-				parked ? MIGRATION_VERIFY_OPERATOR_GUIDANCE : null,
-			);
-		}
-	}
 	const pendingVecBackfillFromInitialization = initResult?.pendingVecBackfill === true;
 
 	setSessionClaimStore(createSessionClaimStore(getDbAccessor()));
@@ -3000,7 +2926,6 @@ async function main() {
 				}
 			});
 		}
-		let retainedCorruptMaintenanceLogged = false;
 		const registerManualMigrationVerify = (onStart?: () => void, onSettle?: () => void, resweep?: () => void): void => {
 			const owner = dbOwnerClient;
 			if (owner === null) return;
@@ -3008,7 +2933,7 @@ async function main() {
 				owner,
 				pendingBackupPath: () => pendingMigrationBackupPath(MEMORY_DB),
 				databaseSizeBytes: async () => (await statAsync(MEMORY_DB)).size,
-				pruneBackup: (backupPath) => pruneMigrationBackupsAfterIntegrity(MEMORY_DB, undefined, backupPath),
+				pruneBackup: (backupPath) => releaseMigrationBackups(MEMORY_DB, backupPath),
 				publishStatus: (state, messages, guidance) =>
 					publishDatabaseIntegrityStatus(state, messages, owner, guidance ?? null),
 				armWriteBlock: armMigrationIntegrityWriteBlock,
@@ -3020,19 +2945,6 @@ async function main() {
 			});
 		};
 		deferredRuntimeScheduler.scheduleIntegrity(async (): Promise<void> => {
-			if (retainedMigrationCorrupt) {
-				registerManualMigrationVerify();
-				if (!retainedCorruptMaintenanceLogged) {
-					retainedCorruptMaintenanceLogged = true;
-					logger.warn(
-						"startup-recovery",
-						"Skipping all mutating post-ready maintenance because database corruption is retained",
-					);
-				}
-				deferredRuntimeGate.completeVerifiedIntegrity(false);
-				deferredRuntimeGate.completeIntegrity();
-				return;
-			}
 			logFdSnapshot("server-ready");
 			writeDaemonLifecycle(AGENTS_DIR, buildLifecycleRecord("running"));
 			const owner = dbOwnerClient;
@@ -3073,16 +2985,6 @@ async function main() {
 				},
 			});
 			const scheduleIntegritySlice = (): void => {
-				if (retainedMigrationCorrupt) {
-					if (!retainedCorruptMaintenanceLogged) {
-						retainedCorruptMaintenanceLogged = true;
-						logger.warn(
-							"startup-recovery",
-							"Skipping incremental integrity maintenance because database corruption is retained",
-						);
-					}
-					return;
-				}
 				integritySweep.request();
 			};
 			let scheduledVerifyRuntimeGateReleased = false;
@@ -3119,7 +3021,7 @@ async function main() {
 					owner,
 					backupPath: migrationBackupPath,
 					databaseSizeBytes: currentDatabaseSizeBytes,
-					pruneBackup: () => pruneMigrationBackupsAfterIntegrity(MEMORY_DB, undefined, migrationBackupPath),
+					pruneBackup: () => releaseMigrationBackups(MEMORY_DB, migrationBackupPath),
 					publishStatus: publishMigrationVerifyStatus,
 					armWriteBlock: armMigrationIntegrityWriteBlock,
 					resetGlobalLatch: resetGlobalIntegrityLatch,
@@ -3159,17 +3061,7 @@ async function main() {
 								releaseVerifyLatch();
 							},
 						});
-						if (result.phase === "pass") {
-							if (deferredMigrationVerification || migrationWritesDeferred) {
-								logger.info(
-									"startup-recovery",
-									"Migration verification passed; scheduling graceful restart before admitting migration",
-								);
-								setTimeout(() => {
-									requestShutdown("migration-verify-complete-restart", 0, undefined, false);
-								}, 0);
-							}
-						} else if (result.phase === "parked" || result.phase === "failed" || result.phase === "terminal") {
+						if (result.phase === "parked" || result.phase === "failed" || result.phase === "terminal") {
 							logger.warn("startup-recovery", "Migration verification retained the rollback backup; VACUUM deferred", {
 								phase: result.phase,
 							});
@@ -3193,17 +3085,6 @@ async function main() {
 			}
 
 			runIntegritySlice = async () => {
-				if (retainedMigrationCorrupt) {
-					if (!retainedCorruptMaintenanceLogged) {
-						retainedCorruptMaintenanceLogged = true;
-						logger.warn(
-							"startup-recovery",
-							"Skipping incremental integrity maintenance because database corruption is retained",
-						);
-					}
-					deferredRuntimeGate.completeVerifiedIntegrity(false);
-					return null;
-				}
 				let nextDelayMs: number | null = null;
 				const result = await runIncrementalDatabaseIntegrityCheck({
 					owner,

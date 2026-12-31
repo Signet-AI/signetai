@@ -206,6 +206,37 @@ fn admit(fence: Option<&ReadFence>, statement: &Statement<'_>) -> Result<()> {
     Ok(())
 }
 
+fn with_progress_hook<F: FnMut() -> bool, T>(
+    connection: &mut signet_core::compartment_cache::CompartmentConnection<Sqlite>,
+    steps: i32,
+    callback: &mut F,
+    run: impl FnOnce(&mut dyn Connection) -> Result<T>,
+) -> Result<T> {
+    use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+    use std::sync::atomic::AtomicPtr;
+
+    let slot = Arc::new(AtomicPtr::new(std::ptr::from_mut(callback).cast::<()>()));
+    let registered = slot.clone();
+    connection
+        .inner()
+        .db
+        .progress_handler(
+            steps,
+            Some(move || {
+                let callback = registered.load(Relaxed).cast::<F>();
+                !callback.is_null() && unsafe { (&mut *callback)() }
+            }),
+        )
+        .map_err(sqlite_error)?;
+    let result = catch_unwind(AssertUnwindSafe(|| run(connection)));
+    slot.store(std::ptr::null_mut(), Relaxed);
+    let restored = connection.inner().install_progress_handler();
+    match result {
+        Ok(result) => result.and_then(|value| restored.map(|()| value)),
+        Err(panic) => resume_unwind(panic),
+    }
+}
+
 pub struct Sqlite {
     cursors: HashMap<u64, Cursor>,
     retained: HashMap<u64, Statement<'static>>,
@@ -840,13 +871,27 @@ impl Sqlite {
         Ok(if statement.is_null() { 0 } else { length })
     }
 
-    fn install_progress_handler(&self) -> Result<()> {
-        if self.budgets.is_empty() && !self.guarding_maintenance {
-            return self
-                .db
-                .progress_handler(0, None::<fn() -> bool>)
-                .map_err(sqlite_error);
-        }
+    pub(crate) fn with_migration_progress<T>(
+        connection: &mut signet_core::compartment_cache::CompartmentConnection<Self>,
+        mut report: impl FnMut(),
+        run: impl FnOnce(&mut dyn Connection) -> Result<T>,
+    ) -> Result<T> {
+        let (steps, mut maintenance) = connection.inner().maintenance_progress();
+        let mut last = std::time::Instant::now();
+        let mut callback = || {
+            if maintenance() {
+                return true;
+            }
+            if last.elapsed() >= Duration::from_secs(1) {
+                last = std::time::Instant::now();
+                report();
+            }
+            false
+        };
+        with_progress_hook(connection, steps, &mut callback, run)
+    }
+
+    fn maintenance_progress(&self) -> (i32, impl FnMut() -> bool + use<>) {
         let scopes = self.budgets.clone();
         let guarded = self.guarding_maintenance;
         let owner = self.owner.clone();
@@ -855,27 +900,31 @@ impl Sqlite {
         } else {
             WORK_UNIT_STEPS
         };
-        let ticks = std::sync::atomic::AtomicU64::new(0);
+        let mut ticks: u64 = 0;
+        (steps as i32, move || {
+            let mut interrupted = false;
+            for scope in &scopes {
+                scope.work.fetch_add(1, Relaxed);
+                interrupted |= scope.check().is_err();
+            }
+            if guarded && (scopes.is_empty() || ticks.is_multiple_of(PARENT_CHECK_INTERVAL)) {
+                interrupted |= owner.check().is_err();
+            }
+            ticks = ticks.wrapping_add(1);
+            interrupted
+        })
+    }
+
+    fn install_progress_handler(&self) -> Result<()> {
+        if self.budgets.is_empty() && !self.guarding_maintenance {
+            return self
+                .db
+                .progress_handler(0, None::<fn() -> bool>)
+                .map_err(sqlite_error);
+        }
+        let (steps, callback) = self.maintenance_progress();
         self.db
-            .progress_handler(
-                steps as i32,
-                Some(move || {
-                    let mut interrupted = false;
-                    for scope in &scopes {
-                        scope.work.fetch_add(1, Relaxed);
-                        interrupted |= scope.check().is_err();
-                    }
-                    if guarded
-                        && (scopes.is_empty()
-                            || ticks
-                                .fetch_add(1, Relaxed)
-                                .is_multiple_of(PARENT_CHECK_INTERVAL))
-                    {
-                        interrupted |= owner.check().is_err();
-                    }
-                    interrupted
-                }),
-            )
+            .progress_handler(steps, Some(callback))
             .map_err(sqlite_error)
     }
 

@@ -304,7 +304,7 @@ describe("daemon status contract", () => {
 
 	it("keeps the real HTTP listener responsive during an active DB-owner VACUUM window", async () => {
 		const { createDbOwnerClient } = await import("./db/owner/client");
-		const { closeDbAccessor, initDbAccessorReadOnly } = await import("./db/owner/accessor");
+		const { closeDbAccessor, initDbAccessorLite } = await import("./db/owner/accessor");
 		await closeDbAccessor();
 		const dbPath = join(dir, "memory", "memories.db");
 		const legacy = new Database(dbPath);
@@ -324,7 +324,12 @@ describe("daemon status contract", () => {
 			await owner.initialize(dir);
 			const { registerDbOwnerClient } = await import("./db/owner/runtime");
 			await registerDbOwnerClient(dbPath, owner);
-			initDbAccessorReadOnly(dbPath, "builtin:sqlite-vec", { agentsDir: dir });
+			initDbAccessorLite(
+				dbPath,
+				"builtin:sqlite-vec",
+				() => owner.health(),
+				() => {},
+			);
 			const job = owner.submit(
 				{ kind: "vacuum_conversion" },
 				{ operation: "db.vacuum_conversion", lane: "maintenance", deadlineMs: 10_000, estimatedWorkUnits: 1 },

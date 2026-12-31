@@ -4,7 +4,9 @@ import {
 	type SignetInstallationReport,
 	type SchemaType,
 	detectSignetInstallations,
+	attempt,
 	attemptAsync,
+	daemonOutputLogs,
 	getMissingIdentityFiles,
 	hasValidIdentity,
 	inactivePackageManagerInstallations,
@@ -886,6 +888,11 @@ function daemonLogDirHint(basePath: string): string {
 	}
 }
 
+function daemonOutputHint(basePath: string): string {
+	const logs = attempt(() => daemonOutputLogs(basePath));
+	return logs ? `${logs.startup} (or ${logs.desktopErr} if the desktop app started it)` : "the daemon startup log";
+}
+
 function addDaemonProbeFindings(report: StatusReport, findings: DoctorFinding[]): void {
 	const probe = report.daemon.probe;
 	if (!probe || probe.status === "healthy") return;
@@ -904,7 +911,7 @@ function addDaemonProbeFindings(report: StatusReport, findings: DoctorFinding[])
 		findings.push({
 			level: "error",
 			message: "Daemon is alive but its database owner failed to start.",
-			fix: `Inspect ${join(logDir, "daemon.err.log")}, then run \`signet daemon restart\`.`,
+			fix: `Inspect ${daemonOutputHint(report.basePath)}, then run \`signet daemon restart\`.`,
 		});
 		return;
 	}
@@ -913,7 +920,7 @@ function addDaemonProbeFindings(report: StatusReport, findings: DoctorFinding[])
 		findings.push({
 			level: "error",
 			message: "Daemon port is listening, but /health is unreachable.",
-			fix: `Run \`signet daemon restart\`; if it recurs, inspect ${join(logDir, "daemon.err.log")}.`,
+			fix: `Run \`signet daemon restart\`; if it recurs, inspect ${daemonOutputHint(report.basePath)}.`,
 		});
 		return;
 	}

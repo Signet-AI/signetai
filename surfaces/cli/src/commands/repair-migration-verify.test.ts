@@ -91,7 +91,7 @@ describe("signet repair migration-verify", () => {
 		expect(printed).not.toContain("Restart the daemon");
 	});
 
-	it("exits 1 and keeps the parked state visible when the check does not finish", async () => {
+	it("exits 1 and says that the backups are kept when the check does not finish", async () => {
 		await run({
 			ok: false,
 			reason: "http",
@@ -99,7 +99,34 @@ describe("signet repair migration-verify", () => {
 			body: { status: "incomplete", outcome: { status: "unavailable" } },
 		});
 		expect(process.exitCode).toBe(1);
-		expect(lines.join("\n")).toContain("stays parked");
+		expect(lines.join("\n")).toContain("rollback backups are kept");
+	});
+
+	it("names the kept backups and what to do about them", async () => {
+		await run({
+			ok: true,
+			data: {
+				status: "pass",
+				backup: "signet.db.bak-v203-2",
+				releasedBackups: [],
+				keptBackups: ["signet.db.bak-v203-2", "signet.db.bak-v171-1"],
+				outcome: { status: "completed" },
+				migrationBackupPending: true,
+			},
+		});
+		const printed = lines.join("\n");
+		expect(process.exitCode).toBe(0);
+		expect(printed).toContain("No rollback backup was deleted");
+		expect(printed).toContain("Kept: signet.db.bak-v203-2, signet.db.bak-v171-1");
+		expect(printed).toContain("to another disk");
+		expect(printed).not.toContain("pruned");
+	});
+
+	it("warns against a start when a failed result could not be stored", async () => {
+		const body = { status: "failed", resultStored: false, outcome: { status: "failed" } };
+		await run({ ok: false, reason: "http", status: 422, body });
+		expect(process.exitCode).toBe(1);
+		expect(lines.join("\n")).toContain("Do not start the daemon");
 	});
 
 	it("exits 1 with the daemon's refusal when the checkpoint is not parked", async () => {
