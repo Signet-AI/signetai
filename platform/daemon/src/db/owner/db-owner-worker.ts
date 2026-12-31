@@ -1689,12 +1689,17 @@ export function runDbOwnerWorker(): void {
 			if (!Number.isSafeInteger(limit) || limit < 0 || limit > 10000) throw new Error("Invalid candidate pool limit");
 			const { activeMemoryStateSql } = await import("../../recall/search/memory-search");
 			const visible = readScopeSql("m", scope, { current: true });
+			const orderIndex =
+				(scope.reach.kind === "shared" || scope.reach.kind === "all") &&
+				scope.projects === null && scope.compartments === "all" && !scope.inFlightUserId
+					? " INDEXED BY idx_memories_created"
+					: "";
 			return executeReadOnlyStatement({
 				readonly: true,
 				result: "all",
 				params: [...visible.args, limit],
 				sql: `WITH candidate_window AS MATERIALIZED (
-			 SELECT m.rowid AS candidate_rowid,m.created_at FROM memories m
+			 SELECT m.rowid AS candidate_rowid,m.created_at FROM memories m${orderIndex}
 			 WHERE 1=1${activeMemoryStateSql("m")}${visible.sql}
 			 ORDER BY m.created_at DESC LIMIT ?
 			) SELECT m.id,m.content,m.type,m.importance,m.tags,m.pinned,m.project,m.created_at,
