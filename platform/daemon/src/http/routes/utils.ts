@@ -8,6 +8,7 @@ import {
 	resolveWriteAgent,
 } from "../../auth/agent-access";
 import type { WriteAuthor } from "../../auth/audit-owner";
+import { escapeLike } from "../../db/owner/sql-utils";
 import { normalizeAndHashContent } from "../../recall/text/content-normalization";
 import { type AgentPresence, getAgentPresenceForSessionAgent } from "../../agents/cross-agent/messages";
 import {
@@ -827,8 +828,8 @@ export function buildWhere(p: FilterParams): { clause: string; args: unknown[] }
 			.map((t) => t.trim())
 			.filter(Boolean);
 		for (const tag of tagList) {
-			parts.push("m.tags LIKE ?");
-			args.push(`%${tag}%`);
+			parts.push("m.tags LIKE ? ESCAPE '\\'");
+			args.push(`%${escapeLike(tag)}%`);
 		}
 	}
 	if (p.who) {

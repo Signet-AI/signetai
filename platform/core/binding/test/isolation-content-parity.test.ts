@@ -595,6 +595,34 @@ describe("native content.read keeps the results the TypeScript owner produced", 
 		});
 });
 
+test("forget preview matches literal tag names", () => {
+	const { db, handle } = workspace(false);
+	run(db, "UPDATE memories SET tags='a_b' WHERE id='m-a1'");
+	memory(db, "near", "agent-a", "near match", null, "0.9,0,'aXb','claude','p1',NULL,NULL");
+	const response = native(
+		handle,
+		{ principal: local, requestedReach: { kind: "own", agentId: "agent-a" }, projects: null, now },
+		{
+			op: "forget_candidates",
+			legacy: false,
+			query: {
+				query: "",
+				type: "",
+				tags: "a_b",
+				who: "",
+				sourceType: "",
+				since: "",
+				until: "",
+				scope: null,
+				limit: 10,
+			},
+			ids: null,
+			mutation: { agentId: "agent-a", project: null },
+		},
+	);
+	expect(response.result).toEqual([expect.objectContaining({ id: "m-a1" })]);
+});
+
 describe("clock-bound variants match the TypeScript builders at the same instant", () => {
 	test("timeline and black box match the oracle apart from the generation clock", () => {
 		const { handle } = workspace(true);

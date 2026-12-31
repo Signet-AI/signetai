@@ -2172,6 +2172,17 @@ describe("organization HTTP flows", () => {
 		).json();
 		expect((await call(path, "GET", undefined, key.secret)).status).toBe(403);
 	});
+	test("the admin directory treats wildcard characters in display names as literal", async () => {
+		await claim();
+		const exact = await member("a-b");
+		await member("axb");
+		const { organizationWrite } = await import("./organization-store");
+		await organizationWrite([statement("UPDATE users SET display_name=? WHERE id=?", ["a_b", exact.userId])]);
+		const result = await call("/api/org/users?q=a_b");
+		expect(result.status).toBe(200);
+		expect((await result.json()).users).toEqual([expect.objectContaining({ id: exact.userId })]);
+	});
+
 	test("compliance lookup requires two characters and limits each principal", async () => {
 		await claim();
 		const alice = await member("lookup-alice");

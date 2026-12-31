@@ -4,6 +4,7 @@ import { redactCredentialsDeep } from "@signet/core";
 
 import type { DbOwnerClient } from "../../db/owner/client";
 import { ownerReadAll, ownerReadOne } from "../../db/owner/sql";
+import { escapeLike } from "../../db/owner/sql-utils";
 import { followableLinksSql, type TraversalConfig, type TraversalResult } from "./traversal";
 
 const HYDRATION_TIMEOUT_MS = 5_000;
@@ -149,8 +150,8 @@ export async function expandKnowledgeGraphViaOwner(
 	const aspectConditions = ["entity_id = ?", "agent_id = ?"];
 	const aspectParams: Array<string | number> = [params.primaryEntityId, params.agentId];
 	if (params.aspectFilter) {
-		aspectConditions.push("canonical_name LIKE ?");
-		aspectParams.push(`%${params.aspectFilter}%`);
+		aspectConditions.push("canonical_name LIKE ? ESCAPE '\\'");
+		aspectParams.push(`%${escapeLike(params.aspectFilter)}%`);
 	}
 	aspectParams.push(params.traversalConfig.maxAspectsPerEntity);
 	const aspects = await ownerReadAll<AspectRow>(
