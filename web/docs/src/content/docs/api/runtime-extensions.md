@@ -99,15 +99,16 @@ gets `403`. The `default` agent cannot be removed
 (`400`).
 
 Without `purge=true`, the daemon fences the agent against writes, archives its
-records, then removes it from the local roster. The daemon resumes interrupted
-archives on startup. `GET /api/agents` marks unfinished archives with
+records, then removes it from the local roster. An interrupted archive continues
+by itself after a daemon or database restart. `GET /api/agents` marks unfinished archives with
 `status: "archiving"`. This is not the reversible archive operation available
 in an [organization](/api/organization/#agents).
 
 An unscoped administrator can send `Prefer: respond-async` to receive
 `202` and a `Location` header if archiving continues after admission. Poll
 `GET /api/agents/:id?archiveStatus=true` for `running`, `paused`, or `complete`.
-Repeat the DELETE to resume a paused archive. The same preference makes a
+An archive pauses only after 30 minutes without progress; repeat the DELETE to
+resume it. The same preference makes a
 repeat request for a completed archive return success without archiving again.
 `signet agent remove <name>` waits up to one minute after admission. If it is
 still running, `signet agent remove <name> --status` checks without restarting it.
