@@ -114,6 +114,15 @@ it("preserves hand-authored canonical bytes and peer bytes even inside the targe
 	expect(readFileSync(temp, "utf8")).toBe(peer);
 });
 
+it("retires an empty publication temp but preserves edits to the generated head", async () => {
+	const edited = owned.replace("- original", "- changed");
+	writeFileSync(canonical, edited);
+	writeFileSync(temp, "");
+	expect(await retireMemoryHead(db, workspace, checkpoint, () => {})).toEqual({ artifactKey, outcome: "removed" });
+	expect(readFileSync(canonical, "utf8")).toBe(edited);
+	expect(existsSync(temp)).toBe(false);
+});
+
 it("refuses uncertain ownership or a symlink without touching any bytes", async () => {
 	writeFileSync(temp, owned.replace("- original", "- changed"));
 	await expect(retireMemoryHead(db, workspace, checkpoint, () => {})).rejects.toThrow("Cannot establish ownership");

@@ -132,6 +132,7 @@ export async function retireMemoryHead(
 					const after = await file.info();
 					if (offset !== before.size || before.stamp !== after.stamp)
 						throw new Error(`Head retirement file changed during inspection: ${name}`);
+					if (temporary && offset === 0) return after.stamp;
 					const content = new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, offset));
 					const ownership = coreCall<"owned" | "foreign" | "authored" | "uncertain">(db, "head.isOwnerProjection", {
 						agentId,
@@ -139,7 +140,7 @@ export async function retireMemoryHead(
 						retirement: true,
 					});
 					if (ownership === "owned") return after.stamp;
-					if (ownership === "foreign" || (ownership === "authored" && !temporary)) return null;
+					if (ownership === "foreign" || !temporary) return null;
 					throw new Error(`Cannot establish ownership of ${name}`);
 				} finally {
 					await file.close();
