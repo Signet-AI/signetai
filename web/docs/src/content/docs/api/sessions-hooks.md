@@ -38,7 +38,9 @@ rules are under [Transcript paths](#transcript-paths).
 | `recall` | `remember` when it saves an aggregate |
 
 **Agent and session scope.** `agentId` selects the Signet agent. A failed
-agent, session, or project scope check returns `403`.
+agent, session, or project scope check returns `403`. A hook that would write
+for an archived or removed agent returns `409` with
+`error: "agent_write_fenced"`. Neither is worth retrying.
 
 **Unavailable daemon.** `session-start`, `stop`, and `session-end` return `503`
 with `Retry-After` when the daemon is too busy. Retry the same request. A `503`

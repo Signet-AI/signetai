@@ -35,6 +35,11 @@ export function rethrowCoreIsolationError(error: unknown): void {
 	if (classifyCoreIsolationError(error)) throw error;
 }
 
+export function isCredentialRefusal(error: unknown): boolean {
+	const status = classifyCoreIsolationError(error)?.status;
+	return status === 401 || status === 403;
+}
+
 export async function admitWriteDestination(
 	principal: Principal,
 	agentId: string,

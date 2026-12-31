@@ -8,6 +8,7 @@ import { purgeAndRemoveAgent, readAgentPurge, scheduleAgentPurge } from "../../a
 import { archiveAndRemoveAgent, retiredAgentPurgeTarget } from "../../agents/identity/removal.js";
 import { hintConfigRetry } from "../../auth/identity-middleware";
 import { IdentityError } from "../../auth/organization-store";
+import { classifyCoreIsolationError } from "../../auth/write-destination";
 import { localTransportIdentity } from "../server/local-endpoint";
 import { setOperatorSettings } from "../../runtime/operator/settings";
 import { operatorSettingsInputSchema } from "../../runtime/operator/settings-contract";
@@ -468,7 +469,8 @@ export function registerMiscRoutes(app: Hono): void {
 						? await purgeAndRemoveAgent(p, target.id)
 						: await archiveAndRemoveAgent(p, target.id);
 		} catch (error) {
-			if (error instanceof IdentityError) return c.json({ error: error.message, reason: error.reason }, error.status);
+			const refusal = error instanceof IdentityError ? error : classifyCoreIsolationError(error);
+			if (refusal) return c.json({ error: refusal.message, reason: refusal.reason }, refusal.status);
 			logger.error("api", "Agent removal failed", error instanceof Error ? error : new Error(String(error)), {
 				agentId: target.id,
 				purge,

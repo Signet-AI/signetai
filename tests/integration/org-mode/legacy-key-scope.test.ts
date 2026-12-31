@@ -177,3 +177,54 @@ test("a legacy API key whose row names two agents is refused", async () => {
 		await daemon.dispose();
 	}
 }, 60_000);
+
+test("a write outside a legacy API key's projects is refused with its reason", async () => {
+	const daemon = await OrgDaemon.create();
+	try {
+		const secret = await readFile(join(daemon.workspace, "runtime/auth-secret"));
+		const operator = { bearer: createToken(secret, { sub: "operator", role: "admin", scope: {} }, 600) };
+		const minted = success(
+			await request(daemon.origin, "/api/auth/api-keys", operator, "POST", {
+				name: "key",
+				scope: { agent: agentId },
+				allowedProjects: ["/p/a"],
+			}),
+			"create API key",
+		);
+		const key = { bearer: text(record(minted.apiKey).key) };
+		const project = "/p/b";
+		const answers = await Promise.all(
+			(
+				[
+					["stop", { lastAssistantMessage: "The reply" }],
+					["session-end", { lastAssistantMessage: "The end" }],
+					["compaction-complete", { summary: "The summary" }],
+					["remember", { content: "The fact" }],
+				] as const
+			).map(async ([hook, body]) => {
+				const session = { harness: "codex", sessionKey: `outside-${hook}`, agentId, project, cwd: project };
+				const { status, body: refused } = await request(daemon.origin, `/api/hooks/${hook}`, key, "POST", {
+					...session,
+					...body,
+				});
+				return { hook, status, reason: record(refused).reason };
+			}),
+		);
+		expect(answers).toEqual(
+			["stop", "session-end", "compaction-complete", "remember"].map((hook) => ({
+				hook,
+				status: 403,
+				reason: "project_not_permitted",
+			})),
+		);
+		const db = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
+		try {
+			expect(db.query("SELECT session_key FROM session_transcripts").all()).toEqual([]);
+			expect(db.query("SELECT id FROM memories").all()).toEqual([]);
+		} finally {
+			db.close();
+		}
+	} finally {
+		await daemon.dispose();
+	}
+}, 60_000);

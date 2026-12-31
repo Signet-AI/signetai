@@ -1,5 +1,6 @@
 import { isAgentWriteFenceError, isAgentWriteFenced } from "../../agents/identity/removal";
-import { rethrowCoreIsolationError } from "../../auth/write-destination";
+import { classifyCoreIsolationError, rethrowCoreIsolationError } from "../../auth/write-destination";
+import { failure } from "../../auth/identity-middleware";
 import type { ReadScope } from "../../recall/scope/read-scope";
 import { readPendingResponse } from "../../db/integrity/read-pending";
 import { principalMessageReadScope } from "../../auth/message-read-scope";
@@ -665,6 +666,12 @@ function captureScopeDenial(c: Context, error: string): Response {
 	return c.json({ error, ...(error === "agent_binding_conflict" ? { code: error } : {}) }, 403);
 }
 
+function hookRefusal(c: Context, error: unknown): Response | undefined {
+	if (isAgentWriteFenceError(error)) return c.json({ error: "agent_write_fenced" }, 409);
+	const denied = classifyCoreIsolationError(error);
+	return denied && failure(c, denied);
+}
+
 function registerUserPromptSubmit(app: Hono): void {
 	app.post("/api/hooks/user-prompt-submit", async (c) => {
 		if (isInternalCall(c)) {
@@ -1028,6 +1035,7 @@ function registerStop(app: Hono): void {
 				);
 				if (scope.error) return captureScopeDenial(c, scope.error);
 				const agentId = scope.agentId;
+				if (await isAgentWriteFenced(agentId)) return c.json({ error: "agent_write_fenced" }, 409);
 				const project = await validateSessionControl(c, sessionKey, agentId, {
 					context: "sessionKey",
 					project: parseOptionalString(body.cwd),
@@ -1074,6 +1082,8 @@ function registerStop(app: Hono): void {
 						code: isDbOwnerUnavailable(e) ? String(e.code) : undefined,
 					});
 				}
+				const refusal = hookRefusal(c, e);
+				if (refusal) return refusal;
 				logger.error("hooks", "Stop hook failed", e as Error);
 				return c.json({ error: "Hook execution failed" }, 500);
 			}
@@ -1195,6 +1205,8 @@ function registerSessionEnd(app: Hono): void {
 			if (isAgentWriteFenceError(e)) return c.json({ error: "agent_write_fenced" }, 409);
 			if (isHookUploadCallerError(e)) return hookUploadErrorResponse(c, e);
 			if (e instanceof RangeError || e instanceof HookUploadBadRequest) return c.json({ error: e.message }, 400);
+			const refusal = hookRefusal(c, e);
+			if (refusal) return refusal;
 			logger.error("hooks", "Session end hook failed", e as Error);
 			return c.json({ error: "Hook execution failed" }, 500);
 		}
@@ -1336,6 +1348,8 @@ function registerSkillInvocation(app: Hono): void {
 				return c.json({ error: "Agent is missing or archived", code: "AGENT_UNAVAILABLE" }, 409);
 			return c.json({ recorded: true });
 		} catch (e) {
+			const refusal = hookRefusal(c, e);
+			if (refusal) return refusal;
 			logger.error("hooks", "Skill invocation hook failed", e as Error);
 			return c.json({ error: "Hook execution failed" }, 500);
 		}
@@ -1418,6 +1432,8 @@ function registerCheckpointExtract(app: Hono): void {
 		} catch (e) {
 			if (isHookUploadCallerError(e)) return hookUploadErrorResponse(c, e);
 			if (e instanceof HookUploadBadRequest) return c.json({ error: e.message }, 400);
+			const refusal = hookRefusal(c, e);
+			if (refusal) return refusal;
 			logger.error("hooks", "Checkpoint extract hook failed", e as Error);
 			return c.json({ error: "Hook execution failed" }, 500);
 		}
@@ -1441,6 +1457,7 @@ function registerRemember(app: Hono): void {
 			const sessionKey = parseOptionalString(c.req.header("x-signet-session-key")) ?? body.sessionKey;
 			const scopedAgent = resolveScopedAgentId(c, parseOptionalString(body.agentId));
 			if (scopedAgent.error) return c.json({ error: scopedAgent.error }, 403);
+			if (await isAgentWriteFenced(scopedAgent.agentId)) return c.json({ error: "agent_write_fenced" }, 409);
 			body.agentId = scopedAgent.agentId;
 			const requestedProject = parseOptionalString(body.project);
 			for (const key of new Set([sessionKey, body.sessionKey])) {
@@ -1887,10 +1904,11 @@ function registerCompactionComplete(app: Hono): void {
 				dedupeDegraded: epoch.failedOpen === true,
 			});
 		} catch (e) {
-			if (isAgentWriteFenceError(e)) return c.json({ error: "agent_write_fenced" }, 409);
 			if (e instanceof DbOwnerError && e.code === "INVALID_REQUEST") {
 				return c.json({ error: "Invalid compaction request", code: e.code }, 400);
 			}
+			const refusal = hookRefusal(c, e);
+			if (refusal) return refusal;
 			logger.error("hooks", "Compaction complete failed", e as Error);
 			return c.json({ error: "Failed to save summary" }, 500);
 		}

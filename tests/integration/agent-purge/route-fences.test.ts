@@ -268,6 +268,7 @@ test("real ontology, compaction and cross-agent writers refuse a purged identity
 			success(await request(daemon.origin, "/api/agents", {}, "POST", { name }), "create");
 		success(await request(daemon.origin, `/api/agents/${target}?purge=true`, {}, "DELETE"), "purge");
 		const operation = { operation: "create_entity", payload: { name: "Fence route fixture", entityType: "concept" } };
+		const session = { agentId: target, harness: "codex", sessionKey: "presence-fixture" };
 		const operations = [
 			["/api/ontology/operations/apply", { ...operation, agent_id: target }],
 			["/api/ontology/proposals", { ...operation, agent_id: target }],
@@ -284,6 +285,9 @@ test("real ontology, compaction and cross-agent writers refuse a purged identity
 				"/api/hooks/user-prompt-submit",
 				{ agentId: target, harness: "codex", sessionKey: "presence-fixture", userMessage: "Fence fixture" },
 			],
+			["/api/hooks/stop", { ...session, lastAssistantMessage: "Fence fixture" }],
+			["/api/hooks/session-end", { ...session, lastAssistantMessage: "Fence fixture" }],
+			["/api/hooks/remember", { ...session, content: "Fence fixture" }],
 			["/api/cross-agent/wake", { agentId: target, harness: "codex", sessionKey: "presence-fixture", waitMs: 0 }],
 			["/api/cross-agent/wake/release", { agentId: target, sessionKey: "presence-fixture", messageIds: ["example"] }],
 			[`/api/sessions/presence-fixture/renew?agent_id=${target}`, {}],

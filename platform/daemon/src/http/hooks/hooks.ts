@@ -1,4 +1,5 @@
 import { isolationPrincipal, type Principal } from "../../auth/principal";
+import { isCredentialRefusal } from "../../auth/write-destination";
 import {
 	HookUploadBusy,
 	hookUploadCapturedAt,
@@ -2171,7 +2172,7 @@ async function appendSessionEndAssistantTurn(
 			message: req.lastAssistantMessage ?? "",
 		});
 	} catch (error) {
-		if (isRetryableWritePressure(error)) throw error;
+		if (isRetryableWritePressure(error) || isCredentialRefusal(error)) throw error;
 		logger.warn("hooks", "Session-end assistant transcript append failed", {
 			error: error instanceof Error ? error.message : String(error),
 			sessionKey,
