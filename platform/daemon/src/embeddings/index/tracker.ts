@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { MemoryEmbeddingResult } from "@signet/core-binding";
 import type { PipelineEmbeddingTrackerConfig, PipelineRepairConfig } from "@signet/core";
 import type { DbAccessor } from "../../db/owner/accessor";
+import { DbOwnerError } from "../../db/owner/errors";
 import { getDbOwnerForAccessor } from "../../db/owner/runtime";
 import { listStaleEmbeddingRows } from "./coverage";
 import { embeddingProfileFingerprint } from "./profile";
@@ -242,8 +243,9 @@ export function startEmbeddingTracker(
 					const owner = await getDbOwnerForAccessor(accessor);
 					const deadlineMs = 5_000;
 					for (const { row, vector, contentHash } of cycle.results) {
+						const invalidDimensions = vector.length !== embeddingCfg.dimensions;
 						try {
-							if (vector.length !== embeddingCfg.dimensions) throw new Error("Unexpected embedding dimensions");
+							if (invalidDimensions) throw new Error("Unexpected embedding dimensions");
 							const result = await owner.submit<MemoryEmbeddingResult>(
 								{
 									kind: "domain",
@@ -285,6 +287,12 @@ export function startEmbeddingTracker(
 							successful.push({ id: row.id, contentHash });
 							processed++;
 						} catch (error) {
+							const constraint =
+								error instanceof DbOwnerError &&
+								typeof error.code === "string" &&
+								error.code.startsWith("SQLITE_CONSTRAINT") &&
+								error.code !== "SQLITE_CONSTRAINT_COMMITHOOK";
+							if (!invalidDimensions && !constraint) throw error;
 							failed++;
 							failedRows.push(row);
 							settlementError = "embedding refresh could not be persisted";

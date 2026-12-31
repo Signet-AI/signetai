@@ -323,6 +323,12 @@ fn archive_and_remove(
         "classification_assignments",
     ];
     let mut remaining = 128_i64;
+    if progress.table == 0 && progress.after.is_none() {
+        let mut turn = RepairTurn::new(tx, 32, PURGE_TURN)?;
+        if !tx.fts_flush_archive_backlog(id, &mut turn)? {
+            return checkpoint_archive(tx, id, now, &progress);
+        }
+    }
     while let Some(table) = tables.get(progress.table) {
         let deleting = *table == "classification_assignments";
         let bound = if progress.after.is_some() {
@@ -354,16 +360,7 @@ fn archive_and_remove(
         }
         if size == remaining {
             progress.after = if deleting { None } else { ids.last().copied() };
-            let cursor = serde_json::to_string(&progress).map_err(|_| Error::AuthorityChanged)?;
-            tx.execute(
-                "UPDATE agent_purge_progress SET cursor=?2,updated_at=?3 WHERE agent_id=?1",
-                Params::Positional(&[id.into(), cursor.into(), now.into()]),
-            )?;
-            return Ok(AgentRemovalResult {
-                status: AgentRemovalStatus::InProgress,
-                mode: Some(AgentRemovalMode::Archive),
-                rows: None,
-            });
+            return checkpoint_archive(tx, id, now, &progress);
         }
         remaining -= size;
         progress.table += 1;
@@ -385,6 +382,24 @@ fn archive_and_remove(
         status: AgentRemovalStatus::Removed,
         mode: Some(AgentRemovalMode::Archive),
         rows: Some(progress.rows),
+    })
+}
+
+fn checkpoint_archive(
+    tx: &mut Tx<'_>,
+    id: &str,
+    now: &str,
+    progress: &ArchiveCursor,
+) -> Result<AgentRemovalResult> {
+    let cursor = serde_json::to_string(progress).map_err(|_| Error::AuthorityChanged)?;
+    tx.execute(
+        "UPDATE agent_purge_progress SET cursor=?2,updated_at=?3 WHERE agent_id=?1",
+        Params::Positional(&[id.into(), cursor.into(), now.into()]),
+    )?;
+    Ok(AgentRemovalResult {
+        status: AgentRemovalStatus::InProgress,
+        mode: Some(AgentRemovalMode::Archive),
+        rows: None,
     })
 }
 

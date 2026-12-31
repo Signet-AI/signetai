@@ -5,7 +5,8 @@ import { resolveAgentMemoryPolicy } from "@signet/core";
 import type { Env, Hono, MiddlewareHandler } from "hono";
 import { invalidateAgentScopeCache } from "../../agents/identity/agent-id.js";
 import { purgeAndRemoveAgent, readAgentPurge, scheduleAgentPurge } from "../../agents/identity/purge.js";
-import { archiveAndRemoveAgent, retiredAgentPurgeTarget } from "../../agents/identity/removal.js";
+import { archiveAndRemoveAgent, readAgentArchive, retiredAgentPurgeTarget } from "../../agents/identity/removal.js";
+import { DbOwnerError, isDbOwnerUnavailable } from "../../db/owner/client";
 import { hintConfigRetry } from "../../auth/identity-middleware";
 import { IdentityError } from "../../auth/organization-store";
 import { classifyCoreIsolationError } from "../../auth/write-destination";
@@ -254,44 +255,59 @@ export function registerMiscRoutes(app: Hono): void {
 
 	app.get("/api/agents", async (c) => {
 		try {
-			const agents = await dbOwnerQuery<AgentRow[]>(
+			const agents = await dbOwnerQuery<Array<AgentRow & { readonly status: "archiving" | null }>>(
 				{
-					sql: "SELECT id, name, read_policy, policy_group, created_at, updated_at FROM agents ORDER BY name",
+					sql: `SELECT id, name, read_policy, policy_group, created_at, updated_at,
+					 CASE WHEN EXISTS(SELECT 1 FROM agent_purge_progress p WHERE p.agent_id=agents.id
+					 AND p.job_id='legacy-archive:'||agents.id AND p.cursor IS NOT NULL) THEN 'archiving' END AS status
+					 FROM agents ORDER BY name`,
 					result: "all",
 				},
 				{ operation: "agents.list", lane: "read", deadlineMs: DB_OWNER_READ_DEADLINE_MS },
 			);
-			return c.json({ agents });
+			return c.json({ agents: agents.map(({ status, ...agent }) => (status ? { ...agent, status } : agent)) });
 		} catch (error) {
 			return c.json({ error: error instanceof Error ? error.message : "Database unavailable" }, 503);
 		}
 	});
 
-	const purgeStatus: MiddlewareHandler<Env, "/api/agents/:name"> = async (c, next) => {
+	const removalStatus: MiddlewareHandler<Env, "/api/agents/:name"> = async (c, next) => {
 		const jobId = c.req.query("purgeJob");
-		if (jobId === undefined) return next();
+		const archive = jobId === undefined && c.req.query("archiveStatus") === "true";
+		if (jobId === undefined && !archive) return next();
 		const name = c.req.param("name");
 		const denied = await requirePermission("admin", authConfig)(c, () => Promise.resolve());
 		if (denied) return denied;
 		const p = c.get("principal");
-		if (p?.kind !== "local" || p.boundAgentId !== null || p.allowedProjects !== null)
-			return c.json({ error: "Purge status requires an unscoped local administrator" }, 403);
 		const scoped = resolveScopedAgentId(c, name);
-		if (scoped.error || scoped.agentId !== name || c.get("auth")?.claims?.scope.project)
-			return c.json({ error: "Purge status requires an unscoped local administrator" }, 403);
-		if (!/^job_[a-f0-9]{32}$/.test(jobId)) return c.json({ error: "Invalid purge job id" }, 400);
+		if (
+			p?.kind !== "local" ||
+			p.boundAgentId !== null ||
+			p.allowedProjects !== null ||
+			scoped.error ||
+			scoped.agentId !== name ||
+			c.get("auth")?.claims?.scope.project
+		) {
+			return c.json({ error: "Removal status requires an unscoped local administrator" }, 403);
+		}
+		if (jobId !== undefined && !/^job_[a-f0-9]{32}$/.test(jobId)) return c.json({ error: "Invalid purge job id" }, 400);
 		c.header("Cache-Control", "no-store");
 		try {
+			if (jobId === undefined) {
+				const phase = await readAgentArchive(name);
+				if (phase === null) return c.json({ error: "Agent archive not found" }, 404);
+				return c.json({ agentId: name, phase });
+			}
 			const status = await readAgentPurge(p, name, jobId);
 			if (!status) return c.json({ error: "Purge job not found" }, 404);
 			return c.json({ jobId, phase: status.phase, error: status.error, rows: status.rows });
 		} catch (error) {
-			logger.warn("api", "Agent purge status unavailable", { jobId, error: String(error) });
-			return c.json({ error: "Purge status unavailable" }, 503);
+			logger.warn("api", "Agent removal status unavailable", { agentId: name, jobId, error: String(error) });
+			return c.json({ error: "Removal status unavailable" }, 503);
 		}
 	};
 
-	app.get("/api/agents/:name", purgeStatus, async (c) => {
+	app.get("/api/agents/:name", removalStatus, async (c) => {
 		const name = c.req.param("name");
 		let agent: AgentRow | undefined;
 		try {
@@ -447,11 +463,12 @@ export function registerMiscRoutes(app: Hono): void {
 		const name = c.req.param("name");
 		if (name === "default") return c.json({ error: "Cannot remove the default agent" }, 400);
 		const purge = c.req.query("purge") === "true";
+		const preferAsync = c.req.header("prefer") === "respond-async";
 		const agent = await dbOwnerQuery<{ id: string } | undefined>(
 			{ sql: "SELECT id FROM agents WHERE name = ?", params: [name], result: "get" },
 			{ operation: "agents.get_for_delete", lane: "read", deadlineMs: DB_OWNER_READ_DEADLINE_MS },
 		);
-		const target = agent ?? (purge && (await retiredAgentPurgeTarget(name)) ? { id: name } : null);
+		const target = agent ?? (!purge || (await retiredAgentPurgeTarget(name)) ? { id: name } : null);
 		if (!target) return c.json({ error: "Agent not found" }, 404);
 		const p = c.get("principal");
 		if (!p) return c.json({ error: "Authentication required" }, 401);
@@ -460,17 +477,25 @@ export function registerMiscRoutes(app: Hono): void {
 		if (c.get("auth")?.claims?.scope.project || p.boundAgentId !== null || p.allowedProjects !== null) {
 			return c.json({ error: "Agent removal requires an unscoped administrator" }, 403);
 		}
+		if (!purge && p.kind !== "local") return c.json({ error: "Archive requires an unscoped local administrator" }, 403);
 		let result: Awaited<ReturnType<typeof archiveAndRemoveAgent>> | { readonly jobId: string };
 		try {
+			if (!purge && !agent && (await readAgentArchive(target.id)) === "complete") {
+				if (!preferAsync) return c.json({ error: "Agent is already archived" }, 409);
+				await pruneAgentRosterProjection(AGENTS_DIR, [name]);
+				return c.json({ success: true, purged: false, mode: "archive" });
+			}
 			result =
-				purge && p.kind === "local" && c.req.header("prefer") === "respond-async"
+				purge && p.kind === "local" && preferAsync
 					? await scheduleAgentPurge(p, target.id)
 					: purge
 						? await purgeAndRemoveAgent(p, target.id)
-						: await archiveAndRemoveAgent(p, target.id);
+						: await archiveAndRemoveAgent(p, target.id, name, AGENTS_DIR, preferAsync);
 		} catch (error) {
 			const refusal = error instanceof IdentityError ? error : classifyCoreIsolationError(error);
 			if (refusal) return c.json({ error: refusal.message, reason: refusal.reason }, refusal.status);
+			if (isDbOwnerUnavailable(error)) return c.json({ error: "Database owner unavailable" }, 503);
+			if (error instanceof DbOwnerError && error.code === "CONFLICT") return c.json({ error: error.message }, 409);
 			logger.error("api", "Agent removal failed", error instanceof Error ? error : new Error(String(error)), {
 				agentId: target.id,
 				purge,
@@ -480,8 +505,13 @@ export function registerMiscRoutes(app: Hono): void {
 			invalidateAgentScopeCache(target.id);
 		}
 		if ("status" in result && result.status === "not_found") return c.json({ error: "Agent not found" }, 404);
+		if ("status" in result && result.status === "in_progress") {
+			c.header("Preference-Applied", "respond-async");
+			c.header("Location", `/api/agents/${encodeURIComponent(target.id)}?archiveStatus=true`);
+			return c.json({ agentId: target.id, phase: "running" }, 202);
+		}
 		try {
-			await pruneAgentRosterProjection(AGENTS_DIR, [name]);
+			if (purge) await pruneAgentRosterProjection(AGENTS_DIR, [name]);
 		} catch (error) {
 			logger.error("api", "Agent roster projection could not be updated", error instanceof Error ? error : undefined, {
 				agentId: target.id,

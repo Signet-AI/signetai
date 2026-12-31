@@ -1,10 +1,11 @@
 import "../../../../tests/support/connector-safety.js";
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Command } from "commander";
 import { registerAgentCommands } from "./agent";
+import { createDaemonClient } from "../lib/daemon";
 
 const prevLog = console.log;
 const tempDirs: string[] = [];
@@ -90,6 +91,40 @@ describe("registerAgentCommands", () => {
 		expect(calls[0]?.url).toBe("/api/agents/writer");
 		expect(calls[0]?.init?.method).toBe("PATCH");
 		expect(calls[0]?.init?.body).toBe(JSON.stringify({ memory: "group", group: "writers" }));
+	});
+
+	test("archive wait expires without admitting a second archive", async () => {
+		let now = performance.now();
+		const clock = spyOn(performance, "now").mockImplementation(() => now);
+		const requests: string[] = [];
+		const server = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			fetch(request) {
+				const url = new URL(request.url);
+				requests.push(`${request.method} ${url.pathname}${url.search}`);
+				if (url.search) now += 60_001;
+				return Response.json({ agentId: "writer", phase: "running" }, { status: url.search ? 200 : 202 });
+			},
+		});
+		const url = process.env.SIGNET_DAEMON_URL;
+		const code = process.exitCode;
+		const dir = mkdtempSync(join(tmpdir(), "signet-agent-command-"));
+		tempDirs.push(dir);
+		process.env.SIGNET_DAEMON_URL = server.url.origin;
+		try {
+			const program = new Command();
+			registerAgentCommands(program, { AGENTS_DIR: dir, ...createDaemonClient(Number(server.url.port)) });
+			await program.parseAsync(["node", "test", "agent", "remove", "writer"]);
+			expect(process.exitCode).toBe(2);
+			expect(requests).toEqual(["DELETE /api/agents/writer", "GET /api/agents/writer?archiveStatus=true"]);
+		} finally {
+			clock.mockRestore();
+			server.stop(true);
+			process.exitCode = code ?? 0;
+			if (url === undefined) delete process.env.SIGNET_DAEMON_URL;
+			else process.env.SIGNET_DAEMON_URL = url;
+		}
 	});
 
 	test("agent show renders daemon-backed scope", async () => {

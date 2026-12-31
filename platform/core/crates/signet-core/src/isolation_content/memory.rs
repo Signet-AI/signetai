@@ -1022,8 +1022,8 @@ fn forget_filter(request: &crate::isolation_contract::ForgetCandidatesQuery) -> 
         .map(str::trim)
         .filter(|t| !t.is_empty())
     {
-        parts.push("m.tags LIKE ?".into());
-        params.push(format!("%{tag}%").into());
+        parts.push("m.tags LIKE ? ESCAPE '\\'".into());
+        params.push(like(tag).into());
     }
     if !request.who.is_empty() {
         parts.push("m.who = ?".into());

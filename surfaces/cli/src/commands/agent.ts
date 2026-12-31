@@ -146,6 +146,7 @@ export function registerAgentCommands(program: Command, deps: AgentDeps): void {
 				name: string;
 				read_policy?: string;
 				policy_group?: string;
+				status?: "archiving" | null;
 			};
 			let rows: Row[] = [];
 
@@ -183,7 +184,8 @@ export function registerAgentCommands(program: Command, deps: AgentDeps): void {
 			console.log(chalk.bold(`\n  ${header}\n`));
 			for (const r of rows) {
 				const id = (r.id ?? "-").padEnd(6);
-				const name = chalk.cyan(r.name.padEnd(nameW));
+				const displayName = r.status === "archiving" ? `${r.name} (archiving)` : r.name;
+				const name = chalk.cyan(displayName.padEnd(nameW));
 				const policy = (r.read_policy ?? "isolated").padEnd(policyW);
 				const group = r.policy_group ?? "-";
 				console.log(`  ${chalk.dim(id)}  ${name}  ${policy}  ${chalk.dim(group)}`);
@@ -250,24 +252,72 @@ export function registerAgentCommands(program: Command, deps: AgentDeps): void {
 	agentCmd
 		.command("remove <name>")
 		.description("Remove an agent (archives memories, keeps files)")
-		.action(async (name: string) => {
-			if (await organizationAgent("remove", name)) return;
+		.option("--status", "Check the local archive without starting it")
+		.action(async (name: string, options: { status?: boolean }) => {
+			if (!options.status && (await organizationAgent("remove", name))) return;
 			if (name === "default") {
 				console.log(chalk.red("  Cannot remove the default agent"));
 				process.exit(1);
 			}
-
-			const spinner = ora(`Removing agent ${chalk.cyan(name)}...`).start();
-
-			const result = await deps.fetchFromDaemon<{ success?: boolean; error?: string }>(
-				`/api/agents/${encodeURIComponent(name)}`,
-				{ method: "DELETE" },
-			);
-
-			if (!result?.success) {
-				spinner.fail(result?.error ?? "Agent removal was not confirmed by the daemon");
+			const path = `/api/agents/${encodeURIComponent(name)}`;
+			const statusPath = (agentId: string) => `/api/agents/${encodeURIComponent(agentId)}?archiveStatus=true`;
+			const command = `signet agent remove --status -- '${name.replaceAll("'", "'\\''")}'`;
+			type ArchiveStatus = { readonly agentId: string; readonly phase: "running" | "paused" | "complete" };
+			if (options.status) {
+				const status = await deps.fetchDaemonResult<ArchiveStatus>(statusPath(name));
+				if (status.ok && status.data.agentId === name) {
+					console.log(`Agent ${name} archive: ${status.data.phase}`);
+					process.exitCode = status.data.phase === "complete" ? 0 : status.data.phase === "paused" ? 1 : 2;
+					return;
+				}
+				console.error(status.ok ? "Invalid archive status response" : (status.error ?? "Archive status unavailable"));
 				process.exitCode = 1;
 				return;
+			}
+			const spinner = ora(`Removing agent ${chalk.cyan(name)}...`).start();
+			const admission = await deps.fetchDaemonResult<Partial<ArchiveStatus> & { readonly success?: boolean }>(path, {
+				method: "DELETE",
+				headers: { Prefer: "respond-async" },
+			});
+			if (!admission.ok || admission.data.success !== true) {
+				const agentId = admission.ok ? admission.data.agentId : undefined;
+				if (!agentId || !admission.ok || admission.data.phase !== "running") {
+					const refused =
+						!admission.ok &&
+						admission.status !== undefined &&
+						admission.status >= 400 &&
+						admission.status < 500 &&
+						admission.status !== 408;
+					spinner.fail(
+						refused && !admission.ok
+							? (admission.error ?? `HTTP ${admission.status}`)
+							: `Archive admission was not confirmed. Check with ${command}.`,
+					);
+					process.exitCode = refused ? 1 : 2;
+					return;
+				}
+				const deadline = performance.now() + 60_000;
+				let phase: ArchiveStatus["phase"] | undefined;
+				for (let remaining = deadline - performance.now(); remaining > 0; remaining = deadline - performance.now()) {
+					const status = await deps.fetchFromDaemon<ArchiveStatus>(statusPath(agentId), {
+						timeout: Math.ceil(Math.min(5_000, remaining)),
+					});
+					phase = status?.agentId === agentId ? status.phase : undefined;
+					if (phase === "complete" || phase === "paused") break;
+					await new Promise<void>((resolve) =>
+						setTimeout(resolve, Math.min(500, Math.max(0, deadline - performance.now()))),
+					);
+				}
+				if (phase !== "complete") {
+					if (phase === "paused")
+						spinner.fail("Agent archive paused before completion; retry the remove command to resume.");
+					else
+						spinner.warn(
+							`${phase === "running" ? "Agent archive is still running" : "Agent archive status unavailable"}. Check with ${command}.`,
+						);
+					process.exitCode = phase === "paused" ? 1 : 2;
+					return;
+				}
 			}
 
 			spinner.succeed(`Agent ${chalk.cyan(name)} removed`);

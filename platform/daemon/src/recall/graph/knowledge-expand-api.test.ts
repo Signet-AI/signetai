@@ -116,6 +116,23 @@ describe("knowledge expand API", () => {
 		expect(json.aspects?.[0]?.attributes?.[0]?.content).toBe("portable memory system");
 	});
 
+	it("matches a literal aspect name without picking its wildcard neighbor", async () => {
+		getDbAccessor().withWriteTx((db) => {
+			db.exec(`UPDATE entity_aspects SET name='a_b', canonical_name='a_b' WHERE id='asp-signet';
+				INSERT INTO entity_aspects(id, entity_id, agent_id, name, canonical_name, weight, created_at, updated_at)
+				VALUES('near','ent-signet','default','axb','axb',0.8,datetime('now'),datetime('now'));
+				INSERT INTO entity_attributes(id,aspect_id,agent_id,kind,content,normalized_content,confidence,importance,status,created_at,updated_at)
+				VALUES('attr-near','near','default','attribute','near match','near match',1,0.9,'active',datetime('now'),datetime('now'))`);
+		});
+		const res = await app.request("http://localhost/api/knowledge/expand", {
+			method: "POST",
+			headers: jsonHeader(),
+			body: JSON.stringify({ entity: "Signet", aspect: "a_b" }),
+		});
+		expect(res.status).toBe(200);
+		expect((await res.json()).aspects).toEqual([expect.objectContaining({ name: "a_b" })]);
+	});
+
 	it("keeps graph traversal and hydration behind the DB owner", async () => {
 		const source = readFileSync(new URL("../../http/routes/knowledge-routes.ts", import.meta.url), "utf8");
 		const expandStart = source.indexOf('app.post("/api/knowledge/expand",');
