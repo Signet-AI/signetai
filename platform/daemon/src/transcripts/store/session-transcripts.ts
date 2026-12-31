@@ -464,6 +464,7 @@ export async function captureSessionTranscriptOwned(
 			...input,
 			input: { ...input.input, basePath, transcript: filterTranscriptRecordsInDb(db, input.input) },
 		},
+		generation: input.input.sessionKey ? transcriptGenerationInDb(db, input.input.agentId, input.input.sessionKey) : 0,
 	};
 }
 
@@ -1730,6 +1731,7 @@ export type SessionTranscriptWriteInput = Omit<SessionTranscriptUpsertOptions, "
 	readonly project: string | null;
 	readonly agentId: string;
 	readonly capturedAt?: string;
+	readonly generation?: number;
 	readonly sameProjectOnly?: boolean;
 	readonly append?: boolean;
 	readonly replace?: { readonly from: string; readonly to: string };

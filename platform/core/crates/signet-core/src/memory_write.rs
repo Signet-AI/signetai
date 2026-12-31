@@ -1647,42 +1647,25 @@ fn attach_remember_transcript(
         return Ok(());
     }
     let scope = permit.scope()?;
-    let canonical_key = key.strip_prefix("session:").unwrap_or(key);
     let captured = transcript
         .captured_at
         .as_deref()
         .map(timestamp)
         .transpose()?;
-    let deletion = tx.query("SELECT d.generation, d.project, d.blocked, d.phase, d.watermark, d.opened_at,
-        EXISTS(SELECT 1 FROM session_transcript_deleted_prefixes p WHERE p.agent_id=d.agent_id AND p.session_key IN (?2,'session:'||?2)) AS has_deleted_prefix
-        FROM session_transcript_deletions d WHERE d.agent_id=?1 AND d.session_key IN (?2,'session:'||?2)",
-        Params::Positional(&[scope.agent_id.as_str().into(), canonical_key.into()]))?;
-    let generation = transcript.generation.unwrap_or(0);
-    let admitted = if deletion.is_empty() {
-        generation == 0
-    } else {
-        deletion.rows.len() == 1
-            && transcript.generation.is_some()
-            && row_int(&deletion, "generation").and_then(|n| u64::try_from(n).ok())
-                == Some(generation)
-            && row_text(&deletion, "project") == scope.project.as_deref()
-            && row_int(&deletion, "blocked") == Some(0)
-            && row_text(&deletion, "phase") == Some("complete")
-            && row_int(&deletion, "has_deleted_prefix") == Some(0)
-            && captured.as_deref().is_some_and(|time| {
-                row_text(&deletion, "watermark").is_some_and(|watermark| time > watermark)
-                    && row_text(&deletion, "opened_at").is_some_and(|opened| time >= opened)
-            })
-    };
-    if !admitted {
+    let captured = captured.as_deref().unwrap_or(permit.now());
+    let Some(generation) =
+        crate::capture_jobs::open_session_generation(tx, &scope.agent_id, key, captured, false)?
+    else {
         return Ok(());
+    };
+    if transcript.generation.unwrap_or(0) != generation {
+        return Err(Error::TranscriptStageRequired);
     }
     let compartment = write_compartment(tx, permit, Some(key), scope.compartment_id)?;
     let authority = permit.principal().ok_or(Error::AuthorityChanged)?;
     let allow_move = authority.allowed_projects().is_none()
         && (authority.local()
             || authority.has(crate::isolation_contract::IsolationPermission::Admin));
-    let captured = captured.as_deref().unwrap_or(permit.now());
     let head = tx.query("SELECT turn_storage,turn_revision,turn_staging,content_hash,turn_storage=0 AND octet_length(content)>0 AS whole_text,turn_storage=2 AND turn_revision=0 AS unpublished,
         (?3 OR project IS ?4) AND (speaker_user_id IS NULL OR speaker_user_id=?5) AS permitted FROM session_transcripts WHERE agent_id=?1 AND session_key=?2",
         Params::Positional(&[scope.agent_id.as_str().into(),key.into(),Value::Integer(i64::from(allow_move)),text(scope.project.as_deref()),text(author.user_id.as_deref())]))?;

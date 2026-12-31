@@ -654,16 +654,16 @@ async function responseOperationSummary(
 
 function rememberedTranscript(input: SessionTranscriptWriteInput | null): RememberTranscript | null {
 	if (!input?.transcript.trim()) return null;
-	const { transcript: content, harness, staged } = input;
-	if (!staged) return { content, harness };
-	const { stage, generation, plan } = staged;
+	const { transcript: content, harness, generation, capturedAt, staged } = input;
+	const write = { content, harness, generation, capturedAt };
+	if (!staged) return write;
+	const { stage, plan } = staged;
 	return {
-		content,
-		harness,
+		...write,
 		staged: {
 			token: stage.token,
 			revision: stage.revision,
-			generation,
+			generation: staged.generation,
 			batchCount: plan.batchCount,
 			turnCount: plan.count,
 			bytes: plan.bytes,

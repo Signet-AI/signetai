@@ -955,13 +955,18 @@ test("remember attaches only the witnessed reopened transcript generation", () =
 			bytes: 4,
 			change: "change",
 		};
-		remember("old-generation", 1, now);
-		remember("missing-generation", undefined, now);
-		remember("missing-clock", 2);
+		const required = expect.objectContaining({ code: "TRANSCRIPT_STAGE_REQUIRED" });
 		remember("before-reopen", 2, "2026-12-25T12:00:00.000Z");
-		remember("other-project", 2, now, "beta");
+		for (const attempt of [
+			() => remember("old-generation", 1, now),
+			() => remember("missing-generation", undefined, now),
+			() => remember("missing-clock", 2),
+			() => remember("other-project", 2, now, "beta"),
+			() => remember("unstaged", 2, now),
+		])
+			expect(attempt).toThrow(required);
 		expect(transcripts.all()).toEqual([]);
-		expect(() => remember("unstaged", 2, now)).toThrow(expect.objectContaining({ code: "TRANSCRIPT_STAGE_REQUIRED" }));
+		expect(db.prepare("SELECT scope FROM memories").all()).toEqual([{ scope: "before-reopen" }]);
 		db.exec(`INSERT INTO session_transcripts(agent_id,session_key,content,created_at,turn_storage,turn_staging)
 			VALUES('writer','example','','2026-12-27',2,'stage:1');
 			INSERT INTO session_transcript_turns(agent_id,session_key,position,revision,role,turn_hash,content)

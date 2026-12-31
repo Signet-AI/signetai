@@ -959,32 +959,13 @@ fn compaction_witness(
     let Some(session) = scope.session_key.as_deref() else {
         return Ok(witness);
     };
-    let canonical = session.strip_prefix("session:").unwrap_or(session);
-    let deletion = tx.query("SELECT project,blocked,phase,watermark,opened_at FROM session_transcript_deletions
-        WHERE agent_id=?1 AND session_key IN (?2,?3,'session:'||?3) ORDER BY session_key=?2 DESC LIMIT 2",
-        Params::Positional(&[scope.agent_id.as_str().into(), session.into(), canonical.into()]))?;
+    let at = input.captured_at.as_deref().unwrap_or_default();
+    witness.admitted =
+        crate::capture_jobs::open_session_generation(tx, &scope.agent_id, session, at, false)?
+            .is_some();
     let project = scope.project.as_deref();
     let matches_project =
         |stored: Option<&str>| stored == project || (stored.is_none() && !actor.project_required());
-    if !deletion.is_empty() {
-        if deletion.len() > 1 || !matches_project(deletion.first("project").and_then(Value::as_str))
-        {
-            return Err(Error::Invalid(
-                "Compaction session is outside the resolved scope".into(),
-            ));
-        }
-        witness.admitted = false;
-        if let (Some(captured), Some(watermark), Some(opened)) = (
-            input.captured_at.as_deref(),
-            deletion.first("watermark").and_then(Value::as_str),
-            deletion.first("opened_at").and_then(Value::as_str),
-        ) {
-            witness.admitted = deletion.first("blocked").and_then(Value::as_i64) == Some(0)
-                && deletion.first("phase").and_then(Value::as_str) == Some("complete")
-                && timestamp(captured)? > timestamp(watermark)?
-                && timestamp(captured)? >= timestamp(opened)?;
-        }
-    }
     let row = tx.query(
         "SELECT project FROM session_transcripts WHERE agent_id=? AND session_key=?",
         Params::Positional(&[scope.agent_id.as_str().into(), session.into()]),

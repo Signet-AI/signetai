@@ -116,7 +116,11 @@ export type TranscriptCaptureInput = (
 ) & { readonly input: { readonly basePath: string } };
 
 export type TranscriptCaptureAdmission =
-	| { readonly status: "admitted"; readonly capture: Exclude<TranscriptCaptureInput, { readonly kind: "audit" }> }
+	| {
+			readonly status: "admitted";
+			readonly capture: Exclude<TranscriptCaptureInput, { readonly kind: "audit" }>;
+			readonly generation?: number;
+	  }
 	| { readonly status: "text_required" }
 	| import("./audit").TranscriptAuditWrite
 	| null;
@@ -684,7 +688,8 @@ export async function writeTranscriptInStages<Result>(
 				admitted && "capture" in admitted && admitted.capture.kind === "snapshot"
 					? admitted.capture.input.transcript
 					: "";
-			const next = { ...input, transcript: kept, rawTranscript: undefined, capturedAt };
+			const generation = admitted && "capture" in admitted ? admitted.generation : undefined;
+			const next = { ...input, transcript: kept, rawTranscript: undefined, capturedAt, generation };
 			const text = [kept, canonicalSessionText(laterTurns)].filter(Boolean).join("\n");
 			const mode = input.fromStoredContent ? "keep" : input.preserveExistingContent ? "merge" : "replace";
 			const lease = { token: randomUUID(), ...session, harness, project, capturedAt };

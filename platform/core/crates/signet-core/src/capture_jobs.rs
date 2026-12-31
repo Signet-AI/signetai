@@ -800,7 +800,8 @@ fn enqueue_snapshot(
     let mut scope = permit.scope()?.clone();
     let p = &payload.prepared;
     let session = scope.session_key.as_deref().unwrap_or(&p.input.session_id);
-    if !capture_session_open(tx, &scope.agent_id, session, &p.input.captured_at, false)? {
+    if open_session_generation(tx, &scope.agent_id, session, &p.input.captured_at, false)?.is_none()
+    {
         return Ok(None);
     }
     scope.compartment_id = tx.portable_compartment(
@@ -905,13 +906,15 @@ fn enqueue_hook(
     {
         return Err(Error::AuthorityChanged);
     }
-    if !capture_session_open(
+    if open_session_generation(
         tx,
         &scope.agent_id,
         &upload.session_key,
         &p.input.captured_at,
         false,
-    )? {
+    )?
+    .is_none()
+    {
         return Ok(None);
     }
     scope.compartment_id = tx.portable_compartment(
@@ -1060,27 +1063,38 @@ fn live_session(scope: &DomainScope) -> Result<&str> {
 }
 
 fn live_session_open(tx: &mut Tx<'_>, scope: &DomainScope, at: &str) -> Result<bool> {
-    capture_session_open(tx, &scope.agent_id, live_session(scope)?, at, true)
+    let session = live_session(scope)?;
+    Ok(open_session_generation(tx, &scope.agent_id, session, at, true)?.is_some())
 }
 
-fn capture_session_open(
+pub(crate) fn open_session_generation(
     tx: &mut Tx<'_>,
     agent: &str,
     session: &str,
     at: &str,
     live: bool,
-) -> Result<bool> {
+) -> Result<Option<u64>> {
     let normalized = session
         .trim()
         .strip_prefix("session:")
         .unwrap_or(session.trim());
     let row = tx.query(
-        "SELECT blocked=0 AND (?5=0 OR ended=0) AND phase='complete' AND julianday(?3)>julianday(watermark)
+        "SELECT generation,blocked=0 AND (?5=0 OR ended=0) AND phase='complete' AND julianday(?3)>julianday(watermark)
           AND julianday(?3)>=julianday(opened_at) AS allowed FROM session_transcript_deletions
           WHERE agent_id=?1 AND session_key IN (?2,?4) ORDER BY session_key=?2 DESC LIMIT 1",
         Params::Positional(&[agent.into(),session.into(),at.into(),normalized.into(),i64::from(live).into()]),
     )?;
-    Ok(row.is_empty() || row.first("allowed").and_then(Value::as_i64) == Some(1))
+    if row.is_empty() {
+        return Ok(Some(0));
+    }
+    if row.first("allowed").and_then(Value::as_i64) != Some(1) {
+        return Ok(None);
+    }
+    row.first("generation")
+        .and_then(Value::as_i64)
+        .and_then(|generation| u64::try_from(generation).ok())
+        .map(Some)
+        .ok_or(Error::AuthorityChanged)
 }
 
 fn capture_hash(bytes: impl AsRef<[u8]>) -> String {
