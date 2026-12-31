@@ -67,7 +67,7 @@ worker, and the embedding index state.
 
 If a model migration reports `blocked-ownerless`, the old index remains active.
 To finish without vectors that have no agent identity, set
-`embedding.skipOwnerlessMigrationRows: true` in `agent.yaml`. This omits those
+`skipOwnerlessMigrationRows: true` under `embedding` in `agent.yaml`. This omits those
 vectors from the new index without deleting memories or source files. Remove the
 setting after the switch to make future migrations stop for review again. See
 [Workers and maintenance](/pipeline/workers-maintenance/).
