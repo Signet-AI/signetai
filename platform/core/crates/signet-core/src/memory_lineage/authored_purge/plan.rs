@@ -285,7 +285,7 @@ pub(super) fn build(
             id: field("id").ok_or(Error::AuthorityChanged)?.into(),
             agent: field("agent").ok_or(Error::AuthorityChanged)?.into(),
         };
-        if key.id.len() > 4096 || key.agent.len() > 4096 {
+        if key.agent.len() > 4096 {
             return Err(Error::LimitExceeded(
                 "Authored purge target exceeds plan limit".into(),
             ));

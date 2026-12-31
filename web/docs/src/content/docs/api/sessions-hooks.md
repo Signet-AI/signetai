@@ -695,8 +695,7 @@ before compaction can then be recalled again.
 
 `harness` and `summary` are required. `capturedAt` is the summary's original
 ISO timestamp; malformed values return `400`. `agentId` and `cwd` are
-optional. `sessionKey` is preserved as provided and may be up to 6144 UTF-8
-bytes; longer keys return `400`.
+optional. `sessionKey` is preserved as provided.
 
 **Response**
 

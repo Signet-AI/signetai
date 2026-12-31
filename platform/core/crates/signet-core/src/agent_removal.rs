@@ -619,15 +619,7 @@ fn exact_progress(
 }
 
 fn authorize_next(tx: &mut Tx<'_>, permit: &Permit, input: &NextAgentPurgePayload) -> Result<()> {
-    if !(1..=MAX_TURN_ROWS).contains(&input.page.limit)
-        || input.page.cursor.as_ref().is_some_and(|value| {
-            if value.starts_with(TRANSCRIPT_CURSOR) {
-                value.len() > 32_768
-            } else {
-                value.strip_prefix("source:").unwrap_or(value).len() > 4096
-            }
-        })
-    {
+    if !(1..=MAX_TURN_ROWS).contains(&input.page.limit) {
         return Err(Error::Invalid("Invalid agent purge page".into()));
     }
     exact_progress(tx, permit, &input.job_id, input.generation)?;

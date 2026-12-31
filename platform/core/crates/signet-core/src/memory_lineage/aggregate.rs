@@ -141,7 +141,7 @@ pub(super) fn authorize(
         || input.id.as_deref().is_some_and(|id| !bounded(id, 4096))
         || !(1..=256).contains(&input.source_uses.len())
         || input.source_uses.iter().any(|source| {
-            !bounded(&source.source_id, 4096)
+            source.source_id.trim().is_empty()
                 || source
                     .source_path
                     .as_ref()

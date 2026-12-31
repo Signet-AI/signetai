@@ -774,7 +774,6 @@ fn authorize_enqueue(
     if p.id.trim().is_empty()
         || p.id.len() > 512
         || p.source_identity.trim().is_empty()
-        || p.source_identity.len() > 4096
         || p.source_identity.starts_with("live-turns:")
         || p.source_identity.starts_with("live-index:")
         || !(1..=20).contains(&p.max_attempts)

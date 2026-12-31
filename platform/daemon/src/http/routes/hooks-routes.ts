@@ -1232,15 +1232,13 @@ function registerSessionEnd(app: Hono): void {
 	});
 }
 function registerCaptureRetry(app: Hono): void {
-	const text = z
-		.string()
-		.max(4096)
-		.refine((value) => value.trim().length > 0);
+	const sessionKey = z.string().refine((value) => value.trim().length > 0);
+	const text = sessionKey.max(4096);
 	const payload = z
 		.object({
 			agentId: text,
 			project: text.nullable().optional(),
-			sessionKey: text.nullable().optional(),
+			sessionKey: sessionKey.nullable().optional(),
 			compartmentId: z.number().int().positive().nullable().optional(),
 			expectedReason: z.string().max(65536),
 		})
@@ -1753,11 +1751,8 @@ function registerCompactionComplete(app: Hono): void {
 			if (!body.harness || !body.summary) {
 				return c.json({ error: "harness and summary are required" }, 400);
 			}
-			if (
-				body.sessionKey != null &&
-				(typeof body.sessionKey !== "string" || Buffer.byteLength(body.sessionKey) > 6 * 1024)
-			) {
-				return c.json({ error: "sessionKey must be a string of at most 6144 UTF-8 bytes" }, 400);
+			if (body.sessionKey != null && typeof body.sessionKey !== "string") {
+				return c.json({ error: "sessionKey must be a string" }, 400);
 			}
 			const capturedAt = parseOptionalString(body.capturedAt);
 			if (body.capturedAt !== undefined && (capturedAt === undefined || Number.isNaN(Date.parse(capturedAt)))) {

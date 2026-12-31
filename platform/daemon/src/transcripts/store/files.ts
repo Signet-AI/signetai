@@ -32,6 +32,7 @@ export interface TranscriptFileBatch {
 
 const BATCH_BYTES = 4 * 1024 * 1024;
 const MAX_TOKEN = 8192;
+const FRONTMATTER_BYTES = 32 * 1024 * 1024;
 const NAMES = ["agent_id", "session_key", "session_id", "source_sha256", "role"];
 const HASH = /^[0-9a-f]{64}$/;
 const ABSENT = 0;
@@ -255,6 +256,22 @@ export async function removeTranscriptDeletionTemp(input: {
 	);
 }
 
+async function readFrontmatter(
+	source: Awaited<ReturnType<typeof openContainedTranscriptFile>>,
+	size: number,
+): Promise<string> {
+	for (let bytes = 8192; ; bytes *= 4) {
+		const head = Buffer.alloc(Math.min(bytes, size));
+		const { bytesRead } = await source.read(head, 0, head.length, 0);
+		const text = head.subarray(0, bytesRead).toString("utf8").replaceAll("\r\n", "\n");
+		const open = text.startsWith("---\n");
+		const end = open ? text.indexOf("\n---\n", 4) : -1;
+		if (end >= 0) return text.slice(4, end);
+		if (!open || bytes >= Math.min(size, FRONTMATTER_BYTES))
+			throw new Error("Transcript artifact has no bounded frontmatter");
+	}
+}
+
 export async function redactTranscriptFileBatch(input: {
 	readonly basePath: string;
 	readonly path: string;
@@ -294,12 +311,7 @@ export async function redactTranscriptFileBatch(input: {
 				const stat = await source.stat();
 				if (!stat.isFile()) throw new Error("Transcript cleanup target is not a regular file");
 				if (path.endsWith(".md")) {
-					const head = Buffer.alloc(input.exactSessionKey ? 96 * 1024 : 8192);
-					const read = await source.read(head, 0, head.length, 0);
-					const text = head.subarray(0, read.bytesRead).toString("utf8").replaceAll("\r\n", "\n");
-					const end = text.indexOf("\n---\n", 4);
-					if (!text.startsWith("---\n") || end < 0) throw new Error("Transcript artifact has no bounded frontmatter");
-					const metadata: unknown = parse(text.slice(4, end));
+					const metadata: unknown = parse(await readFrontmatter(source, stat.size));
 					const claimed =
 						typeof metadata === "object" &&
 						metadata !== null &&

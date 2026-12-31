@@ -686,10 +686,7 @@ fn authorize_invalidation(
     permit: &Permit,
     input: &InvalidateMemoryLineagePayload,
 ) -> Result<()> {
-    if permit.scope()?.session_key.is_some()
-        || input.evidence.id.trim().is_empty()
-        || input.evidence.id.len() > 4096
-    {
+    if permit.scope()?.session_key.is_some() || input.evidence.id.trim().is_empty() {
         return Err(Error::Invalid("Invalid lineage invalidation target".into()));
     }
     validate_premise(
@@ -875,7 +872,6 @@ fn link_premises(tx: &mut Tx<'_>, permit: &Permit, input: &EvidenceLink) -> Resu
     let mut changed = 0;
     for premise in &input.premises {
         if premise.id.is_empty()
-            || premise.id.len() > 4096
             || premise
                 .source_path
                 .as_ref()
@@ -1160,7 +1156,7 @@ fn erase_source_projections(
     source: &str,
     limit: u32,
 ) -> Result<DomainProgress> {
-    if source.trim().is_empty() || source.len() > 4096 || !(1..=256).contains(&limit) {
+    if source.trim().is_empty() || !(1..=256).contains(&limit) {
         return Err(Error::Invalid("Invalid source lineage page".into()));
     }
     let agent = permit.scope()?.agent_id.as_str();

@@ -1501,7 +1501,10 @@ fn authorize_remember(
         || body
             .importance
             .is_some_and(|importance| !importance.is_finite())
-        || body.source_id.as_deref().is_some_and(|id| !valid_id(id))
+        || body
+            .source_id
+            .as_deref()
+            .is_some_and(|id| id.trim().is_empty())
         || body
             .idempotency_key
             .as_deref()

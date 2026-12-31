@@ -544,7 +544,7 @@ export async function createMcpServer(opts?: McpServerOptions): Promise<McpServe
 					agentId: z.string().min(1).max(4096),
 					expectedReason: z.string().max(65536),
 					project: z.string().min(1).max(4096).nullable().optional(),
-					sessionKey: z.string().min(1).max(4096).nullable().optional(),
+					sessionKey: z.string().min(1).nullable().optional(),
 					compartmentId: z.number().int().positive().nullable().optional(),
 				})
 				.strict(),

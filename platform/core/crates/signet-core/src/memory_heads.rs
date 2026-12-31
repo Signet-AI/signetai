@@ -77,10 +77,7 @@ fn finalize_heads(
 }
 
 fn thread_scope<'a>(permit: &'a Permit, node: &ThreadNode) -> Result<&'a DomainScope> {
-    if !matches!(node.kind, ThreadNodeKind::Summary)
-        || node.id.is_empty()
-        || node.id.len() > 64 * 1024
-    {
+    if !matches!(node.kind, ThreadNodeKind::Summary) || node.id.is_empty() {
         return Err(Error::Invalid("Thread head requires a summary node".into()));
     }
     let scope = permit.scope()?;
@@ -94,8 +91,6 @@ fn upsert_thread(tx: &mut Tx<'_>, permit: &Permit, input: &ThreadHead) -> Result
     let scope = thread_scope(permit, &input.node)?;
     if input.thread_key.trim().is_empty()
         || input.label.trim().is_empty()
-        || input.thread_key.len() > 8192
-        || input.label.len() > 8192
         || input.summary.encode_utf16().count() > 240
         || chrono::DateTime::parse_from_rfc3339(&input.latest_at).is_err()
     {
