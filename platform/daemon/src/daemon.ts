@@ -42,6 +42,7 @@ import { Hono } from "hono";
 import { startBoardProjectionWake } from "./agents/board/board";
 import { resolveDaemonAgentId } from "./agents/identity/agent-id";
 import { resumeAgentPurges } from "./agents/identity/purge-recovery";
+import { resumeAgentArchives } from "./agents/identity/removal";
 import { yieldEvery } from "./runtime/concurrency/async-yield";
 import { createAuthMiddleware, createToken, requirePermission } from "./auth";
 import {
@@ -2879,6 +2880,11 @@ async function main() {
 			);
 		}
 		const stopAgentPurgeRecovery = () => shuttingDown || migrationIntegrityWritesBlocked;
+		if (!stopAgentPurgeRecovery()) {
+			void resumeAgentArchives(AGENTS_DIR, stopAgentPurgeRecovery).catch((error: unknown) => {
+				logger.warn("startup-recovery", "Could not load pending agent archives", { error: String(error) });
+			});
+		}
 		void (async () => {
 			await deferredRuntimeGate.waitForIntegrity();
 			if (stopAgentPurgeRecovery()) return;

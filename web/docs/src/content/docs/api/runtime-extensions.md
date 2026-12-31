@@ -98,9 +98,17 @@ Remove an agent. Requires `admin`. The `default` agent cannot be removed
 (`400`).
 
 Without `purge=true`, the daemon fences the agent against writes, archives its
-records, then removes it from the local roster. If the daemon is interrupted,
-retry the same request to continue the archive. This is not the reversible
-archive operation available in an [organization](/api/organization/#agents).
+records, then removes it from the local roster. The daemon resumes interrupted
+archives on startup. `GET /api/agents` marks unfinished archives with
+`status: "archiving"`. This is not the reversible archive operation available
+in an [organization](/api/organization/#agents).
+
+An unscoped local administrator can send `Prefer: respond-async` to receive
+`202` and a `Location` header if archiving continues after admission. Poll
+`GET /api/agents/:id?archiveStatus=true` for `running`, `paused`, or `complete`.
+Repeat the DELETE to resume a paused archive. The same preference makes a
+repeat request for a completed archive return success without archiving again.
+
 With `purge=true`, the daemon fences the agent and waits for deletion to finish.
 
 | Query | Description |
