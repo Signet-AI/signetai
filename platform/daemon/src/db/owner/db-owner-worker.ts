@@ -1691,7 +1691,9 @@ export function runDbOwnerWorker(): void {
 			const visible = readScopeSql("m", scope, { current: true });
 			const orderIndex =
 				(scope.reach.kind === "shared" || scope.reach.kind === "all") &&
-				scope.projects === null && scope.compartments === "all" && !scope.inFlightUserId
+				scope.projects === null &&
+				scope.compartments === "all" &&
+				!scope.inFlightUserId
 					? " INDEXED BY idx_memories_created"
 					: "";
 			return executeReadOnlyStatement({
