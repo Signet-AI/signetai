@@ -48,12 +48,17 @@ export function seedDerived(input: DerivedSeed) {
 	);
 	const compartment = memory.compartment_id;
 	const now = new Date().toISOString();
-	const date = new Intl.DateTimeFormat("en-CA").format(new Date(now));
+	const day = new Intl.DateTimeFormat("en-CA");
+	const today = new Date(now);
+	const tomorrow = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1, 12);
 	const content = `${input.marker} seeded derived-read fixture generation ${input.generation}`;
 	const passId = "org-hr-pass";
 	const summaryId = "org-hr-summary";
 	const documentId = "org-hr-document";
-	const reflectionId = "org-hr-reflection";
+	const reflections = [
+		{ id: "org-hr-reflection", date: day.format(today) },
+		{ id: "org-hr-reflection-after-midnight", date: day.format(tomorrow) },
+	];
 	const sourceRoot = join(input.root, input.marker);
 	mkdirSync(sourceRoot, { recursive: true });
 	const existingSource = loadSourcesConfig(input.workspace).sources.find((entry) => entry.root === sourceRoot);
@@ -121,9 +126,14 @@ export function seedDerived(input: DerivedSeed) {
 		db.query(
 			"INSERT OR REPLACE INTO session_summaries (id,project,kind,content,earliest_at,latest_at,session_key,harness,agent_id,created_at,compartment_id) VALUES (?,'atlas','session',?,?,?,?, 'codex',?,?,?)",
 		).run(summaryId, content, now, now, input.sessionKey, input.agentId, now, compartment);
-		db.query(
-			"INSERT OR REPLACE INTO daily_reflections (id,agent_id,date,summary,memory_ids,created_at,compartment_id) VALUES (?,?,?,?,?,?,?)",
-		).run(reflectionId, input.agentId, date, content, JSON.stringify([input.memoryId]), now, compartment);
+		for (const reflection of reflections) {
+			db.query(
+				"INSERT OR REPLACE INTO daily_reflections (id,agent_id,date,summary,memory_ids,created_at,compartment_id) VALUES (?,?,?,?,?,?,?)",
+			).run(reflection.id, input.agentId, reflection.date, content, JSON.stringify([input.memoryId]), now, compartment);
+			db.query(
+				"INSERT OR REPLACE INTO evidence_citations (derived_kind,derived_id,agent_id,evidence_kind,evidence_id) VALUES ('reflection',?,?,'memory',?)",
+			).run(reflection.id, input.agentId, input.memoryId);
+		}
 		db.query(
 			"INSERT OR REPLACE INTO dreaming_passes (id,agent_id,mode,status,summary,scope_key,runbook_json,mutations_applied,tokens_consumed,compartment_id) VALUES (?,?,'incremental','running',?,?,?,?,?,?)",
 		).run(
@@ -145,9 +155,6 @@ export function seedDerived(input: DerivedSeed) {
 		db.query(
 			"INSERT OR REPLACE INTO documents (id,source_type,title,raw_content,status,agent_id,project,created_at,updated_at,author_user_id,compartment_id) VALUES (?,'text',?,?,'done',?,'atlas',?,?,?,?)",
 		).run(documentId, input.marker, content, input.agentId, now, now, input.userId, compartment);
-		db.query(
-			"INSERT OR REPLACE INTO evidence_citations (derived_kind,derived_id,agent_id,evidence_kind,evidence_id) VALUES ('reflection',?,?,'memory',?)",
-		).run(reflectionId, input.agentId, input.memoryId);
 		db.query("INSERT OR REPLACE INTO document_memories (document_id,memory_id,chunk_index) VALUES (?,?,0)").run(
 			documentId,
 			input.memoryId,
@@ -219,7 +226,7 @@ export function seedDerived(input: DerivedSeed) {
 		}
 	})();
 	db.close();
-	return { sourceId: source.source.id, documentId, reflectionId, summaryId, passId };
+	return { sourceId: source.source.id, documentId, summaryId, passId };
 }
 function strings(value: unknown): string[] {
 	assert(Array.isArray(value) && value.length > 0, "Expected nonempty fixture memory ids");
