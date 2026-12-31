@@ -133,7 +133,7 @@ fn write(
     ];
     args.extend(params);
     tx.query(&format!("WITH available AS (
-        SELECT c.key,c.value,m.id FROM json_each(?5) c JOIN memories m ON m.id={memory_reference}
+        SELECT c.key,c.value,m.id FROM json_each(?5) c CROSS JOIN memories m ON m.id={memory_reference}
         WHERE m.is_deleted=0 AND m.stale_at IS NULL AND m.superseded_by IS NULL
           AND COALESCE(m.visibility,'global')<>'archived' AND (COALESCE(m.visibility,'global')<>'private' OR ?8 OR m.author_user_id=?7)
           AND {project}{sql}) {statement} RETURNING memory_id"), Params::Positional(&args))
