@@ -1,7 +1,7 @@
-import { open, lstat } from "node:fs/promises";
-import { join } from "node:path";
+import { lstat, open, realpath } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import { atomicFileWrite, atomicPrivateWrite, withFileLock } from "@signet/core/private-state";
-import { AGENT_CONFIG_FILE, resolveAgentConfigFile } from "@signet/core";
+import { AGENT_CONFIG_FILE, attemptAsync, resolveAgentConfigFile } from "@signet/core";
 import { isMap, isSeq, parseDocument } from "yaml";
 import { IdentityError } from "../auth/organization-store";
 import { MemoryConfigValidationError, parseCandidateConfig, type ResolvedMemoryConfig } from "./memory-config";
@@ -41,6 +41,10 @@ export function requireValidConfig(agentsDir: string, text: string): ResolvedMem
 	}
 }
 
+async function resolveDirectory(path: string): Promise<string> {
+	return (await attemptAsync(() => realpath(path))) ?? path;
+}
+
 export async function writeWorkspaceFile(file: string, text: string): Promise<void> {
 	if (Buffer.byteLength(text) > MAX_CONFIG_BYTES) throw new IdentityError(413, "config_too_large");
 	const info = await lstat(file).catch((error: unknown) => {
@@ -48,7 +52,7 @@ export async function writeWorkspaceFile(file: string, text: string): Promise<vo
 		throw error;
 	});
 	if (info?.isSymbolicLink()) throw new IdentityError(409, "config_symlink");
-	await atomicPrivateWrite(file, text);
+	await atomicPrivateWrite(join(await resolveDirectory(dirname(file)), basename(file)), text);
 }
 
 export async function publishRuntimeConfig(agentsDir: string, text: string, followSymlink = false): Promise<void> {
@@ -58,11 +62,12 @@ export async function publishRuntimeConfig(agentsDir: string, text: string, foll
 }
 
 export async function withConfigLock<T>(agentsDir: string, run: () => Promise<T>): Promise<T> {
+	const lock = join(await resolveDirectory(agentsDir), ".pipeline-config.lock");
 	const signal = AbortSignal.timeout(CONFIG_LOCK_WAIT_MS);
 	let acquired = false;
 	try {
 		return await withFileLock(
-			join(agentsDir, ".pipeline-config.lock"),
+			lock,
 			() => {
 				acquired = true;
 				return run();
@@ -84,7 +89,7 @@ export async function pruneAgentRosterProjection(agentsDir: string, names: reado
 	const retired = new Set(names);
 	await withConfigLock(agentsDir, async () => {
 		if (resolveAgentConfigFile(agentsDir) === null) return;
-		const { text } = await readRuntimeConfigFile(agentsDir, true);
+		const { text } = await readRuntimeConfigFile(agentsDir);
 		const document = parseDocument(text);
 		if (document.errors.length) throw new IdentityError(400, "invalid_config");
 		const roster = document.getIn(["agents", "roster"], true);
@@ -95,7 +100,7 @@ export async function pruneAgentRosterProjection(agentsDir: string, names: reado
 		});
 		if (retained.length === roster.items.length) return;
 		roster.items = retained;
-		await publishRuntimeConfig(agentsDir, document.toString());
+		await publishRuntimeConfig(agentsDir, document.toString(), true);
 	});
 }
 
