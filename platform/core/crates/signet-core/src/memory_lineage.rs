@@ -1291,12 +1291,12 @@ fn authorize_transcript_derivatives(
         "WITH evidence(kind,id) AS (VALUES('transcript',?2),('transcript','session:'||?2)
             UNION ALL SELECT 'summary',id FROM session_summaries WHERE agent_id=?1 AND session_key IN (?2,'session:'||?2)
         ), derived(id) AS (
-            SELECT m.id FROM evidence e JOIN memories m ON m.agent_id=?1 AND m.source_id=e.id WHERE e.kind='transcript'
+            SELECT m.id FROM evidence e CROSS JOIN memories m INDEXED BY idx_memories_session_delete_source ON m.agent_id=?1 AND m.source_id=e.id WHERE e.kind='transcript'
               AND (m.type='session_summary' OR m.source_type IN ('transcript','session','session_summary','checkpoint'))
-            UNION SELECT d.derived_memory_id FROM evidence e JOIN derived_memory_sources d ON d.agent_id=?1 AND d.source_kind=e.kind AND d.source_id=e.id
-            UNION SELECT c.derived_id FROM evidence e JOIN evidence_citations c ON c.agent_id=?1 AND c.evidence_kind=e.kind AND c.evidence_id=e.id AND c.derived_kind='memory'
+            UNION SELECT d.derived_memory_id FROM evidence e CROSS JOIN derived_memory_sources d ON d.agent_id=?1 AND d.source_kind=e.kind AND d.source_id=e.id
+            UNION SELECT c.derived_id FROM evidence e CROSS JOIN evidence_citations c INDEXED BY idx_evidence_citations_reverse ON c.agent_id=?1 AND c.evidence_kind=e.kind AND c.evidence_id=e.id AND c.derived_kind='memory'
         )
-        SELECT m.project,m.compartment_id FROM derived JOIN memories m ON m.id=derived.id AND m.agent_id=?1 WHERE ?3 OR m.is_deleted=0
+        SELECT m.project,m.compartment_id FROM derived CROSS JOIN memories m ON m.id=derived.id AND m.agent_id=?1 WHERE ?3 OR m.is_deleted=0
         UNION SELECT project,compartment_id FROM session_summaries WHERE agent_id=?1 AND session_key IN (?2,'session:'||?2)
         UNION SELECT project,compartment_id FROM transcript_capture_jobs WHERE agent_id=?1 AND session_key IN (?2,'session:'||?2)
         UNION SELECT project,compartment_id FROM memories_cold WHERE agent_id=?1
@@ -1632,10 +1632,14 @@ fn detach_transcript(
     for _ in 0..limit {
         let candidate = tx.query(&format!("WITH lost AS (SELECT kind,id FROM session_transcript_deleted_sources WHERE agent_id=?1 AND session_key=?2 AND generation=?3 AND outcome='deleted'),
             links AS (
-                SELECT m.derived_memory_id AS id FROM derived_memory_sources m JOIN lost l ON (l.kind,l.id)=(m.source_kind,m.source_id) WHERE m.agent_id=?1
-                UNION SELECT c.derived_id FROM evidence_citations c JOIN lost l ON (l.kind,l.id)=(c.evidence_kind,c.evidence_id) WHERE c.agent_id=?1 AND c.derived_kind='memory'
-                UNION SELECT a.aggregate_memory_id FROM aggregate_evidence_sources a JOIN lost l ON (l.kind,l.id)=(a.source_kind,a.source_id) WHERE a.agent_id=?1
+                SELECT m.derived_memory_id AS id FROM lost l CROSS JOIN derived_memory_sources m ON (l.kind,l.id)=(m.source_kind,m.source_id) WHERE m.agent_id=?1
+                UNION SELECT c.derived_id FROM lost l CROSS JOIN evidence_citations c INDEXED BY idx_evidence_citations_reverse ON (l.kind,l.id)=(c.evidence_kind,c.evidence_id) WHERE c.agent_id=?1 AND c.derived_kind='memory'
+                UNION SELECT a.aggregate_memory_id FROM lost l CROSS JOIN aggregate_evidence_sources a ON (l.kind,l.id)=(a.source_kind,a.source_id) WHERE a.agent_id=?1
                 UNION SELECT a.aggregate_memory_id FROM aggregate_memory_sources a JOIN lost l ON l.kind='memory' AND l.id=a.source_memory_id WHERE a.agent_id=?1
+            ), candidates AS (
+                SELECT id FROM links
+                UNION SELECT id FROM memories INDEXED BY idx_memories_session_delete_source WHERE agent_id=?1 AND source_id IN (?2,'session:'||?2)
+                UNION SELECT id FROM lost WHERE ?5 AND kind='memory'
             ), eligible AS (
                 SELECT m.id,m.version,m.project,m.compartment_id,m.pinned,previous.outcome AS previous,
                     EXISTS (SELECT 1 FROM lost WHERE id=m.source_id AND kind=CASE
@@ -1646,7 +1650,8 @@ fn detach_transcript(
                      OR EXISTS (SELECT 1 FROM evidence_citations c WHERE c.agent_id=?1 AND c.derived_kind='memory' AND c.derived_id=m.id AND NOT EXISTS (SELECT 1 FROM lost WHERE (kind,id)=(c.evidence_kind,c.evidence_id)))
                      OR EXISTS (SELECT 1 FROM aggregate_evidence_sources a WHERE a.agent_id=?1 AND a.aggregate_memory_id=m.id AND NOT EXISTS (SELECT 1 FROM lost WHERE (kind,id)=(a.source_kind,a.source_id)))
                      OR EXISTS (SELECT 1 FROM aggregate_memory_sources a WHERE a.agent_id=?1 AND a.aggregate_memory_id=m.id AND NOT EXISTS (SELECT 1 FROM lost WHERE kind='memory' AND id=a.source_memory_id)) AS independent
-                FROM memories m LEFT JOIN session_transcript_deleted_sources previous ON previous.agent_id=?1 AND previous.session_key=?2 AND previous.generation=?3 AND previous.kind='memory' AND previous.id=m.id
+                FROM candidates CROSS JOIN memories m ON m.id=candidates.id
+                LEFT JOIN session_transcript_deleted_sources previous ON previous.agent_id=?1 AND previous.session_key=?2 AND previous.generation=?3 AND previous.kind='memory' AND previous.id=m.id
                 WHERE m.agent_id=?1 AND {project} AND (?6 IS NULL OR m.compartment_id IS ?6){read}
                 AND (COALESCE(m.visibility,'global') IN ('global','project') OR ?7 OR m.author_user_id=?8)
                 AND (?9 OR NOT EXISTS (SELECT 1 FROM (SELECT value AS label FROM json_each({labels}) UNION SELECT classification_id FROM compartment_members WHERE compartment_id=m.compartment_id) required
