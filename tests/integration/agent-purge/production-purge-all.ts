@@ -345,9 +345,11 @@ try {
 		process.env.HOME = home;
 		const { initDbAccessorLite, closeDbAccessor } = await import("../../../platform/daemon/src/db/owner/accessor");
 		const { resumeAgentPurge } = await import("../../../platform/daemon/src/agents/identity/purge-recovery");
-		const { getDbOwner } = await import("../../../platform/daemon/src/db/owner/runtime");
-		const owner = await getDbOwner(path);
+		const { createDbOwnerClient } = await import("../../../platform/daemon/src/db/owner/client");
+		const { registerDbOwnerClient } = await import("../../../platform/daemon/src/db/owner/runtime");
+		const owner = createDbOwnerClient({ dbPath: path });
 		await owner.initialize(root);
+		await registerDbOwnerClient(path, owner);
 		initDbAccessorLite(
 			path,
 			"builtin:sqlite-vec",
