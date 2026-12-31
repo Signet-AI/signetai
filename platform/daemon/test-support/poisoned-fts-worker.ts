@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { Connection } from "@signet/core-binding";
 import { runDbOwnerWorker } from "../src/db/owner/db-owner-worker";
 
@@ -12,7 +12,10 @@ let inFtsRepair = false;
 let poisoned = false;
 Connection.prototype.exec = function (this: Connection, sql: string, ...args: readonly unknown[]): void {
 	if (poisoned) appendFileSync(trace, `exec ${sql}\n`);
-	if (sql === "PRAGMA busy_timeout=0" && existsSync(arm)) inFtsRepair = true;
+	if (sql === "PRAGMA busy_timeout=0" && existsSync(arm)) {
+		inFtsRepair = true;
+		process.stdin.emit("data", readFileSync(arm, "utf8"));
+	}
 	if (inFtsRepair && sql === "COMMIT") throw new Error("injected FTS commit failure");
 	if (inFtsRepair && sql === "ROLLBACK") {
 		inFtsRepair = false;
