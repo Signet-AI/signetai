@@ -144,78 +144,82 @@ test.each(["key\t", "key\n", "key\u00a0", " padded-key ", "session:session:abc",
 	90_000,
 );
 
-test.each([4097, 8193, 100_000])("hooks store and purge a session whose key is %i bytes", async (bytes) => {
-	const daemon = await personalDaemon();
-	const agentId = "long-session-key";
-	const key = (name: string) => name.padEnd(bytes, "k");
-	try {
-		success(await request(daemon.origin, "/api/agents", {}, "POST", { name: agentId }), "create");
-		const post = async (path: string, name: string, body: object) => {
-			const session = { agentId, harness: "codex", sessionKey: key(name) };
-			const reply = await request(daemon.origin, path, {}, "POST", { ...session, ...body });
-			expect({ path, status: reply.status }).toEqual({ path, status: 200 });
-			return reply.body;
-		};
-		await post("/api/hooks/user-prompt-submit", "live", { userMessage: "The prompt" });
-		expect(await post("/api/hooks/stop", "live", { lastAssistantMessage: "The reply" })).toEqual({ recorded: true });
-		await post("/api/hooks/compaction-complete", "compacted", { summary: "Compaction with a long session key" });
-		await post("/api/hooks/remember", "live", { content: "The hook fact" });
-		await post("/api/memory/remember", "remembered", {
-			content: "The fact",
-			sourceId: key("remembered"),
-			sourceType: "codex",
-			transcript: "User: The remembered turn",
-		});
-		await post("/api/hooks/session-end", "ended", {
-			transcript: "User: The question\nAssistant: The answer",
-			reason: "session_shutdown",
-		});
-		await post("/api/hooks/session-end", "closed", { lastAssistantMessage: "The last reply" });
-		const db = new Database(join(daemon.workspace, "data", "signet.db"), { readonly: true });
+test.each([4097, 8193, 100_000])(
+	"hooks store and purge a session whose key is %i bytes",
+	async (bytes) => {
+		const daemon = await personalDaemon();
+		const agentId = "long-session-key";
+		const key = (name: string) => name.padEnd(bytes, "k");
 		try {
-			const stored = () =>
-				Object.fromEntries(
-					["live", "remembered", "ended", "closed"].map((name) => [
-						name,
-						storedTranscript(db, "agent_id = ? AND session_key = ?", agentId, key(name)),
-					]),
-				);
-			const expected = {
-				live: "User: The prompt\nAssistant: The reply",
-				remembered: "User: The remembered turn",
-				ended: "User: The question\nAssistant: The answer",
-				closed: "Assistant: The last reply",
+			success(await request(daemon.origin, "/api/agents", {}, "POST", { name: agentId }), "create");
+			const post = async (path: string, name: string, body: object) => {
+				const session = { agentId, harness: "codex", sessionKey: key(name) };
+				const reply = await request(daemon.origin, path, {}, "POST", { ...session, ...body });
+				expect({ path, status: reply.status }).toEqual({ path, status: 200 });
+				return reply.body;
 			};
-			await until(async () => stored().ended !== undefined, "captured the ended session", 20_000);
-			expect(stored()).toEqual(expected);
-			const rows = db.query<{ source_path: string }, [string, string]>(
-				"SELECT source_path FROM memory_artifacts WHERE agent_id=? AND session_key=?",
+			await post("/api/hooks/user-prompt-submit", "live", { userMessage: "The prompt" });
+			expect(await post("/api/hooks/stop", "live", { lastAssistantMessage: "The reply" })).toEqual({ recorded: true });
+			await post("/api/hooks/compaction-complete", "compacted", { summary: "Compaction with a long session key" });
+			await post("/api/hooks/remember", "live", { content: "The hook fact" });
+			await post("/api/memory/remember", "remembered", {
+				content: "The fact",
+				sourceId: key("remembered"),
+				sourceType: "codex",
+				transcript: "User: The remembered turn",
+			});
+			await post("/api/hooks/session-end", "ended", {
+				transcript: "User: The question\nAssistant: The answer",
+				reason: "session_shutdown",
+			});
+			await post("/api/hooks/session-end", "closed", { lastAssistantMessage: "The last reply" });
+			const db = new Database(join(daemon.workspace, "data", "signet.db"), { readonly: true });
+			try {
+				const stored = () =>
+					Object.fromEntries(
+						["live", "remembered", "ended", "closed"].map((name) => [
+							name,
+							storedTranscript(db, "agent_id = ? AND session_key = ?", agentId, key(name)),
+						]),
+					);
+				const expected = {
+					live: "User: The prompt\nAssistant: The reply",
+					remembered: "User: The remembered turn",
+					ended: "User: The question\nAssistant: The answer",
+					closed: "Assistant: The last reply",
+				};
+				await until(async () => stored().ended !== undefined, "captured the ended session", 20_000);
+				expect(stored()).toEqual(expected);
+				const rows = db.query<{ source_path: string }, [string, string]>(
+					"SELECT source_path FROM memory_artifacts WHERE agent_id=? AND session_key=?",
+				);
+				const files = rows.all(agentId, key("compacted")).map((row) => join(daemon.workspace, row.source_path));
+				expect(files.map((file) => existsSync(file))).toEqual([true, true]);
+				const canonical = canonicalTranscriptPath(daemon.workspace, "codex");
+				expect(readFileSync(canonical, "utf8")).toContain("The question");
+				success(await request(daemon.origin, `/api/agents/${agentId}?purge=true`, {}, "DELETE"), "purge");
+				for (const table of ["memory_artifacts", "session_transcripts", "memories"])
+					expect(db.query(`SELECT 1 FROM ${table} WHERE agent_id=?`).all(agentId)).toEqual([]);
+				expect(files.some((file) => existsSync(file))).toBe(false);
+				expect(existsSync(canonical) ? readFileSync(canonical, "utf8") : "").toBe("");
+			} finally {
+				db.close();
+			}
+		} catch (error) {
+			console.error(
+				(daemon.stderr + daemon.stdout)
+					.split("\n")
+					.filter((line) => /Agent purge could not continue/.test(line))
+					.slice(-1)
+					.join("\n"),
 			);
-			const files = rows.all(agentId, key("compacted")).map((row) => join(daemon.workspace, row.source_path));
-			expect(files.map((file) => existsSync(file))).toEqual([true, true]);
-			const canonical = canonicalTranscriptPath(daemon.workspace, "codex");
-			expect(readFileSync(canonical, "utf8")).toContain("The question");
-			success(await request(daemon.origin, `/api/agents/${agentId}?purge=true`, {}, "DELETE"), "purge");
-			for (const table of ["memory_artifacts", "session_transcripts", "memories"])
-				expect(db.query(`SELECT 1 FROM ${table} WHERE agent_id=?`).all(agentId)).toEqual([]);
-			expect(files.some((file) => existsSync(file))).toBe(false);
-			expect(existsSync(canonical) ? readFileSync(canonical, "utf8") : "").toBe("");
+			throw error;
 		} finally {
-			db.close();
+			await daemon.dispose();
 		}
-	} catch (error) {
-		console.error(
-			(daemon.stderr + daemon.stdout)
-				.split("\n")
-				.filter((line) => /Agent purge could not continue/.test(line))
-				.slice(-1)
-				.join("\n"),
-		);
-		throw error;
-	} finally {
-		await daemon.dispose();
-	}
-}, 90_000);
+	},
+	90_000,
+);
 
 test("agent purge finishes a session with more than 64 transcript cleanup pages", async () => {
 	const daemon = await personalDaemon();
