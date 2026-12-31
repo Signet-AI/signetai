@@ -40,6 +40,56 @@ const ids = ["in-scope", "other-agent", "other-project", "deleted"];
 const mutation = { changedBy: "operator label", reason: "test correction" };
 const audit = { actor: "operator label", actorType: "operator", reason: "maintenance" } as const;
 
+test("a project-limited administrator can mutate a projectless memory", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		seed(db);
+		db.prepare("UPDATE memories SET project=NULL WHERE id='in-scope'").run();
+		const request = (requestId: string): DomainWriteHeader => ({
+			...header(requestId),
+			actor: {
+				kind: "principal",
+				principal: {
+					kind: "legacy",
+					credential: { kind: "token", id: "scoped-admin" },
+					role: "admin",
+					permissions: ["modify", "forget"],
+					allowedProjects: ["alpha"],
+					boundAgentId: null,
+				},
+			},
+			target: { kind: "memory", agentId: null, project: null },
+		});
+		const forget = (id: string) =>
+			domainCall(handle, "memory.forget", {
+				...request(`forget-${id}`),
+				input: { ...mutation, memory: { id } },
+			});
+		expect(() => forget("other-project")).toThrow("not_found");
+		expect(
+			domainCall(handle, "memory.modify", {
+				...request("pin"),
+				input: { ...mutation, memory: { id: "in-scope" }, patch: { pinned: 1 } },
+			}).status,
+		).toBe("updated");
+		expect(db.prepare("SELECT pinned FROM memories WHERE id='in-scope'").get()).toEqual({ pinned: 1 });
+		expect(
+			domainCall(handle, "memory.modify", {
+				...request("unpin"),
+				input: { ...mutation, memory: { id: "in-scope" }, patch: { pinned: 0 } },
+			}).status,
+		).toBe("updated");
+		expect(forget("in-scope").status).toBe("deleted");
+		expect(db.prepare("SELECT project,is_deleted FROM memories WHERE id='in-scope'").get()).toEqual({
+			project: null,
+			is_deleted: 1,
+		});
+	} finally {
+		handle.close();
+	}
+});
+
 test("remember registers the exact local agent only if its memory write commits", () => {
 	const handle = open(":memory:", { networkFilesystem: false, now });
 	try {

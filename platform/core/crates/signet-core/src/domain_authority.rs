@@ -225,12 +225,14 @@ impl Permit<'_> {
             session_key: None,
         };
         require_audience_in_tx(tx, authority, &scope)?;
-        Ok(scoped_permit(
+        let mut child = scoped_permit(
             &DomainTarget::Agent { scope },
             self.now(),
             Some(PermitPrincipal::Borrowed(authority)),
             None,
-        ))
+        );
+        child.reader.clone_from(&self.reader);
+        Ok(child)
     }
     pub fn reader(&self) -> Option<&ReadScope> {
         self.reader.as_ref()
@@ -1024,7 +1026,7 @@ fn resolve_memory_object(
         return Ok(None);
     };
     scope_shape(&scope)?;
-    if scope.project.is_none() && authority.project_required() {
+    if scope.project.is_none() && authority.organization_mode() && authority.project_required() {
         return Ok(None);
     }
     let checked = require_project(authority, scope.project.as_deref())
@@ -1264,6 +1266,82 @@ pub(crate) fn authorize_user_transcript_offboard_in_tx(
             VALUES(?1,?2,?3,'offboardAuthority',?4,'admitted')",Params::Positional(&args[..4]))?;
     }
     Ok(transcript_purge_permit(scope, now, authority))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum StoredCompartments {
+    Name(String),
+    Ids(Vec<i64>),
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredDeletionScope {
+    reach: RequestedReach,
+    compartments: StoredCompartments,
+    projects: Option<Vec<String>>,
+    in_flight_user_id: Option<String>,
+}
+
+pub(crate) fn authorize_legacy_transcript_resume_in_tx(
+    tx: &mut Tx<'_>,
+    header: &DomainWriteHeader,
+    input: &crate::domain_types::TranscriptDeletion,
+) -> Result<Permit<'static>> {
+    let DomainTarget::Agent { scope } = &header.target else {
+        return Err(Error::AuthorityChanged);
+    };
+    checked_time(&header.now)?;
+    scope_shape(scope)?;
+    if scope.session_key.as_deref() != Some(&input.session_key) || scope.compartment_id.is_some() {
+        return Err(Error::AuthorityChanged);
+    }
+    let generation = i64::try_from(input.generation).map_err(|_| Error::AuthorityChanged)?;
+    let row = tx.query(
+        "SELECT json_extract(counts,'$.request.readScope') AS scope FROM session_transcript_deletions
+         WHERE agent_id=?1 AND session_key=?2 AND generation=?3 AND receipt_generation=?3
+           AND project IS ?4 AND blocked=1 AND phase<>'complete' AND (?6 IS NULL OR hard=?6)
+           AND json_type(counts,'$.request.principal') IS NULL
+           AND json_extract(counts,'$.request.changedBy')=?5",
+        Params::Positional(&[scope.agent_id.as_str().into(), input.session_key.as_str().into(), generation.into(),
+            scope.project.as_deref().into(), input.changed_by.as_deref().into(), input.admit_hard.map(i64::from).into()]),
+    )?;
+    let json = row
+        .first("scope")
+        .and_then(Value::as_str)
+        .ok_or(Error::AuthorityChanged)?;
+    let stored: serde_json::Value =
+        serde_json::from_str(json).map_err(|_| Error::AuthorityChanged)?;
+    if stored.get("projects").is_none() {
+        return Err(Error::AuthorityChanged);
+    }
+    let read: StoredDeletionScope =
+        serde_json::from_value(stored).map_err(|_| Error::AuthorityChanged)?;
+    match &read.reach {
+        RequestedReach::All => {}
+        RequestedReach::Own { agent_id }
+        | RequestedReach::Shared { agent_id }
+        | RequestedReach::Group { agent_id, .. }
+            if *agent_id == scope.agent_id => {}
+        _ => return Err(Error::AuthorityChanged),
+    }
+    let compartments = match read.compartments {
+        StoredCompartments::Name(name) if name == "all" => Compartments::All,
+        StoredCompartments::Ids(ids) => Compartments::Only(ids),
+        _ => return Err(Error::AuthorityChanged),
+    };
+    let read_scope = ReadScope::owner_projection(
+        read.reach,
+        compartments,
+        read.projects,
+        read.in_flight_user_id,
+    )?;
+    require_writable_agent_in_tx(tx, scope)?;
+    let authority = principal_in_tx(tx, &IsolationPrincipal::Local {}, &header.now)?;
+    let mut admitted = permit(&header.target, &header.now, Some(authority), None);
+    admitted.reader = Some(read_scope);
+    Ok(admitted)
 }
 
 pub fn authorize_parent_in_tx(

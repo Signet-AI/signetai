@@ -480,7 +480,7 @@ test("an index that cannot be cleaned keeps the purge pending with its reason un
 	expect(await left()).toEqual(NOTHING);
 }, 90_000);
 
-test("a scoped deletion started without a recorded requester waits with its reason until someone deletes it again", async () => {
+test("a scoped deletion started without a recorded requester resumes on its stored authority", async () => {
 	const target = session("s");
 	const peer = session("s", "agent-b");
 	const read = "$.request.readScope";
@@ -488,7 +488,17 @@ test("a scoped deletion started without a recorded requester waits with its reas
 		await seed(one, "User: one\nAssistant: two");
 		expect(await convert()).toBe("converted");
 	}
-	const input = { ...target, hard: false, changedBy: "user:audra", principal: { kind: "local" } as const };
+	await rows.run("UPDATE session_transcripts SET project='alpha' WHERE agent_id='agent-a' AND session_key='s'");
+	await rows.run(`INSERT INTO memories(id,agent_id,content,type,project,source_type,source_id,created_at,updated_at) VALUES
+		('included','agent-a','in scope','fact','alpha','transcript','s','2020','2020'),
+		('excluded','agent-a','out of scope','fact','beta','transcript','s','2020','2020')`);
+	const input = {
+		...target,
+		project: "alpha",
+		hard: true,
+		changedBy: "user:audra",
+		principal: { kind: "local" } as const,
+	};
 	expect(
 		await rows.owner.submit(
 			{ kind: "session_transcript_delete", input: { ...input, basePath: rows.root } },
@@ -498,7 +508,7 @@ test("a scoped deletion started without a recorded requester waits with its reas
 	await rows.run(
 		"UPDATE session_transcript_deletions SET counts=json_set(json_remove(counts,'$.request.principal'),?,json(?))",
 		read,
-		JSON.stringify({ agentId: "agent-a", visibility: "all", compartments: "all" }),
+		JSON.stringify({ reach: { kind: "own", agentId: "agent-a" }, projects: ["alpha"], compartments: [] }),
 	);
 	openAccessor();
 	const pending = () =>
@@ -507,14 +517,10 @@ test("a scoped deletion started without a recorded requester waits with its reas
 		);
 	const before = await pending();
 	expect(before).toEqual([{ phase: expect.not.stringMatching("complete"), requester: null }]);
-	for (let pass = 0; pass < 2; pass++) await resumeSessionTranscriptDeletions(getDbAccessor(), ["", ""]);
-	expect(await pending()).toEqual(before);
-	expect((await getTranscriptHealthReport(getDbAccessor(), rows.root, "agent-a")).deletions).toEqual({
-		cannotResume: 1,
-		failures: [{ ...target, reason: expect.stringContaining("Delete the session's transcript again to finish it.") }],
-	});
-	expect(reportDeletionFailures("agent-b")).toEqual({ cannotResume: 0, failures: [] });
-	expect(await rows.text(target)).toBeUndefined();
+	const deletionHealth = async (agentId: string) =>
+		(await getTranscriptHealthReport(getDbAccessor(), rows.root, agentId)).deletions;
+	expect(await deletionHealth("agent-a")).toEqual({ pending: true, cannotResume: 0, failures: [] });
+	expect(await deletionHealth("agent-b")).toEqual({ pending: false, cannotResume: 0, failures: [] });
 
 	const refused = {
 		kind: "legacy",
@@ -527,11 +533,11 @@ test("a scoped deletion started without a recorded requester waits with its reas
 	await expect(deleteSessionTranscript({ ...input, principal: refused })).rejects.toThrow("permission");
 	expect(await pending()).toEqual(before);
 
-	let result = await deleteSessionTranscript(input);
-	expect(await pending()).toEqual([{ phase: expect.any(String), requester: "local" }]);
-	for (let step = 0; result.status === "pending" && step < 50; step++) result = await deleteSessionTranscript(input);
-	expect(result).toMatchObject({ status: "complete" });
-	expect(reportDeletionFailures("agent-a")).toEqual({ cannotResume: 0, failures: [] });
+	for (let pass = 0; pass < 2; pass++) await resumeSessionTranscriptDeletions(getDbAccessor(), ["", ""]);
+	expect(await pending()).toEqual([{ phase: "complete", requester: null }]);
+	expect(await deletionHealth("agent-a")).toEqual({ pending: false, cannotResume: 0, failures: [] });
+	expect(await rows.text(target)).toBeUndefined();
+	expect(await rows.all("SELECT id FROM memories ORDER BY id")).toEqual([{ id: "excluded" }]);
 	expect(await rows.all("SELECT agent_id FROM session_transcripts")).toEqual([{ agent_id: "agent-b" }]);
 	expect(await rows.text(peer)).toBe("User: one\nAssistant: two");
 }, 90_000);

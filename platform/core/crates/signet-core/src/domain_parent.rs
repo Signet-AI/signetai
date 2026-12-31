@@ -240,6 +240,8 @@ fn transcript_deletion_permit(
                 )
             }
         }
+    } else if matches!(&header.actor, DomainActor::Scheduler {}) {
+        crate::domain_authority::authorize_legacy_transcript_resume_in_tx(tx, header, input)
     } else {
         principal(tx, header, MixedParent::TranscriptDetach)
     }

@@ -142,6 +142,7 @@ export async function ensureAgentRegistered(agentId: string): Promise<void> {
 	const deadlineMs = 5000;
 	try {
 		const owner = await getDbOwner(getDbAccessorPath());
+		if (await readAgentScopeRow(owner, id)) return;
 		const registered = await owner.submit<ChangedRows>(
 			{
 				kind: "domain",

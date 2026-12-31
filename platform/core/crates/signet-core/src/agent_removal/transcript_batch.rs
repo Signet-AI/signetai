@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 
 pub(super) const TRANSCRIPT_CURSOR: &str = "purge-transcripts/v2:";
 pub(super) const TRANSCRIPT_ROWS: u32 = 512;
+const PROJECTION_ROWS: u32 = 640;
 const TRANSCRIPT_BYTES: i64 = 512 * 1024;
 const TURN_ROWS: i64 = 100;
 
@@ -260,7 +261,11 @@ pub(super) fn purge_transcript_batch(
         );
     }
     loop {
-        let mut page = select_page(tx, agent, limit.min(TRANSCRIPT_ROWS), &cursor.position)?;
+        let row_limit = match cursor.position {
+            Position::Projections(_) => PROJECTION_ROWS,
+            Position::Transcripts(_) | Position::Captures => TRANSCRIPT_ROWS,
+        };
+        let mut page = select_page(tx, agent, limit.min(row_limit), &cursor.position)?;
         if let Some(pending) = &cursor.pending {
             page.rows.truncate(pending.rows);
         }

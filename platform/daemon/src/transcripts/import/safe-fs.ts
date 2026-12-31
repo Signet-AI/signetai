@@ -1,6 +1,6 @@
 import { openRelativeDescriptor } from "@signet/core-binding";
 import { constants as fsConstants, type BigIntStats } from "node:fs";
-import { lstat, open, opendir, realpath, rename, rm, rmdir, unlink } from "node:fs/promises";
+import { lstat, open, opendir, realpath, rename, rmdir, unlink } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import { constants as osConstants } from "node:os";
 import { createRequire } from "node:module";
@@ -252,15 +252,9 @@ export async function replaceContainedTranscriptFile(root: string, from: string,
 	}
 }
 
-export async function removeContainedTranscriptPath(
-	root: string,
-	candidate: string,
-	options: { readonly force?: boolean; readonly directory?: boolean } = {},
-): Promise<void> {
-	const parts = containedParts(root, candidate);
-	const name = parts.pop();
-	if (name === undefined) throw new UnsafeManagedTranscriptPathError("managed path is empty");
-	const parent = await openContainedDirectory(await realpath(root), parts);
+type RemovalOptions = { readonly force?: boolean; readonly directory?: boolean; readonly sync?: boolean };
+
+async function removeContainedChild(parent: FileHandle, name: string, options: RemovalOptions): Promise<void> {
 	try {
 		if (process.platform === "darwin") {
 			const api = loadDarwinFileSystem();
@@ -278,12 +272,117 @@ export async function removeContainedTranscriptPath(
 				await rmdir(target).catch((error: unknown) => {
 					if (!(options.force && error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
 				});
-			else await rm(target, { force: options.force ?? false });
+			else
+				await unlink(target).catch((error: unknown) => {
+					if (!(options.force && error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+				});
 		}
 	} catch (error) {
 		throw normalizePathError(error);
+	}
+}
+
+export async function removeContainedTranscriptPath(
+	root: string,
+	candidate: string,
+	options: RemovalOptions = {},
+): Promise<void> {
+	const parts = containedParts(root, candidate);
+	const name = parts.pop();
+	if (name === undefined) throw new UnsafeManagedTranscriptPathError("managed path is empty");
+	const parent = await openContainedDirectory(await realpath(root), parts);
+	try {
+		await removeContainedChild(parent, name, options);
+		if (options.sync) await parent.sync();
 	} finally {
 		await closeQuietly(parent);
+	}
+}
+
+export type RemoveBatchedTranscript = (path: string, validate: (file: FileHandle) => Promise<void>) => Promise<void>;
+
+interface PendingRemovalParent {
+	readonly opened: Promise<{ readonly handle: FileHandle; readonly identity: string } | null>;
+	users: number;
+	retained: boolean;
+}
+
+export async function withTranscriptRemovalBatch<T>(
+	root: string,
+	run: (remove: RemoveBatchedTranscript) => Promise<T>,
+): Promise<T> {
+	const parents = new Map<string, FileHandle>();
+	const opening = new Map<string, PendingRemovalParent>();
+	let canonical: Promise<string> | undefined;
+	const missing = (error: unknown) => {
+		if (error instanceof Error && "code" in error && error.code === "ENOENT") return null;
+		throw normalizePathError(error);
+	};
+	const openParent = async (parts: readonly string[]) => {
+		const handle = await openContainedDirectory(await (canonical ??= realpath(root)), parts).catch(missing);
+		if (!handle) return null;
+		try {
+			const info = await handle.stat({ bigint: true });
+			return { handle, identity: `${info.dev}:${info.ino}` };
+		} catch (error) {
+			await closeQuietly(handle);
+			throw error;
+		}
+	};
+	const flush = async () => {
+		const results = await Promise.allSettled(
+			[...parents.values()].map(async (parent) => {
+				try {
+					await parent.sync();
+				} finally {
+					await parent.close();
+				}
+			}),
+		);
+		parents.clear();
+		for (const result of results) if (result.status === "rejected") throw result.reason;
+	};
+	try {
+		return await run(async (candidate, validate) => {
+			const parts = containedParts(root, candidate);
+			const name = parts.pop();
+			if (name === undefined) throw new UnsafeManagedTranscriptPathError("managed path is empty");
+			const key = parts.join(sep);
+			let pending = opening.get(key);
+			if (!pending) {
+				const opened = openParent(parts).finally(() => opening.delete(key));
+				pending = { opened, users: 0, retained: false };
+				opening.set(key, pending);
+			}
+			pending.users++;
+			const directory = await pending.opened;
+			if (!directory) return;
+			const { handle: parent, identity } = directory;
+			try {
+				const file = await openContainedChild(
+					parent,
+					name,
+					fsConstants.O_RDONLY | fsConstants.O_NONBLOCK | NOFOLLOW,
+				).catch(missing);
+				if (file === null) return;
+				try {
+					await validate(file);
+				} finally {
+					await file.close();
+				}
+				const grouped = parents.has(identity) || parents.size < 32;
+				if (grouped && !parents.has(identity)) {
+					parents.set(identity, parent);
+					pending.retained = true;
+				}
+				await removeContainedChild(parent, name, { force: true });
+				if (!grouped) await parent.sync();
+			} finally {
+				if (--pending.users === 0 && !pending.retained) await closeQuietly(parent);
+			}
+		});
+	} finally {
+		await flush();
 	}
 }
 const retainedStamp = (info: BigIntStats) => `${info.dev}:${info.ino}:${info.ctimeNs}:${info.size}`;

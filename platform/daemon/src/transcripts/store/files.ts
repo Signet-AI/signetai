@@ -9,7 +9,9 @@ import {
 	openContainedTranscriptFile,
 	removeContainedTranscriptPath,
 	replaceContainedTranscriptFile,
+	type RemoveBatchedTranscript,
 } from "../import/safe-fs";
+import { withSessionArtifactLease } from "./artifact-lease";
 import { withTranscriptFileLock, chainTranscriptRecord, TRANSCRIPT_PREFIX_SEED } from "./jsonl";
 
 export interface TranscriptFileCheckpoint {
@@ -272,6 +274,40 @@ async function readFrontmatter(
 	}
 }
 
+async function assertMarkdownOwner(
+	source: Awaited<ReturnType<typeof openContainedTranscriptFile>>,
+	size: number,
+	agentId: string,
+	sessionKeys: readonly string[] | null,
+): Promise<void> {
+	const metadata: unknown = parse(await readFrontmatter(source, size));
+	if (typeof metadata !== "object" || metadata === null || !("agent_id" in metadata) || metadata.agent_id !== agentId)
+		throw new Error("Transcript artifact ownership changed");
+	const claimed =
+		"session_key" in metadata && metadata.session_key !== null
+			? metadata.session_key
+			: "session_id" in metadata
+				? metadata.session_id
+				: null;
+	if (typeof claimed !== "string" || !sessionKeys?.includes(claimed))
+		throw new Error("Transcript artifact ownership changed");
+}
+
+export function retireFencedMarkdown(
+	path: string,
+	agentId: string,
+	sessionKey: string,
+	remove: RemoveBatchedTranscript,
+): Promise<void> {
+	return withSessionArtifactLease({ agentId, sessionKey }, true, () =>
+		remove(path, async (file) => {
+			const stat = await file.stat();
+			if (!stat.isFile()) throw new Error("Transcript cleanup target is not a regular file");
+			await assertMarkdownOwner(file, stat.size, agentId, [sessionKey]);
+		}),
+	);
+}
+
 export async function redactTranscriptFileBatch(input: {
 	readonly basePath: string;
 	readonly path: string;
@@ -311,37 +347,8 @@ export async function redactTranscriptFileBatch(input: {
 				const stat = await source.stat();
 				if (!stat.isFile()) throw new Error("Transcript cleanup target is not a regular file");
 				if (path.endsWith(".md")) {
-					const metadata: unknown = parse(await readFrontmatter(source, stat.size));
-					const claimed =
-						typeof metadata === "object" &&
-						metadata !== null &&
-						"session_key" in metadata &&
-						metadata.session_key !== null
-							? metadata.session_key
-							: typeof metadata === "object" && metadata !== null && "session_id" in metadata
-								? metadata.session_id
-								: null;
-					if (
-						typeof metadata !== "object" ||
-						metadata === null ||
-						!("agent_id" in metadata) ||
-						metadata.agent_id !== input.agentId ||
-						sessionKeys === null ||
-						typeof claimed !== "string" ||
-						!sessionKeys.includes(claimed)
-					)
-						throw new Error("Transcript artifact ownership changed");
-					await removeContainedTranscriptPath(input.basePath, path, { force: true });
-					const directory = await openContainedTranscriptFile(
-						input.basePath,
-						dirname(path),
-						constants.O_RDONLY | constants.O_DIRECTORY,
-					);
-					try {
-						await directory.sync();
-					} finally {
-						await directory.close();
-					}
+					await assertMarkdownOwner(source, stat.size, input.agentId, sessionKeys);
+					await removeContainedTranscriptPath(input.basePath, path, { force: true, sync: true });
 					return {
 						done: true,
 						checkpoint: {
