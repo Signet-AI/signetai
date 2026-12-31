@@ -191,11 +191,14 @@ async function runAgentPurge(checkpoint: NativePurgeCheckpoint, shouldStop: () =
 				if (shouldStop()) return;
 				const finish = "agent.purgeFinish";
 				const ack = purgeWorkerHeader(agentId, 5_000);
-				const committed = await (await getDbOwner()).submit<PurgeProgress>(
+				const committed: PurgeProgress = await (await getDbOwner()).submit<PurgeProgress>(
 					{
 						kind: "domain",
 						ownerKind: "operator_job",
-						command: { op: finish, payload: { ...ack, input: { jobId, generation, removedArtifacts: [artifact.key] } } },
+						command: {
+							op: finish,
+							payload: { ...ack, input: { jobId, generation, removedArtifacts: [artifact.key] } },
+						},
 					},
 					{ operation: finish, lane: "maintenance", deadlineMs: ack.deadlineMs },
 				).result;

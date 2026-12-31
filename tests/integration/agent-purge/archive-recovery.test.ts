@@ -56,8 +56,12 @@ test("the CLI follows archive completion with a search backlog and succeeds on r
 	const peerCount = 10_000;
 	const { daemon, path } = await archiveFixture(peerCount);
 	try {
-		const dirty = withRead(path, (db) => db.query<{ n: number }, []>(`SELECT COUNT(*) AS n FROM fts_shard_dirty d
-			 JOIN memories m ON m.rowid=d.rowid WHERE d.base='memories_fts' AND m.agent_id='default'`).get());
+		const dirty = withRead(path, (db) =>
+			db
+				.query<{ n: number }, []>(`SELECT COUNT(*) AS n FROM fts_shard_dirty d
+			 JOIN memories m ON m.rowid=d.rowid WHERE d.base='memories_fts' AND m.agent_id='default'`)
+				.get(),
+		);
 		expect(dirty?.n).toBeGreaterThan(1000);
 		for (const flag of [[], ["--status"], []]) {
 			const result = await cli(daemon, ["agent", "remove", agentId, ...flag]);
@@ -65,7 +69,9 @@ test("the CLI follows archive completion with a search backlog and succeeds on r
 		}
 		expectArchived(path);
 		withRead(path, (db) => {
-			expect(db.query("SELECT COUNT(*) AS n FROM memories WHERE agent_id='default' AND visibility<>'archived'").get()).toEqual({ n: peerCount });
+			expect(
+				db.query("SELECT COUNT(*) AS n FROM memories WHERE agent_id='default' AND visibility<>'archived'").get(),
+			).toEqual({ n: peerCount });
 		});
 	} finally {
 		await daemon.dispose();
