@@ -82,7 +82,7 @@ export async function readAgentArchive(agentId: string): Promise<"running" | "pa
 	return row.cursor === null ? "complete" : "paused";
 }
 
-export function archiveAndRemoveAgent(
+export async function archiveAndRemoveAgent(
 	p: Principal,
 	agentId: string,
 	name: string,
@@ -122,8 +122,9 @@ export function archiveAndRemoveAgent(
 		.finally(() => archives.delete(agentId));
 	const run = { first, complete };
 	archives.set(agentId, run);
-	void complete.catch((error: unknown) => {
-		logger.warn("api", "Agent archive did not finish", { agentId, error: String(error) });
+	void Promise.allSettled([complete]).then(([outcome]) => {
+		if (outcome.status === "rejected")
+			logger.warn("api", "Agent archive did not finish", { agentId, error: String(outcome.reason) });
 	});
 	return archiveResponse(run, respondAsync);
 }
@@ -145,11 +146,14 @@ export async function resumeAgentArchives(workspace: string, shouldStop: () => b
 		for (const { id, name } of pending) {
 			if (shouldStop()) return;
 			after = id;
-			try {
-				await archiveAndRemoveAgent(localPrincipal(), id, name, workspace, false, shouldStop);
-			} catch (error) {
-				logger.warn("startup-recovery", "Could not resume agent archive", { agentId: id, error: String(error) });
-			}
+			const [outcome] = await Promise.allSettled([
+				archiveAndRemoveAgent(localPrincipal(), id, name, workspace, false, shouldStop),
+			]);
+			if (outcome.status === "rejected")
+				logger.warn("startup-recovery", "Could not resume agent archive", {
+					agentId: id,
+					error: String(outcome.reason),
+				});
 		}
 	}
 }

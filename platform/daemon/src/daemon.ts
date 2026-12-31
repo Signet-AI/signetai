@@ -2880,11 +2880,14 @@ async function main() {
 			);
 		}
 		const stopAgentPurgeRecovery = () => shuttingDown || migrationIntegrityWritesBlocked;
-		if (!stopAgentPurgeRecovery()) {
-			void resumeAgentArchives(AGENTS_DIR, stopAgentPurgeRecovery).catch((error: unknown) => {
-				logger.warn("startup-recovery", "Could not load pending agent archives", { error: String(error) });
+		void (async () => {
+			const resumed = await attemptAsync(async () => {
+				await resumeAgentArchives(AGENTS_DIR, stopAgentPurgeRecovery);
+				return true;
 			});
-		}
+			if (!resumed)
+				logger.error("startup-recovery", "Could not load pending agent archives; checkpoints remain durable");
+		})();
 		void (async () => {
 			await deferredRuntimeGate.waitForIntegrity();
 			if (stopAgentPurgeRecovery()) return;
