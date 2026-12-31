@@ -277,6 +277,30 @@ describe("Obsidian source graph structure", () => {
 		});
 	});
 
+	it("matches a literal wikilink filename in the stored path fallback", () => {
+		const input = {
+			agentId: "obsidian-graph-agent",
+			sourceId: "obsidian:test-vault",
+			sourceName: "Test Vault",
+			root: vault,
+		};
+		const near = join(vault, "literature", "aXb.md");
+		const literal = join(vault, "literature", "a_b.md");
+		for (const filePath of [near, literal]) {
+			indexObsidianSourceStructure({ ...input, filePath, content: "# Target" });
+		}
+		const doc = join(vault, "literature", "Arch-Linux", "links.md");
+		indexObsidianSourceStructure({ ...input, filePath: doc, content: "# Links\n\n[[a_b]]" });
+		const links = getDbAccessor().withReadDb((db) =>
+			db
+				.prepare(`SELECT target.source_path FROM entity_dependencies link
+				JOIN entities target ON target.id=link.target_entity_id
+				WHERE link.source_id=? AND link.dependency_type='wiki_link'`)
+				.all(input.sourceId),
+		);
+		expect(links).toEqual([{ source_path: literal }]);
+	});
+
 	it("refreshes a changed note by replacing its wiki-link dependencies", () => {
 		const doc = join(vault, "literature", "Arch-Linux", "mutable.md");
 		writeFileSync(
