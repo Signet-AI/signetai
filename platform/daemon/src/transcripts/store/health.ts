@@ -21,7 +21,7 @@ export interface TranscriptHealthReport {
 		readonly oldestUpdatedAt: string | null;
 		readonly newestUpdatedAt: string | null;
 	};
-	readonly deletions: ReturnType<typeof reportDeletionFailures>;
+	readonly deletions: ReturnType<typeof reportDeletionFailures> & { readonly pending: boolean };
 	readonly conversion: Awaited<ReturnType<typeof readConversionStatus>>;
 	readonly artifacts: {
 		readonly manifests: number;
@@ -107,20 +107,22 @@ export async function getTranscriptHealthReport(
 		...(await getTranscriptCaptureStatus(dbAccessor, agentId)),
 		...(await getTranscriptCaptureHealth(dbAccessor, agentId)),
 	};
-	const sessionStore = await dbAccessor.withReadDbAsync(
+	const { pendingDeletion, ...sessionStore } = await dbAccessor.withReadDbAsync(
 		async (db) => {
 			const where = agentId ? "AND agent_id = ?" : "";
 			const params = agentId ? [agentId] : [];
 			const row = db
 				.prepare(
-					`SELECT COUNT(*) AS rows, MIN(updated_at) AS oldest_updated_at, MAX(updated_at) AS newest_updated_at
+					`SELECT COUNT(*) AS rows, MIN(updated_at) AS oldest_updated_at, MAX(updated_at) AS newest_updated_at,
+					 EXISTS(SELECT 1 FROM session_transcript_deletions WHERE phase <> 'complete' ${where}) AS pending_deletion
 				 FROM session_transcripts WHERE turn_storage <> 2 ${where}`,
 				)
-				.get(...params) as Record<string, unknown> | undefined;
+				.get(...params, ...params);
 			return {
 				rows: asCount(row?.rows),
 				oldestUpdatedAt: asStringOrNull(row?.oldest_updated_at),
 				newestUpdatedAt: asStringOrNull(row?.newest_updated_at),
+				pendingDeletion: asCount(row?.pending_deletion) === 1,
 			};
 		},
 		{ siteToken: "db:transcript.health.session-store" },
@@ -185,7 +187,7 @@ export async function getTranscriptHealthReport(
 		capture,
 		sessionStore,
 		conversion,
-		deletions: reportDeletionFailures(agentId ?? null),
+		deletions: { ...reportDeletionFailures(agentId ?? null), pending: pendingDeletion },
 		artifacts,
 		audit: agentId
 			? {

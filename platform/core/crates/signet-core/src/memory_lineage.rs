@@ -38,23 +38,22 @@ fn scoped_memory(
             return Err(not_found());
         }
     }
+    let mut args = vec![
+        id.into(),
+        scope.agent_id.as_str().into(),
+        scope.project.as_deref().into(),
+        scope.compartment_id.into(),
+        if match_session {
+            scope.session_key.as_deref().into()
+        } else {
+            Value::Null
+        },
+    ];
+    let read = transcript_resume_filter(permit, "m", None, &mut args)?;
     let rows = tx.query(
-        "SELECT * FROM memories WHERE id=?1 AND agent_id=?2 AND project IS ?3 AND compartment_id IS ?4
-            AND (?5 IS NULL OR source_id IN (?5,'session:'||?5))",
-        Params::Positional(&[
-            id.into(),
-            scope.agent_id.as_str().into(),
-            scope.project.as_deref().into(),
-            scope.compartment_id.into(),
-            if match_session {
-                scope
-                    .session_key
-                    .as_deref()
-                    .map_or(Value::Null, Value::from)
-            } else {
-                Value::Null
-            },
-        ]),
+        &format!("SELECT m.* FROM memories m WHERE id=?1 AND agent_id=?2 AND project IS ?3 AND compartment_id IS ?4
+            AND (?5 IS NULL OR source_id IN (?5,'session:'||?5)){read}"),
+        Params::Positional(&args),
     )?;
     if rows.is_empty() {
         return Err(not_found());
@@ -1327,6 +1326,40 @@ fn authorize_transcript_derivatives(
     Ok(())
 }
 
+pub(crate) fn transcript_resume_filter(
+    permit: &Permit,
+    alias: &str,
+    session_column: Option<&str>,
+    args: &mut Vec<Value>,
+) -> Result<String> {
+    let Some(reader) = permit.reader() else {
+        return Ok(String::new());
+    };
+    let columns = if let Some(session) = session_column {
+        crate::read_scope::ScopeColumns {
+            visibility: Some(None),
+            memory: Some(None),
+            session: Some((!session.is_empty()).then_some(session)),
+            source: Some(None),
+            ..Default::default()
+        }
+    } else {
+        Default::default()
+    };
+    let predicate = crate::read_scope::read_scope_sql(alias, reader, &columns)?;
+    let mut index = args.len();
+    let mut sql = String::new();
+    for part in predicate.sql.split_inclusive('?') {
+        sql.push_str(part);
+        if part.ends_with('?') {
+            index += 1;
+            sql.push_str(&index.to_string());
+        }
+    }
+    args.extend(predicate.params);
+    Ok(sql)
+}
+
 fn cleanup_transcript_projections(
     tx: &mut Tx<'_>,
     permit: &Permit,
@@ -1335,7 +1368,7 @@ fn cleanup_transcript_projections(
 ) -> Result<(u32, u32)> {
     let scope = permit.scope()?;
     let actor = permit.principal().ok_or(Error::AuthorityChanged)?;
-    let args = [
+    let args = vec![
         scope.agent_id.as_str().into(),
         session.into(),
         project_grant(actor)?,
@@ -1352,9 +1385,11 @@ fn cleanup_transcript_projections(
         "t.agent_id=?1 AND {} AND (?5 IS NULL OR t.compartment_id IS ?5)",
         project_grant_sql("t.project", 3)
     );
+    let mut cold_args = args.clone();
+    let cold_filter = transcript_resume_filter(permit, "t", Some(""), &mut cold_args)?;
     let cold = tx.query(&format!("SELECT t.archive_id,t.memory_id,t.project,t.compartment_id FROM memories_cold t
         WHERE {partition} AND (t.source_id IN (?2,'session:'||?2) OR t.cold_source_id IN (?2,'session:'||?2))
-        {audience} ORDER BY t.archive_id LIMIT ?4"),Params::Positional(&args))?;
+        {audience}{cold_filter} ORDER BY t.archive_id LIMIT ?4"),Params::Positional(&cold_args))?;
     for i in 0..cold.len() {
         let archive = cold
             .value(i, "archive_id")
@@ -1397,10 +1432,11 @@ fn cleanup_transcript_projections(
     }
     let mut args = args;
     args[3] = i64::from(limit - archived).into();
+    let read = transcript_resume_filter(permit, "t", Some("session_key"), &mut args)?;
     let summaries = tx.query(
         &format!(
             "SELECT t.id,t.project,t.compartment_id FROM session_summaries t WHERE {partition}
-        AND t.session_key IN (?2,'session:'||?2) {audience} ORDER BY t.id LIMIT ?4"
+        AND t.session_key IN (?2,'session:'||?2) {audience}{read} ORDER BY t.id LIMIT ?4"
         ),
         Params::Positional(&args),
     )?;
@@ -1457,7 +1493,7 @@ fn detach_transcript(
         if input.purge.is_some() && !hard {
             return Err(Error::AuthorityChanged);
         }
-        if !permit.transcript_purge() {
+        if !permit.transcript_purge() && permit.reader().is_none() {
             crate::isolation_authorization::require_permission(
                 actor,
                 if hard { Admin } else { Forget },
@@ -1579,7 +1615,7 @@ fn detach_transcript(
     } else {
         "'[]'".into()
     };
-    let args = [
+    let mut args = vec![
         scope_args[0].clone(),
         scope_args[1].clone(),
         scope_args[2].clone(),
@@ -1591,6 +1627,7 @@ fn detach_transcript(
         i64::from(actor.audience_user().is_none()).into(),
     ];
     let project = project_grant_sql("m.project", 4);
+    let read = transcript_resume_filter(permit, "m", None, &mut args)?;
     let mut changed = 0;
     for _ in 0..limit {
         let candidate = tx.query(&format!("WITH lost AS (SELECT kind,id FROM session_transcript_deleted_sources WHERE agent_id=?1 AND session_key=?2 AND generation=?3 AND outcome='deleted'),
@@ -1610,7 +1647,7 @@ fn detach_transcript(
                      OR EXISTS (SELECT 1 FROM aggregate_evidence_sources a WHERE a.agent_id=?1 AND a.aggregate_memory_id=m.id AND NOT EXISTS (SELECT 1 FROM lost WHERE (kind,id)=(a.source_kind,a.source_id)))
                      OR EXISTS (SELECT 1 FROM aggregate_memory_sources a WHERE a.agent_id=?1 AND a.aggregate_memory_id=m.id AND NOT EXISTS (SELECT 1 FROM lost WHERE kind='memory' AND id=a.source_memory_id)) AS independent
                 FROM memories m LEFT JOIN session_transcript_deleted_sources previous ON previous.agent_id=?1 AND previous.session_key=?2 AND previous.generation=?3 AND previous.kind='memory' AND previous.id=m.id
-                WHERE m.agent_id=?1 AND {project} AND (?6 IS NULL OR m.compartment_id IS ?6)
+                WHERE m.agent_id=?1 AND {project} AND (?6 IS NULL OR m.compartment_id IS ?6){read}
                 AND (COALESCE(m.visibility,'global') IN ('global','project') OR ?7 OR m.author_user_id=?8)
                 AND (?9 OR NOT EXISTS (SELECT 1 FROM (SELECT value AS label FROM json_each({labels}) UNION SELECT classification_id FROM compartment_members WHERE compartment_id=m.compartment_id) required
                     WHERE NOT EXISTS (SELECT 1 FROM classification_audience a WHERE a.classification_id=required.label AND ((a.principal_kind='user' AND a.principal_id=?8) OR (a.principal_kind='group' AND a.principal_id IN (SELECT group_id FROM group_members WHERE user_id=?8))))))

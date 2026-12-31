@@ -57,21 +57,28 @@ fn purge_session(
             if hard { Admin } else { Forget },
         )?;
     }
+    let mut args = vec![
+        agent.into(),
+        session.into(),
+        crate::memory_lineage::project_grant(actor)?,
+        scope.compartment_id.into(),
+        i64::from(input.page.limit + 1).into(),
+    ];
+    let read = crate::memory_lineage::transcript_resume_filter(
+        permit,
+        "j",
+        Some("session_key"),
+        &mut args,
+    )?;
     let rows = tx.query(
         &format!(
-            "SELECT id,audit_path,project,compartment_id FROM transcript_capture_jobs
+            "SELECT id,audit_path,project,compartment_id FROM transcript_capture_jobs j
          WHERE agent_id=?1 AND session_key IN (?2,'session:'||?2)
-           AND {} AND (?4 IS NULL OR compartment_id IS ?4)
+           AND {} AND (?4 IS NULL OR compartment_id IS ?4){read}
          ORDER BY id LIMIT ?5",
             crate::memory_lineage::project_grant_sql("project", 3)
         ),
-        Params::Positional(&[
-            agent.into(),
-            session.into(),
-            crate::memory_lineage::project_grant(actor)?,
-            scope.compartment_id.into(),
-            i64::from(input.page.limit + 1).into(),
-        ]),
+        Params::Positional(&args),
     )?;
     let limit = input.page.limit as usize;
     for index in 0..rows.len().min(limit) {
