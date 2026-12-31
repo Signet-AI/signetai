@@ -137,6 +137,7 @@ describe("resolveDaemonProbeUrls", () => {
 		try {
 			writeFileSync(join(root, "agent.yaml"), "daemon:\n  url: http://127.0.0.1:43127\n");
 			expect(resolveDaemonProbeUrls(root, {})).toEqual(["http://127.0.0.1:43127", "http://[::1]:43127"]);
+			expect(resolveDaemonProbeUrls(root, { SIGNET_PORT: "43128" })[0]).toBe("http://127.0.0.1:43128");
 			expect(resolveDaemonProbeUrls(root, { SIGNET_DAEMON_URL: "https://signet.example.test:8443" })).toEqual([
 				"https://signet.example.test:8443",
 			]);

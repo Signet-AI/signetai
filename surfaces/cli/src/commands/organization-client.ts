@@ -1,4 +1,5 @@
 import { dashboardHandoffUrl } from "../lib/dashboard-handoff.js";
+import { describeNetwork, reportedNetwork } from "../lib/network-report.js";
 import { waitForOrganizationJob } from "./organization.js";
 import type { NodeTransport } from "../../../../libs/sdk/src/node.js";
 import { SignetError, SignetUnauthorizedError } from "../../../../libs/sdk/src/index.js";
@@ -33,7 +34,9 @@ export async function organizationStatus(
 		);
 	}
 	const status = await transport.get("/api/status");
-	print(JSON.stringify({ identity, status }, null, json ? undefined : 2));
+	const report = reportedNetwork(status);
+	if (!json) print(describeNetwork(report));
+	print(JSON.stringify({ identity, status, ...report }, null, json ? undefined : 2));
 }
 export async function organizationDashboard(
 	transport: NodeTransport,

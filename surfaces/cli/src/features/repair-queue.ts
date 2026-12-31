@@ -1,9 +1,4 @@
-import { LOOPBACK_HOST } from "@signet/core";
 import chalk from "chalk";
-
-export function getDaemonBaseUrl(port = 3850): string {
-	return process.env.SIGNET_DAEMON_URL ?? `http://${LOOPBACK_HOST}:${port}`;
-}
 
 export interface RepairQueueActionResult {
 	readonly action: string;

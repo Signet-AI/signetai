@@ -9,6 +9,7 @@ import {
 } from "@signet/core";
 import chalk from "chalk";
 import { createDaemonClient } from "../lib/daemon.js";
+import { selectWorkspaceDaemon } from "../lib/organization-target.js";
 import { openDashboardWithDesktopFallback, openUrlWithFallback } from "../lib/open-url.js";
 import { isDesktopWorkspacePath } from "../lib/workspace.js";
 import { installGraphiqPlugin } from "./graphiq.js";
@@ -152,7 +153,7 @@ async function applyInstalled(setup: InstalledAdmission, deps: SetupDeps): Promi
 		await startSetupDaemon(basePath, connected, deps);
 		console.log(chalk.green("  ● Daemon running"));
 	}
-	if (flags.openDashboard) await openSetupDashboard(basePath, remoteUrl, "dashboard", deps);
+	if (flags.openDashboard) await openSetupDashboard(basePath, remoteUrl, "dashboard");
 	printSetupProtectionSummary(protection);
 }
 
@@ -184,7 +185,7 @@ async function applyAdopt(setup: AdoptAdmission, deps: SetupDeps): Promise<void>
 async function openOnboarding(setup: FreshAdmission | DashboardAdmission, deps: SetupDeps): Promise<void> {
 	const { basePath, branch, flags } = setup;
 	printInteractiveIntro(basePath, deps);
-	if (branch !== "reopen" && !flags.remoteUrl) await refuseForeignDaemon(basePath, deps);
+	if (branch !== "reopen" && !flags.remoteUrl) await refuseForeignDaemon(basePath);
 	if (branch === "fresh") await applyFresh(setup, deps);
 	if (branch === "dashboard")
 		await runDashboardSetupBootstrap(
@@ -197,7 +198,7 @@ async function openOnboarding(setup: FreshAdmission | DashboardAdmission, deps: 
 		);
 	if (flags.remoteUrl) return promptTelemetryConsent(basePath);
 
-	const client = createDaemonClient(deps.DEFAULT_PORT, basePath);
+	const client = createDaemonClient(await selectWorkspaceDaemon(basePath));
 	if (client.localWorkspace && branch !== "fresh" && !(await deps.startDaemon(basePath))) {
 		throw new Error("Could not start Signet. Run signet doctor for recovery details; your workspace was preserved.");
 	}
@@ -219,8 +220,8 @@ async function openOnboarding(setup: FreshAdmission | DashboardAdmission, deps: 
 	}
 }
 
-async function refuseForeignDaemon(basePath: string, deps: SetupDeps): Promise<void> {
-	const client = createDaemonClient(deps.DEFAULT_PORT, basePath);
+async function refuseForeignDaemon(basePath: string): Promise<void> {
+	const client = createDaemonClient(await selectWorkspaceDaemon(basePath));
 	if (!client.localWorkspace) return;
 	const status = await client.fetchDaemonResult<{ agentsDir: string }>("/api/status", { timeout: 1_000 });
 	if (status.ok && status.data.agentsDir !== basePath)

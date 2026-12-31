@@ -23,6 +23,7 @@ export interface ResolvedTarget {
 	readonly origin: string;
 	readonly credential: TargetCredential;
 	readonly remote: boolean;
+	readonly named?: boolean;
 }
 const insecureHttpWarning = Symbol.for("signet.sdk.insecure-http-warning");
 function warnInsecureHttp(): void {
@@ -91,6 +92,7 @@ export async function resolveTarget(options: ResolveTargetOptions = {}): Promise
 		harness,
 		origin,
 		credential,
+		named: Boolean(selectedUrl) || !isLoopback(new URL(url).hostname),
 		remote: credential.source !== "none" || !isLoopback(new URL(url).hostname),
 	};
 }

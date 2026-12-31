@@ -2,18 +2,16 @@ import { existsSync, readFileSync } from "node:fs";
 import { atomicPrivateWrite, configDirectory, withFileLock } from "@signet/core/private-state";
 import { formatYaml } from "@signet/core";
 import { join } from "node:path";
-import { LOOPBACK_HOST, parseSimpleYaml, resolveSignetDaemonUrl } from "@signet/core";
-import { resolveWorkspacePath } from "@signet/core";
-import { selectLocalSocket, socketFetch } from "./socket-transport.js";
+import { parseSimpleYaml, resolveSignetDaemonUrl } from "@signet/core";
+import { selectedFetch } from "./socket-transport.js";
+import type { CliSelection } from "./organization-target.js";
 import {
-	cliSocket,
-	cliAgent,
-	cliTarget,
-	cliTransport,
-	cliWorkspace,
-	cliLocalWorkspace,
-} from "./organization-target.js";
-import { SignetError, apiError, SignetNetworkError, SignetTimeoutError } from "../../../../libs/sdk/src/errors.js";
+	SignetError,
+	apiError,
+	SignetNetworkError,
+	SignetResponseError,
+	SignetTimeoutError,
+} from "../../../../libs/sdk/src/errors.js";
 
 export type DaemonFetch = <T>(path: string, opts?: RequestInit & { timeout?: number }) => Promise<T | null>;
 
@@ -75,23 +73,6 @@ async function readHttpErrorBody(res: Response): Promise<{ readonly error?: stri
 	}
 }
 
-function readAuthToken(): string | undefined {
-	const apiKey = process.env.SIGNET_API_KEY?.trim();
-	if (apiKey) return apiKey;
-	const legacyToken = process.env.SIGNET_TOKEN?.trim();
-	return legacyToken || undefined;
-}
-
-function withAuthHeaders(headers?: HeadersInit): Headers {
-	const merged = new Headers(headers);
-	if (cliTarget()?.remote === false) return merged;
-	const token = readAuthToken();
-	if (token && !merged.has("Authorization")) {
-		merged.set("Authorization", `Bearer ${token}`);
-	}
-	return merged;
-}
-
 function createStreamAbortSignal(
 	callerSignal: AbortSignal | undefined,
 	timeoutMs: number | undefined,
@@ -113,10 +94,71 @@ function createStreamAbortSignal(
 	};
 }
 
-export function createDaemonClient(
-	port: number,
-	agentsDir?: string,
-): {
+interface JsonTarget {
+	readonly url: string;
+	readonly fetchDaemonResult: <T>(
+		path: string,
+		opts?: RequestInit & { timeout?: number },
+	) => Promise<DaemonFetchResult<T>>;
+}
+
+export function daemonRequestFailure(
+	result: Extract<DaemonFetchResult<unknown>, { readonly ok: false }>,
+	url: string,
+): SignetError {
+	if (result.reason === "http" && result.status !== undefined) {
+		const body = typeof result.body === "object" && result.body !== null ? result.body : {};
+		const message: unknown = result.error ?? Reflect.get(body, "message");
+		return apiError(result.status, {
+			...body,
+			error: typeof message === "string" ? message : `The daemon at ${url} answered HTTP ${result.status}`,
+		});
+	}
+	if (result.reason === "timeout")
+		return new SignetError(`The daemon at ${url} did not answer in time`, "request_timeout");
+	if (result.reason === "invalid-json")
+		return new SignetError(`The daemon at ${url} returned an invalid response`, "invalid_response");
+	return result.refused
+		? new SignetError(
+				`Daemon is not running, or cannot be reached at ${url}. To start the daemon of this machine: signet daemon start`,
+				"daemon_unavailable",
+			)
+		: new SignetError(`The daemon at ${url} closed the connection without answering`, "network_error");
+}
+
+export function daemonError(error: unknown, url: string): unknown {
+	if (error instanceof SignetResponseError) return daemonRequestFailure({ ok: false, reason: "invalid-json" }, url);
+	if (error instanceof SignetTimeoutError) return daemonRequestFailure({ ok: false, reason: "timeout" }, url);
+	if (error instanceof SignetNetworkError && isConnectionRefused(error.cause))
+		return daemonRequestFailure({ ok: false, reason: "offline", refused: true }, url);
+	return error;
+}
+
+export async function requestJson(
+	target: JsonTarget,
+	method: string,
+	path: string,
+	body?: unknown,
+	timeoutMs?: number,
+): Promise<object> {
+	const result = await target
+		.fetchDaemonResult<unknown>(path, {
+			method,
+			timeout: timeoutMs,
+			...(body === undefined ? {} : { body: JSON.stringify(body), headers: { "Content-Type": "application/json" } }),
+		})
+		.catch((error: unknown) => {
+			throw daemonError(error, target.url);
+		});
+	if (!result.ok) throw daemonRequestFailure(result, target.url);
+	if (typeof result.data !== "object" || result.data === null)
+		throw daemonRequestFailure({ ok: false, reason: "invalid-json" }, target.url);
+	return result.data;
+}
+
+export type DaemonClient = ReturnType<typeof createDaemonClient>;
+
+export function createDaemonClient(selection: CliSelection): {
 	readonly url: string;
 	readonly transport: "socket" | "tcp";
 	readonly localWorkspace: boolean;
@@ -127,36 +169,23 @@ export function createDaemonClient(
 		opts?: RequestInit & { timeout?: number; socketOnly?: boolean },
 	) => Promise<DaemonFetchResult<T>>;
 	readonly fetchDaemonStream: (path: string, opts?: RequestInit & { timeout?: number }) => Promise<DaemonStreamResult>;
-	readonly fetchDaemonRaw: (path: string, opts?: RequestInit & { timeout?: number }) => Promise<DaemonStreamResult>;
 	readonly secretApiCall: DaemonApiCall;
+	readonly apiCall: DaemonApiCall;
 } {
-	const configUrl = agentsDir ? readDaemonUrlConfig(agentsDir) : undefined;
-	const url = resolveSignetDaemonUrl({ defaultHost: LOOPBACK_HOST, defaultPort: port, configUrl });
-	const localWorkspace =
-		!configUrl &&
-		!process.env.SIGNET_DAEMON_URL?.trim() &&
-		["127.0.0.1", "localhost", "[::1]"].includes(new URL(url).hostname);
-
+	const { target, transport: remote, agent } = selection;
+	const { url } = target;
 	let usedTransport: "socket" | "tcp" = "tcp";
-	const localFetch = async (requestUrl: string, options: RequestInit, socketOnly = false): Promise<Response> => {
-		const target = cliTarget();
-		const socket = await selectLocalSocket(
-			cliWorkspace() ?? agentsDir ?? resolveWorkspacePath().path,
-			target ? !target.remote && (cliLocalWorkspace(target) || typeof cliSocket() === "string") : localWorkspace,
-			cliSocket(),
-		);
+	const localFetch = async (path: string, options: RequestInit, socketOnly = false): Promise<Response> => {
+		const socket = await selection.socket();
 		usedTransport = socket ? "socket" : "tcp";
+		if (!socket && socketOnly)
+			throw new SignetError("This request is sent only over the private local socket", "local_socket_unavailable");
 		const headers = new Headers(options.headers);
-		if (cliAgent()) headers.set("x-signet-agent-id", cliAgent() ?? "");
-		if (!socket) {
-			if (socketOnly)
-				throw new SignetError("This request is sent only over the private local socket", "local_socket_unavailable");
-			return fetch(requestUrl, { ...options, headers });
-		}
+		if (agent) headers.set("x-signet-agent-id", agent);
 		try {
-			return await socketFetch(socket, requestUrl, { ...options, headers });
+			return await selectedFetch(selection, `${url}${path}`, { ...options, headers });
 		} catch (error) {
-			if (isConnectionRefused(error) || options.signal?.aborted) throw error;
+			if (!socket || isConnectionRefused(error) || options.signal?.aborted) throw error;
 			throw new SignetError(
 				error instanceof Error ? error.message : "Local socket unavailable",
 				"local_socket_unavailable",
@@ -169,7 +198,6 @@ export function createDaemonClient(
 		opts?: RequestInit & { timeout?: number; socketOnly?: boolean },
 	): Promise<DaemonFetchResult<T>> => {
 		const { timeout, socketOnly, ...fetchOpts } = opts || {};
-		const remote = cliTransport();
 		if (remote) {
 			if (socketOnly)
 				throw new SignetError("This request is sent only over the private local socket", "local_socket_unavailable");
@@ -181,7 +209,7 @@ export function createDaemonClient(
 					body: typeof fetchOpts.body === "string" ? JSON.parse(fetchOpts.body) : undefined,
 					headers: {
 						...Object.fromEntries(new Headers(fetchOpts.headers)),
-						...(cliAgent() ? { "x-signet-agent-id": cliAgent() } : {}),
+						...(agent ? { "x-signet-agent-id": agent } : {}),
 					},
 					signal: fetchOpts.signal ?? undefined,
 					timeoutMs: timeout ?? 5000,
@@ -190,15 +218,7 @@ export function createDaemonClient(
 		}
 		try {
 			const signal = AbortSignal.timeout(timeout || 5_000);
-			const res = await localFetch(
-				`${cliTarget()?.url ?? url}${path}`,
-				{
-					...fetchOpts,
-					headers: withAuthHeaders(fetchOpts.headers),
-					signal,
-				},
-				socketOnly,
-			);
+			const res = await localFetch(path, { ...fetchOpts, signal }, socketOnly);
 			if (!res.ok) {
 				const response = await readHttpErrorBody(res);
 				return { ok: false, reason: "http", status: res.status, ...response };
@@ -223,8 +243,7 @@ export function createDaemonClient(
 		opts?: RequestInit & { timeout?: number },
 	): Promise<DaemonStreamResult> => {
 		const { timeout, ...fetchOpts } = opts || {};
-		const target = cliTarget();
-		if (target?.remote) {
+		if (remote) {
 			const timeoutMs = timeout ?? 5000;
 			const signal = fetchOpts.signal
 				? AbortSignal.any([fetchOpts.signal, AbortSignal.timeout(timeoutMs)])
@@ -232,11 +251,10 @@ export function createDaemonClient(
 			const headers = new Headers(fetchOpts.headers);
 			const token = await target.credential.get({ signal, timeoutMs });
 			if (token) headers.set("authorization", `Bearer ${token}`);
-			const agentId = cliAgent();
-			if (agentId) headers.set("x-signet-agent-id", agentId);
+			if (agent) headers.set("x-signet-agent-id", agent);
 			let response: Response;
 			try {
-				response = await fetch(`${target.url}${path}`, { ...fetchOpts, headers, signal });
+				response = await fetch(`${url}${path}`, { ...fetchOpts, headers, signal, redirect: "manual" });
 			} catch (error) {
 				if (signal.aborted) throw new SignetTimeoutError(timeoutMs);
 				throw new SignetNetworkError(
@@ -252,11 +270,7 @@ export function createDaemonClient(
 		}
 		const streamSignal = createStreamAbortSignal(fetchOpts.signal ?? undefined, timeout ?? 5_000);
 		try {
-			const res = await localFetch(`${cliTarget()?.url ?? url}${path}`, {
-				...fetchOpts,
-				headers: withAuthHeaders(fetchOpts.headers),
-				signal: streamSignal.signal,
-			});
+			const res = await localFetch(path, { ...fetchOpts, signal: streamSignal.signal });
 			if (!res.ok) {
 				const response = await readHttpErrorBody(res);
 				return { ok: false, reason: "http", status: res.status, ...response };
@@ -290,12 +304,11 @@ export function createDaemonClient(
 		body?: unknown,
 		timeoutMs = 5_000,
 	): ReturnType<DaemonApiCall> => {
-		const remote = cliTransport();
 		if (remote) return { ok: true, data: await remote.request(method, path, { body, timeoutMs }) };
 		try {
-			const res = await localFetch(`${cliTarget()?.url ?? url}${path}`, {
+			const res = await localFetch(path, {
 				method,
-				headers: withAuthHeaders(body ? { "Content-Type": "application/json" } : undefined),
+				headers: body ? { "Content-Type": "application/json" } : undefined,
 				body: body ? JSON.stringify(body) : undefined,
 				signal: AbortSignal.timeout(timeoutMs),
 			});
@@ -323,25 +336,22 @@ export function createDaemonClient(
 		}
 	};
 
+	const apiCall: DaemonApiCall = async (method, path, body, timeoutMs) => ({
+		ok: true,
+		data: await requestJson({ url, fetchDaemonResult }, method, path, body, timeoutMs),
+	});
+
 	return {
+		apiCall,
 		get transport() {
 			return usedTransport;
 		},
-		get url() {
-			return cliTarget()?.url ?? url;
-		},
-		get localWorkspace() {
-			const target = cliTarget();
-			return target ? cliLocalWorkspace(target) : localWorkspace;
-		},
-		get hasCredential() {
-			const target = cliTarget();
-			return target ? target.credential.source !== "none" : readAuthToken() !== undefined;
-		},
+		url,
+		localWorkspace: selection.local,
+		hasCredential: target.credential.source !== "none",
 		fetchFromDaemon,
 		fetchDaemonResult,
 		fetchDaemonStream,
-		fetchDaemonRaw: fetchDaemonStream,
 		secretApiCall,
 	};
 }
@@ -366,21 +376,20 @@ export async function saveDaemonLoginUrl(url: string): Promise<void> {
 	});
 }
 export function readDaemonUrlConfig(agentsDir: string): string | undefined {
-	const file = existsSync(clientConfigFile()) ? clientConfigFile() : join(agentsDir, "agent.yaml");
-	const value = daemonConfiguration(file);
-	const daemon = value.daemon;
-	if (daemon === undefined) return undefined;
-	if (typeof daemon !== "object" || daemon === null || Array.isArray(daemon))
-		throw new Error("Invalid client daemon configuration");
-	const url = "url" in daemon ? daemon.url : undefined;
-	if (url === undefined) return undefined;
-	if (typeof url !== "string" || !url.trim()) throw new Error("Invalid client daemon URL");
-	return resolveSignetDaemonUrl({ env: {}, configUrl: url });
-}
-
-export async function requireRunningDaemon(check: () => Promise<boolean>): Promise<void> {
-	if (await check()) return;
-	throw daemonNotRunning();
+	try {
+		const file = existsSync(clientConfigFile()) ? clientConfigFile() : join(agentsDir, "agent.yaml");
+		const value = daemonConfiguration(file);
+		const daemon = value.daemon;
+		if (daemon === undefined) return undefined;
+		if (typeof daemon !== "object" || daemon === null || Array.isArray(daemon))
+			throw new Error("Invalid client daemon configuration");
+		const url = "url" in daemon ? daemon.url : undefined;
+		if (url === undefined) return undefined;
+		if (typeof url !== "string" || !url.trim()) throw new Error("Invalid client daemon URL");
+		return resolveSignetDaemonUrl({ env: {}, configUrl: url });
+	} catch (error) {
+		throw new SignetError(error instanceof Error ? error.message : String(error), "invalid_config");
+	}
 }
 
 export function daemonNotRunning(): SignetError {

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDaemonClient } from "../lib/daemon.js";
 import { SignetError } from "../../../../libs/sdk/src/index.js";
-import { registerOrganizationTarget } from "../lib/organization-target.js";
+import { cliSelection, registerOrganizationTarget } from "../lib/organization-target.js";
 import { exportOrganizationData } from "./organization-export.js";
 
 const directory = mkdtempSync(join(tmpdir(), "org-export-"));
@@ -32,7 +32,7 @@ async function run(body: string): Promise<{ readonly reason?: unknown; readonly 
 	let reason: unknown;
 	program.command("export").action(async () => {
 		try {
-			await exportOrganizationData(createDaemonClient(0).fetchDaemonStream, { output });
+			await exportOrganizationData(createDaemonClient(cliSelection()).fetchDaemonStream, { output });
 		} catch (error) {
 			reason = error instanceof SignetError ? error.code : error;
 		}

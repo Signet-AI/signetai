@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { addObsidianSource, loadSourcesConfig } from "@signet/core";
 import { Command } from "commander";
 import { createDaemonClient } from "../lib/daemon";
+import { selectDaemon } from "../lib/organization-target";
 import { registerSourcesCommands } from "./sources";
 
 let dir = "";
@@ -41,7 +42,7 @@ afterEach(() => {
 });
 
 async function run(...args: string[]): Promise<void> {
-	const client = createDaemonClient(3850, dir);
+	const client = createDaemonClient(await selectDaemon({ path: dir }));
 	const program = new Command();
 	registerSourcesCommands(program, {
 		agentsDir: dir,

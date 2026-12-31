@@ -49,15 +49,21 @@ describe("resolveDaemonNetwork", () => {
 
 describe("daemonAccessLines", () => {
 	test("includes a tailnet hint when the daemon is remotely bound", () => {
-		expect(daemonAccessLines(3850, { bindHost: "0.0.0.0" })).toEqual([
-			"Dashboard: http://127.0.0.1:3850",
-			"Tailnet: this machine's Tailscale IP on port 3850",
+		expect(daemonAccessLines("http://127.0.0.1:4871", { bindHost: "0.0.0.0" })).toEqual([
+			"Dashboard: http://127.0.0.1:4871",
+			"Tailnet: this machine's Tailscale IP on port 4871",
+		]);
+	});
+
+	test("does not describe a remote address as this machine", () => {
+		expect(daemonAccessLines("https://signet.example.com", { networkMode: "tailscale" })).toEqual([
+			"Dashboard: https://signet.example.com",
 		]);
 	});
 
 	test("names the addresses the daemon reports listening on", () => {
 		expect(
-			daemonAccessLines(3850, {
+			daemonAccessLines("http://127.0.0.1:3850", {
 				networkMode: "tailscale",
 				binding: { addresses: ["127.0.0.1", "100.64.0.7"], status: "tailnet", reason: null },
 			}),

@@ -1,7 +1,8 @@
-import { attempt, resolveWorkspacePath } from "@signet/core";
-import type { CliTransportContext } from "./socket-transport.js";
+import { resolveWorkspacePath } from "@signet/core";
+import { selectLocalSocket } from "./socket-transport.js";
 import { readDaemonUrlConfig } from "./daemon.js";
-import { resolve } from "node:path";
+import { sameWorkspace } from "./host-target.js";
+import { normalizeWorkspacePath } from "./workspace.js";
 import { SignetError } from "../../../../libs/sdk/src/index.js";
 import { resolveSignetDaemonUrl } from "@signet/core/daemon-url";
 import type { Command } from "commander";
@@ -26,30 +27,54 @@ export interface CliTargetOptions {
 	readonly host?: boolean;
 	readonly schema?: boolean;
 }
-const localWorkspaceTargets = new WeakSet<ResolvedTarget>();
-let workspace: string | undefined;
-export function cliWorkspace(): string | undefined {
-	return workspace;
+export interface CliSelection {
+	readonly target: ResolvedTarget;
+	readonly workspace: string;
+	readonly local: boolean;
+	readonly agent: string | undefined;
+	readonly transport: NodeTransport | undefined;
+	readonly socket: () => Promise<string | undefined>;
+	readonly localCredential: (daemonOrigin: string) => Promise<TargetCredential | null>;
 }
-export function cliLocalWorkspace(target = selected): boolean {
-	return target !== undefined && localWorkspaceTargets.has(target);
+let requested: CliTargetOptions = {};
+let selected: CliSelection | undefined;
+let selectionFailure: SignetError | undefined;
+export function cliWorkspace(): string {
+	return normalizeWorkspacePath(requested.path ?? resolveWorkspacePath().path);
 }
-let selected: ResolvedTarget | undefined;
-let transport: NodeTransport | undefined;
-let selectedAgent: string | undefined;
-let selectedSocket: string | false | undefined;
-let localCredential: ((daemonOrigin: string) => Promise<TargetCredential | null>) | undefined;
-export function cliLocalCredential(daemonOrigin: string): Promise<TargetCredential | null> {
-	return localCredential?.(daemonOrigin) ?? Promise.resolve(null);
+export function cliSelection(): CliSelection {
+	if (selected) return selected;
+	throw selectionFailure ?? new Error("No daemon is selected for this command");
+}
+export function cliTarget(): ResolvedTarget | undefined {
+	return selected?.target;
+}
+export function cliTransport(): NodeTransport | undefined {
+	return selected?.transport;
+}
+export function cliAgent(): string | undefined {
+	return selected?.agent;
+}
+export async function selectionOr(options: CliTargetOptions, deps?: ResolveTargetOptions): Promise<CliSelection> {
+	return selected ?? selectDaemon(options, deps);
+}
+export function selectHostDaemon(path = requested.path): Promise<CliSelection> {
+	return selectDaemon({ ...requested, path, local: true, org: undefined, url: undefined });
+}
+export async function selectWorkspaceDaemon(path: string): Promise<CliSelection> {
+	return selected && sameWorkspace(selected.workspace, path)
+		? selected
+		: selectDaemon({ ...requested, path, org: undefined });
 }
 async function resolveLocalCredential(
 	deps: ResolveTargetOptions,
+	savedUrl: string | undefined,
 	nonInteractive: boolean,
 	daemonOrigin: string,
 ): Promise<TargetCredential | null> {
 	const env = deps.env ?? process.env;
 	const origin = new URL(daemonOrigin).origin;
-	const configured = [env.SIGNET_DAEMON_URL, deps.flagUrl, deps.configUrl].flatMap((url) => url?.trim() || []);
+	const configured = [env.SIGNET_DAEMON_URL, deps.flagUrl, savedUrl].flatMap((url) => url?.trim() || []);
 	if (configured.some((url) => new URL(resolveSignetDaemonUrl({ env: { SIGNET_DAEMON_URL: url } })).origin !== origin))
 		return null;
 	const target = await resolveTarget(
@@ -60,35 +85,18 @@ async function resolveLocalCredential(
 	);
 	return target.credential.source === "none" ? null : target.credential;
 }
-export function cliSocket(): string | false | undefined {
-	return selectedSocket;
-}
-export function cliTransportContext(target: ResolvedTarget, path = workspace): CliTransportContext {
-	return {
-		workspace: resolve(path ?? resolveWorkspacePath().path),
-		local: !target.remote && (localWorkspaceTargets.has(target) || typeof selectedSocket === "string"),
-		socket: selectedSocket,
-	};
-}
-export function cliTarget(): ResolvedTarget | undefined {
-	return selected;
-}
-export function cliTransport(): NodeTransport | undefined {
-	return transport;
-}
-export function cliAgent(): string | undefined {
-	return selectedAgent;
-}
+const keychainRequired = () =>
+	new SignetError(
+		"Keychain access requires interactive mode; provide an environment credential or protected key file",
+		"interactive_required",
+	);
 export function credentialOptions<T extends ResolveTargetOptions>(deps: T, nonInteractive: boolean): T {
 	if (!nonInteractive) return deps;
 	return {
 		...deps,
 		keyring: {
 			get: async () => {
-				throw new SignetError(
-					"Keychain access requires interactive mode; provide an environment credential or protected key file",
-					"interactive_required",
-				);
+				throw keychainRequired();
 			},
 			set: async () => {
 				throw new SignetError("Keychain writes require interactive mode", "interactive_required");
@@ -96,52 +104,57 @@ export function credentialOptions<T extends ResolveTargetOptions>(deps: T, nonIn
 		},
 	};
 }
-export async function resolveCliTarget(
-	options: CliTargetOptions,
+function hostTarget(env: NodeJS.ProcessEnv): ResolvedTarget {
+	const url = resolveSignetDaemonUrl({ env: { SIGNET_HOST: "127.0.0.1", SIGNET_PORT: env.SIGNET_PORT } });
+	return {
+		url,
+		origin: new URL(url).origin,
+		remote: false,
+		credential: { source: "none", get: async () => null },
+	};
+}
+export async function selectDaemon(
+	options: CliTargetOptions = {},
 	deps: ResolveTargetOptions = {},
-): Promise<ResolvedTarget> {
+): Promise<CliSelection> {
 	if (options.local && (options.org || options.url)) throw new Error("--local cannot be combined with --org or --url");
-	if (options.local) {
-		const env = deps.env ?? process.env;
-		const url = resolveSignetDaemonUrl({ env: { SIGNET_HOST: "127.0.0.1", SIGNET_PORT: env.SIGNET_PORT } });
-		const target: ResolvedTarget = {
-			url,
-			origin: new URL(url).origin,
-			remote: false,
-			credential: { source: "none", get: async () => null },
-		};
-		localWorkspaceTargets.add(target);
-		return target;
-	}
-	if (
-		options.nonInteractive &&
-		!options.org &&
-		!options.url &&
-		!deps.flagUrl &&
-		!deps.configUrl &&
-		!(deps.env ?? process.env).SIGNET_DAEMON_URL &&
-		!(deps.env ?? process.env).SIGNET_API_KEY &&
-		!(deps.env ?? process.env).SIGNET_API_KEY_FILE
-	)
-		return resolveCliTarget({ local: true }, deps);
-	const target = await resolveTarget(
-		credentialOptions({ ...deps, flagUrl: options.url ?? deps.flagUrl }, options.nonInteractive === true),
-	);
+	const workspace = normalizeWorkspacePath(options.path ?? resolveWorkspacePath().path);
+	const nonInteractive = options.nonInteractive === true;
+	const savedUrl = () => deps.configUrl ?? readDaemonUrlConfig(workspace);
+	const env = deps.env ?? process.env;
+	const { keyring } = credentialOptions(deps, nonInteractive);
+	const target = options.local
+		? hostTarget(env)
+		: await resolveTarget({
+				...deps,
+				keyring: nonInteractive && keyring ? { ...keyring, get: async () => ({ state: "unsupported" }) } : keyring,
+				flagUrl: options.url ?? deps.flagUrl,
+				get configUrl() {
+					return savedUrl();
+				},
+			});
 	if (options.org && !target.remote)
 		throw new Error("No organization instance is configured. Run `signet login --url <url>`.");
-	if (
-		!target.remote &&
-		!options.url &&
-		!deps.flagUrl &&
-		!deps.configUrl &&
-		!(deps.env ?? process.env).SIGNET_DAEMON_URL?.trim()
-	)
-		localWorkspaceTargets.add(target);
-	return target;
+	if (nonInteractive && target.remote && target.credential.source === "none") throw keychainRequired();
+	const explicitSocket = typeof options.socket === "string";
+	const local = !target.remote && !target.named && !explicitSocket;
+	let connection: Promise<string | undefined> | undefined;
+	return {
+		target,
+		workspace,
+		local,
+		agent: options.agent,
+		transport: target.remote ? new NodeTransport(target, { env: deps.env }) : undefined,
+		socket: async () => {
+			connection ??= selectLocalSocket(workspace, !target.remote && (local || explicitSocket), options.socket);
+			const path = await connection;
+			return path && selectLocalSocket(workspace, true, path);
+		},
+		localCredential: async (origin) =>
+			local ? resolveLocalCredential(deps, savedUrl(), nonInteractive, origin) : null,
+	};
 }
-function localDaemonOrigin(env: NodeJS.ProcessEnv): string {
-	return new URL(resolveSignetDaemonUrl({ env: { SIGNET_HOST: "127.0.0.1", SIGNET_PORT: env.SIGNET_PORT } })).origin;
-}
+const workspaceProcessCommands = new Set(["start", "stop", "restart"]);
 export function localOnlyMessage(name: string): string {
 	return `This manages a local daemon. Your current target is \`${name}\` (remote). Pass \`--local\`, or run it on the instance host.`;
 }
@@ -275,11 +288,8 @@ const remoteCommands = new Set([
 ]);
 export function registerOrganizationTarget(program: Command, deps: ResolveTargetOptions = {}): void {
 	selected = undefined;
-	workspace = undefined;
-	transport = undefined;
-	selectedAgent = undefined;
-	selectedSocket = undefined;
-	localCredential = undefined;
+	selectionFailure = undefined;
+	requested = {};
 	registerTargetFlags(program);
 	program.hook("preAction", async (_root, command) => {
 		for (const name of ["json", "nonInteractive"]) {
@@ -290,40 +300,42 @@ export function registerOrganizationTarget(program: Command, deps: ResolveTarget
 		const path: string[] = [];
 		for (let node: Command | null = command; node && node !== program; node = node.parent) path.unshift(node.name());
 		const options = command.opts<CliTargetOptions>();
-		const basePath = resolve(command.optsWithGlobals<CliTargetOptions>().path ?? resolveWorkspacePath().path);
-		workspace = basePath;
-		selectedSocket = options.socket;
+		const localSetup = top.name() === "setup" && options.nonInteractive && !options.org && !options.url;
+		requested = {
+			...options,
+			path: command.optsWithGlobals<CliTargetOptions>().path,
+			local: options.local || localSetup,
+		};
 		const setupWithoutTarget =
 			top.name() === "setup" && (options.join !== undefined || options.host === true || options.schema === true);
 		if (setupWithoutTarget || targetOwningCommands.has(path.join(" "))) return;
+		const daemonCommand = path[0] === "daemon" ? path.slice(1).join(" ") : path.join(" ");
+		if (typeof options.socket === "string" && workspaceProcessCommands.has(daemonCommand))
+			throw new Error(
+				`\`signet daemon ${daemonCommand}\` acts on a workspace, not on a socket. Use --path <workspace> instead of --socket.`,
+			);
 		if (options.nonInteractive && top.name() === "dashboard")
 			throw new SignetError("Browser opening is disabled by --non-interactive", "non_interactive");
-		const configUrl =
-			top.name() === "status" || top.name() === "doctor" ? attempt(() => readDaemonUrlConfig(basePath)) : undefined;
-		const localSetup = top.name() === "setup" && options.nonInteractive && !options.org && !options.url;
-		selected = await resolveCliTarget(localSetup ? { local: true } : options, {
-			...deps,
-			configUrl: deps.configUrl ?? configUrl,
-		});
+		try {
+			selected = await selectDaemon(requested, deps);
+		} catch (error) {
+			const reportsLocally = daemonCommand === "status" || daemonCommand === "doctor";
+			if (!reportsLocally || !(error instanceof SignetError) || error.code !== "invalid_config") throw error;
+			selectionFailure = error;
+			return;
+		}
+		const remoteCapable = remoteCommands.has(path.join(" "));
 		if (
-			selected.remote &&
+			selected.target.remote &&
 			!options.org &&
-			!remoteCommands.has(path.join(" ")) &&
-			selected.origin === localDaemonOrigin(deps.env ?? process.env)
+			!remoteCapable &&
+			selected.target.origin === hostTarget(deps.env ?? process.env).origin
 		)
-			selected = await resolveCliTarget({ local: true }, deps);
-		selectedAgent = options.agent;
-		const nonInteractive = options.nonInteractive === true;
-		localCredential = cliLocalWorkspace(selected)
-			? (daemonOrigin) => resolveLocalCredential(deps, nonInteractive, daemonOrigin)
-			: undefined;
-		if (selected.remote && typeof selectedSocket === "string")
-			throw new Error("--socket cannot target a remote instance");
-		transport = selected.remote ? new NodeTransport(selected, { env: deps.env }) : undefined;
-		if (selected.remote && top.name() === "import" && !selectedAgent)
-			throw new Error("Organization imports require --agent <id>.");
-
-		if (selected.remote && !remoteCommands.has(path.join(" ")))
-			throw new Error(localOnlyMessage(new URL(selected.url).hostname));
+			selected = await selectDaemon({ ...requested, local: true, url: undefined }, deps);
+		const { target } = selected;
+		if (!target.remote) return;
+		if (typeof options.socket === "string") throw new Error("--socket cannot target a remote instance");
+		if (top.name() === "import" && !options.agent) throw new Error("Organization imports require --agent <id>.");
+		if (!remoteCapable) throw new Error(localOnlyMessage(new URL(target.url).hostname));
 	});
 }

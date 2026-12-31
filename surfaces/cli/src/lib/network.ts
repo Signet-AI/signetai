@@ -58,7 +58,7 @@ export function resolveDaemonNetwork(
 	};
 }
 
-export function daemonAccessLines(port: number, info?: DaemonNetworkInfo | NetworkMode | null): string[] {
+export function daemonAccessLines(url: string, info?: DaemonNetworkInfo | NetworkMode | null): string[] {
 	const mode =
 		typeof info === "string"
 			? info
@@ -70,13 +70,15 @@ export function daemonAccessLines(port: number, info?: DaemonNetworkInfo | Netwo
 					? networkModeFromBindHost(info.bindHost)
 					: "localhost";
 
-	const lines = [`Dashboard: http://127.0.0.1:${port}`];
-	if (mode === "tailscale") {
+	const lines = [`Dashboard: ${url}`];
+	const { hostname, port, protocol } = new URL(url);
+	if (mode === "tailscale" && ["127.0.0.1", "localhost", "[::1]"].includes(hostname)) {
 		const addresses = listenAddresses(info);
+		const listened = port || (protocol === "https:" ? "443" : "80");
 		lines.push(
 			addresses.length
-				? `Tailnet: this machine's Tailscale IP on port ${port} (listening on ${addresses.join(", ")})`
-				: `Tailnet: this machine's Tailscale IP on port ${port}`,
+				? `Tailnet: this machine's Tailscale IP on port ${listened} (listening on ${addresses.join(", ")})`
+				: `Tailnet: this machine's Tailscale IP on port ${listened}`,
 		);
 	}
 	return lines;

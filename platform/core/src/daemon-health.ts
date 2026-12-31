@@ -54,7 +54,9 @@ async function readJson(
 ): Promise<{ readonly ok: boolean; readonly body: Readonly<Record<string, unknown>> } | null> {
 	const timeout = AbortSignal.timeout(options.timeoutMs ?? 1200);
 	const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
-	const response = await attemptAsync(() => (options.fetch ?? fetch)(url, { signal, headers: options.headers }));
+	const response = await attemptAsync(() =>
+		(options.fetch ?? fetch)(url, { signal, headers: options.headers, redirect: "manual" }),
+	);
 	if (!response) return null;
 	const body: unknown = await attemptAsync(() => response.json());
 	return { ok: response.ok, body: record(body) };

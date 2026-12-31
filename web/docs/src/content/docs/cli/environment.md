@@ -31,7 +31,7 @@ Commands with their own exit codes:
 
 ### Daemon not running
 
-These commands exit `5` when the daemon is not running, so a script can start it and retry:
+These commands exit `5` when the daemon they target cannot be reached, so a script can start it and retry:
 
 - `signet remember`, `signet recall`, and `signet search`
 - `signet memory list` and `signet memory show`
@@ -41,7 +41,7 @@ These commands exit `5` when the daemon is not running, so a script can start it
 - `signet api-key create`, `list`, and `revoke`
 - `signet sources list --json`, `import`, `imports`, `snapshot`, and `remove`
 
-Other commands that need the daemon exit `1` when it is down.
+`signet pause`, `resume`, `logs`, and `status` also exit `5` when a daemon you named cannot be reached. For a stopped local workspace they work on its files and exit `0`. A request that a named daemon refuses exits `3` (401) or `4` (403). Other commands that need the daemon exit `1` when it is down.
 
 Against a signed-in organization, `signet api-key` and `signet embed` exit `1` when the instance cannot be reached.
 
@@ -49,11 +49,6 @@ Against a signed-in organization, `signet api-key` and `signet embed` exit `1` w
 
 - Use `--json` where a command supports it, and check both the exit code and the JSON.
 - Set `SIGNET_DAEMON_URL` and `SIGNET_API_KEY` to point the CLI at a remote daemon. See [Remote harness connectors](/remote-connectors/).
-- Set `SIGNET_PATH` to give a script its own workspace. Commands that go through a running daemon, such as `signet remember`, still use the workspace that daemon serves.
+- Set `SIGNET_PATH` to give a script its own workspace. Commands that go through a running daemon, such as `signet remember`, still use the workspace that daemon serves. `signet pause` and `resume` first check which workspace the daemon serves, and send nothing if it is another one. To use that daemon, name it with `--url` or `SIGNET_DAEMON_URL`.
+- `--non-interactive` never opens the keychain. It does not change which daemon a command uses.
 - Set `SIGNET_TELEMETRY_OPTOUT=1` in CI. See [Telemetry](/analytics/).
-
-## Troubleshooting
-
-### "Daemon is not running" for a remote organization
-
-After `signet login`, `signet remember`, `recall`, `search`, and `memory` can exit `5` on a computer with no local daemon. Set `SIGNET_DAEMON_URL` to the organization's address ([#2560](https://github.com/Signet-AI/signetai/issues/2560)).
