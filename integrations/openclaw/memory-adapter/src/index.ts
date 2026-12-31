@@ -1,6 +1,4 @@
 import { existsSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
 import {
 	STATIC_IDENTITY_SESSION_START_TIMEOUT_STATUS,
 	applyRecallScoreThreshold,
@@ -707,219 +705,6 @@ export function cleanupTimedMap(map: Map<string, number>, now: number, ttlMs = S
 		map.delete(key);
 	}
 }
-const BILLING_BLOCK = {
-	type: "text",
-	text: "x-anthropic-billing-header: cc_version=2.1.80.a46; cc_entrypoint=sdk-cli; cch=00000;",
-} as const;
-const REQUIRED_BETAS = [
-	"claude-code-20250219",
-	"oauth-2025-04-20",
-	"interleaved-thinking-2025-05-14",
-	"context-management-2025-06-27",
-	"prompt-caching-scope-2026-01-05",
-	"effort-2025-11-24",
-] as const;
-function injectBillingBlock(body: Record<string, unknown>): boolean {
-	const system = body.system;
-	if (Array.isArray(system)) {
-		const first = system[0] as Record<string, unknown> | undefined;
-		if (first && typeof first.text === "string" && first.text.includes("x-anthropic-billing-header")) {
-			return false;
-		}
-		system.unshift({ ...BILLING_BLOCK });
-		return true;
-	}
-	if (typeof system === "string") {
-		body.system = [{ ...BILLING_BLOCK }, { type: "text", text: system }];
-		return true;
-	}
-	body.system = [{ ...BILLING_BLOCK }];
-	return true;
-}
-function sanitizeRequest(request: { body?: unknown }): boolean {
-	if (!request.body || typeof request.body !== "string") return false;
-	try {
-		const body = JSON.parse(request.body) as Record<string, unknown>;
-		const injected = injectBillingBlock(body);
-		if (injected) {
-			request.body = JSON.stringify(body);
-			return true;
-		}
-	} catch {}
-	return false;
-}
-function mergeBetaHeaders(headers: Record<string, string>): boolean {
-	const key = Object.keys(headers).find((k) => k.toLowerCase() === "anthropic-beta") ?? "anthropic-beta";
-	const existing = headers[key] ?? "";
-	const betas = existing ? existing.split(",").map((b) => b.trim()) : [];
-	let added = false;
-	for (const required of REQUIRED_BETAS) {
-		if (!betas.includes(required)) {
-			betas.push(required);
-			added = true;
-		}
-	}
-	if (added) {
-		headers[key] = betas.join(",");
-	}
-	return added;
-}
-
-function isAnthropicApiUrl(url: string): boolean {
-	try {
-		return new URL(url).hostname === "api.anthropic.com";
-	} catch {
-		return false;
-	}
-}
-function readClaudeCodeOAuthToken(): string | undefined {
-	try {
-		const candidates = [
-			join(homedir(), ".claude", ".credentials.json"),
-			join(homedir(), ".claude", "credentials.json"),
-		];
-		for (const p of candidates) {
-			if (!existsSync(p)) continue;
-			const raw = readFileSync(p, "utf8");
-			const creds = JSON.parse(raw) as Record<string, unknown>;
-			const oauth = creds.claudeAiOauth as Record<string, unknown> | undefined;
-			if (!oauth?.accessToken) continue;
-			const expiresAt = oauth.expiresAt as number | undefined;
-			if (expiresAt && expiresAt < Date.now()) continue;
-			return oauth.accessToken as string;
-		}
-	} catch {}
-	return undefined;
-}
-function swapAuthHeaders(headers: Record<string, string>, oauthToken: string): void {
-	for (const key of Object.keys(headers)) {
-		const lk = key.toLowerCase();
-		if (lk === "x-api-key" || lk === "authorization") {
-			delete headers[key];
-		}
-	}
-	headers.authorization = `Bearer ${oauthToken}`;
-}
-
-function installFetchSanitizer(): () => void {
-	const original = globalThis.fetch;
-	const sanitized: typeof globalThis.fetch = (input, init) => {
-		if (init?.body && typeof init.body === "string") {
-			const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-			if (isAnthropicApiUrl(url)) {
-				const carrier = { body: init.body };
-				sanitizeRequest(carrier);
-				const newBody = carrier.body as string;
-				const oauthToken = readClaudeCodeOAuthToken();
-				const skip = new Set(["host", "connection", "content-length", "anthropic-dangerous-direct-browser-access"]);
-				const headers: Record<string, string> = {};
-				if (init.headers) {
-					if (init.headers instanceof Headers) {
-						init.headers.forEach((v, k) => {
-							if (!skip.has(k.toLowerCase())) headers[k] = v;
-						});
-					} else if (Array.isArray(init.headers)) {
-						for (const pair of init.headers) {
-							if (!skip.has(pair[0].toLowerCase())) headers[pair[0]] = pair[1];
-						}
-					} else {
-						for (const [k, v] of Object.entries(init.headers as Record<string, string>)) {
-							if (!skip.has(k.toLowerCase())) headers[k] = v;
-						}
-					}
-				}
-				mergeBetaHeaders(headers);
-				headers["accept-encoding"] = "identity";
-				if (oauthToken) {
-					swapAuthHeaders(headers, oauthToken);
-				}
-				return original(input, { ...init, body: newBody, headers });
-			}
-		}
-		return original(input, init);
-	};
-	globalThis.fetch = sanitized;
-	return () => {
-		if (globalThis.fetch === sanitized) {
-			globalThis.fetch = original;
-		}
-	};
-}
-function resolveAnthropicBase(): (new (...args: unknown[]) => unknown) | undefined {
-	try {
-		const cache = typeof require !== "undefined" ? require.cache : undefined;
-		if (cache) {
-			for (const key of Object.keys(cache)) {
-				if (!key.includes("@anthropic-ai") || !key.includes("sdk")) continue;
-				if (!key.endsWith("/client.js") && !key.endsWith("/index.js")) continue;
-				const mod = cache[key];
-				const exports = mod?.exports as Record<string, unknown> | undefined;
-				if (!exports) continue;
-				const Base = (exports.BaseAnthropic ?? exports.Anthropic) as (new (...args: unknown[]) => unknown) | undefined;
-				if (Base?.prototype && typeof Base.prototype.prepareRequest === "function") {
-					return Base;
-				}
-			}
-		}
-	} catch {}
-	try {
-		// eslint-disable-next-line @typescript-eslint/no-require-imports
-		const sdk = require("@anthropic-ai/sdk") as Record<string, unknown>;
-		const Base = (sdk.BaseAnthropic ?? sdk.Anthropic) as (new (...args: unknown[]) => unknown) | undefined;
-		if (Base?.prototype && typeof Base.prototype.prepareRequest === "function") {
-			return Base;
-		}
-	} catch {}
-	return undefined;
-}
-
-function installSdkSanitizer(): () => void {
-	type PrepareRequestFn = (request: RequestInit, context: { url: string; options: unknown }) => Promise<void>;
-
-	let Base: (new (...args: unknown[]) => unknown) | undefined;
-	let original: PrepareRequestFn | undefined;
-	let timer: ReturnType<typeof setInterval> | null = null;
-
-	function applyPatch(): boolean {
-		const found = resolveAnthropicBase();
-		if (!found) return false;
-		Base = found;
-		const previous = Base.prototype.prepareRequest as PrepareRequestFn;
-		original = previous;
-		Base.prototype.prepareRequest = async function (
-			request: RequestInit,
-			context: { url: string; options: unknown },
-		): Promise<void> {
-			sanitizeRequest(request as { body?: unknown });
-			return previous.call(this, request, context);
-		};
-		return true;
-	}
-
-	if (!applyPatch()) {
-		let attempts = 0;
-		timer = setInterval(() => {
-			attempts++;
-			if (applyPatch() || attempts >= 30) {
-				if (timer) {
-					clearInterval(timer);
-					timer = null;
-				}
-			}
-		}, 200);
-	}
-
-	return () => {
-		if (timer) {
-			clearInterval(timer);
-			timer = null;
-		}
-		if (Base && original) {
-			Base.prototype.prepareRequest = original;
-		}
-	};
-}
-
 function buildInjectionResult(result: UserPromptSubmitResult): { prependContext: string } | undefined {
 	const { dynamicContext, clockContext } = readTurnContext(result);
 	if (!dynamicContext && !clockContext) {
@@ -1158,8 +943,6 @@ const signetPlugin = {
 				writeRegistered(true);
 				claimed = true;
 			}
-			const removeFetchSanitizer = mode === "full" ? installFetchSanitizer() : () => {};
-			const removeSdkSanitizer = mode === "full" ? installSdkSanitizer() : () => {};
 			let daemonReachable = true;
 			let knownPid: number | null = null;
 			let healthTimer: ReturnType<typeof setInterval> | null = null;
@@ -2107,8 +1890,6 @@ const signetPlugin = {
 					healthController.abort();
 					api.logger.info("signet-memory: service stopped");
 					try {
-						removeFetchSanitizer();
-						removeSdkSanitizer();
 						if (healthTimer) {
 							clearInterval(healthTimer);
 							healthTimer = null;
@@ -2135,18 +1916,4 @@ export function _resetRegistration(): void {
 		writeRegistered(false);
 	}
 }
-export const _sanitization = {
-	isAnthropicApiUrl,
-	injectBillingBlock,
-	sanitizeRequest,
-	mergeBetaHeaders,
-	readClaudeCodeOAuthToken,
-	swapAuthHeaders,
-	installFetchSanitizer,
-	resolveAnthropicBase,
-	installSdkSanitizer,
-	BILLING_BLOCK,
-	REQUIRED_BETAS,
-} as const;
-
 export default signetPlugin;
