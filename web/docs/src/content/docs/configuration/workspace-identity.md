@@ -34,22 +34,37 @@ Signet does not recreate a missing or incomplete workspace. Restore it, or run `
 
 ### Change the saved workspace
 
-Stop the daemon first. The command copies the SQLite database, and a copy taken while the daemon is writing can be inconsistent ([#2367](https://github.com/Signet-AI/signetai/issues/2367)).
+`signet workspace set` moves your workspace to another directory: it copies everything, then selects the copy. The old workspace stays as it is.
 
 ```bash
 signet daemon stop
 signet workspace set /path/to/workspace
 signet daemon start
+signet sync
 ```
 
-`signet workspace set`:
+`signet sync` gives connected harnesses the new path. Check your memories and secrets, then delete the old directory. Logs are not copied, so save the ones you need first.
 
-1. copies the current workspace's files into the new directory
-2. stops with a list of conflicts if a file in the destination differs, unless you pass `--force`
-3. updates discovered OpenClaw configs to the new path, unless you pass `--no-patch-openclaw`
-4. saves the selection in `workspace.json`
+Before you start:
 
-Without a path, it offers a list of detected workspaces in an interactive terminal.
+- Stop the daemon. The command refuses while a Signet process uses the workspace.
+- Choose a missing or empty directory. The command refuses one that has files. It also refuses a mount point; choose a directory inside it.
+- Mount every disk that the workspace uses. The command refuses if a `database`, `data`, `transcripts`, `runtime`, or `imports` path outside the workspace is missing, or is a link that leads nowhere.
+- Unlock your system keychain if you use [secrets](/secrets/). If their key can't be carried over, the old workspace stays selected.
+
+The command makes the copy in a directory named `<name>.signet-move-<id>` beside the new path, and renames it when it is complete. If the command fails or is interrupted, the old workspace stays selected. Run the same command again: it removes the unfinished copy and starts over. An unfinished copy that you used as a workspace is left alone.
+
+If the copy was completed but not selected, the new path already has files. The error message says whether to select it with `--use-existing` or to delete it and start over.
+
+The command also:
+
+- brings a database, transcripts, or other Signet state stored outside the workspace into the new directory. `files` and `skills` directories outside the workspace stay where they are.
+- updates discovered OpenClaw configs to the new path, unless you pass `--no-patch-openclaw`.
+- names settings that still point to the old path. If `SIGNET_PATH` or `SIGNET_WORKSPACE` is set, change it yourself.
+
+To select a workspace that already exists, for example to go back to the old one, add `--use-existing`. It copies nothing, so memories saved since the move stay in the other workspace.
+
+Without a path, the command offers a list of detected workspaces in an interactive terminal.
 
 Do not point two daemons at the same workspace.
 

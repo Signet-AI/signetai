@@ -137,20 +137,20 @@ Opens the same dashboard onboarding as `signet setup`. For scripted changes, use
 ```bash
 signet workspace status
 signet workspace set /path/to/workspace
-signet workspace set /path/to/workspace --force
+signet workspace set /path/to/workspace --use-existing
 ```
 
 | Command | What it does |
 |---|---|
 | `signet workspace status` | Show the active workspace and where the choice came from. |
-| `signet workspace set [path]` | Save a new default workspace and copy files to it. Without a path, it asks. |
+| `signet workspace set [path]` | Copy the workspace to a missing or empty directory and select it. The old one is kept. Without a path, it asks. |
 
 | `set` option | Meaning |
 |---|---|
-| `--force` | Overwrite files that already exist at the destination. |
+| `--use-existing` | Select a workspace that already exists at the path. Copies nothing. |
 | `--no-patch-openclaw` | Do not update OpenClaw configs that point at the old workspace. |
 
-Stop the daemon before `workspace set` and start it afterward. See [Change the saved workspace](/configuration/workspace-identity/#change-the-saved-workspace).
+Stop the daemon before `workspace set`; the command refuses while it runs. Start it afterward and run `signet sync`. See [Change the saved workspace](/configuration/workspace-identity/#change-the-saved-workspace).
 
 ## `signet index`
 
