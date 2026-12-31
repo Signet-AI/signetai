@@ -16,6 +16,7 @@ import {
 import { tmpdir } from "node:os";
 import * as fs from "node:fs/promises";
 import { join } from "node:path";
+import { parse } from "yaml";
 import { redactTranscriptFileBatch, type TranscriptFileBatch, type TranscriptFileCheckpoint } from "./files";
 
 const AGENT = "agent-a";
@@ -352,6 +353,72 @@ test("a legacy markdown artifact owned by another agent or key is left alone", a
 			}),
 		).rejects.toThrow("ownership");
 		expect(existsSync(artifact)).toBe(true);
+	}
+});
+
+const DAEMON_HEADER = [
+	'kind: "manifest"',
+	`agent_id: "${AGENT}"`,
+	`session_id: "${KEY}"`,
+	`session_key: "${KEY}"`,
+	"project: null",
+	"revision: 3",
+	"memory_ids:",
+	'  - "first: memory"',
+	"  - null",
+	"related:",
+	'memory_sentence: "Kept \\"quoted\\" text: # not a comment, C:\\\\logs, \\u00e9\\ud83d\\ude00"',
+];
+const OWNED = [`agent_id: "${AGENT}"`, `session_key: "${KEY}"`];
+
+test.each([
+	["the daemon's header", DAEMON_HEADER, true],
+	["an escaped owner", ['agent_id: "\\u0061gent-a"', `session_key: "session:${KEY}"`], true],
+	["YAML-only escapes", ['agent_id: "\\x61gent-a"', `session_key: "${KEY}"`], true],
+	["plain and single-quoted owners", [`agent_id: ${AGENT} # owner`, `session_key: '${KEY}'`], true],
+	["block scalars", [`agent_id: ${AGENT}`, "session_key: |-", `  ${KEY}`], true],
+	["quoted keys", [`"agent_id": "${AGENT}"`, `'session_key': "${KEY}"`], true],
+	["a null key before the session id", [`agent_id: "${AGENT}"`, "session_key: null", `session_id: "${KEY}"`], true],
+	["an empty key before the session id", [`agent_id: "${AGENT}"`, "session_key:", `session_id: "${KEY}"`], true],
+	["owner text inside a block scalar", [...OWNED, "note: |", '  agent_id: "agent-b"'], true],
+	["a duplicate owner", [...OWNED, `agent_id: "${AGENT}"`], false],
+	["a duplicate owner in other quoting", [...OWNED, `'agent_id': "${AGENT}"`], false],
+	["a duplicate unrelated key", [...OWNED, "kind: null", 'kind: "compaction"'], false],
+	[
+		"a list as the session key",
+		[`agent_id: "${AGENT}"`, "session_key:", `  - "${KEY}"`, `session_id: "${KEY}"`],
+		false,
+	],
+	["owners in a nested map", ["owner:", `  agent_id: "${AGENT}"`, `  session_key: "${KEY}"`], false],
+	["an owner in a block scalar", ["note: |", `  agent_id: "${AGENT}"`, `session_key: "${KEY}"`], false],
+	["a missing owner", [`session_key: "${KEY}"`], false],
+	["another owner", ['agent_id: "agent-b"', `session_key: "${KEY}"`], false],
+	["another key beside a matching id", [...OWNED.slice(0, 1), 'session_key: "other"', `session_id: "${KEY}"`], false],
+	["a numeric key", [`agent_id: "${AGENT}"`, "session_key: 12", `session_id: "${KEY}"`], false],
+	["an unterminated value", [...OWNED, 'kind: "compaction'], false],
+	["an invalid escape", [...OWNED, 'kind: "\\q"'], false],
+	["a list item without a list", [...OWNED, '  - "stray"'], false],
+	["a stray line", [...OWNED, "stray"], false],
+] as const)("markdown ownership reads %s as YAML does", async (_, lines, owned) => {
+	const artifact = join(root, "transcripts", "legacy.md");
+	const yaml = () => {
+		const { agent_id, session_key, session_id } = parse(lines.join("\n"));
+		return agent_id === AGENT && [KEY, `session:${KEY}`].includes(session_key ?? session_id);
+	};
+	if (owned) expect(yaml()).toBe(true);
+	for (const newline of ["\n", "\r\n"]) {
+		writeFileSync(artifact, ["---", ...lines, "---", "body", ""].join(newline));
+		const removal = redactTranscriptFileBatch({
+			basePath: root,
+			path: "transcripts/legacy.md",
+			agentId: AGENT,
+			sessionKey: KEY,
+			generation: 1,
+			checkpoint: null,
+		});
+		if (owned) await removal;
+		else await expect(removal).rejects.toThrow();
+		expect(existsSync(artifact)).toBe(!owned);
 	}
 });
 

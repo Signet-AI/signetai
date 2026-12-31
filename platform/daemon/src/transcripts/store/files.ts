@@ -35,6 +35,10 @@ export interface TranscriptFileBatch {
 const BATCH_BYTES = 4 * 1024 * 1024;
 const MAX_TOKEN = 8192;
 const FRONTMATTER_BYTES = 32 * 1024 * 1024;
+const SCALAR = String.raw`null|true|false|-?(?:0|[1-9]\d*)(?:\.\d+)?|"[^"\\\x00-\x1f]*(?:\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4})[^"\\\x00-\x1f]*)*"`;
+const FIELD = new RegExp(`^([a-z][a-z0-9_]{0,63}):(?: (${SCALAR}))?$`);
+const ITEM = new RegExp(`^  - (?:${SCALAR})$`);
+const OWNER_KEYS = ["agent_id", "session_key", "session_id"];
 const NAMES = ["agent_id", "session_key", "session_id", "source_sha256", "role"];
 const HASH = /^[0-9a-f]{64}$/;
 const ABSENT = 0;
@@ -274,13 +278,31 @@ async function readFrontmatter(
 	}
 }
 
+function parsePlainOwner(text: string): Record<string, unknown> | null {
+	const seen = new Set<string>();
+	const owner: Record<string, unknown> = {};
+	let list = false;
+	for (const line of text.split("\n")) {
+		if (list && ITEM.test(line)) continue;
+		const [, key, value] = FIELD.exec(line) ?? [];
+		if (key === undefined || seen.has(key)) return null;
+		seen.add(key);
+		list = value === undefined;
+		if (!OWNER_KEYS.includes(key)) continue;
+		if (value === undefined) return null;
+		owner[key] = JSON.parse(value);
+	}
+	return owner;
+}
+
 async function assertMarkdownOwner(
 	source: Awaited<ReturnType<typeof openContainedTranscriptFile>>,
 	size: number,
 	agentId: string,
 	sessionKeys: readonly string[] | null,
 ): Promise<void> {
-	const metadata: unknown = parse(await readFrontmatter(source, size));
+	const text = await readFrontmatter(source, size);
+	const metadata: unknown = parsePlainOwner(text) ?? parse(text);
 	if (typeof metadata !== "object" || metadata === null || !("agent_id" in metadata) || metadata.agent_id !== agentId)
 		throw new Error("Transcript artifact ownership changed");
 	const claimed =
