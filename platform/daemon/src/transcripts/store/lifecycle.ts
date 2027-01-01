@@ -42,7 +42,7 @@ import {
 	type TurnStageSettlement,
 } from "../capture/owner";
 import { commitTurnStage, prepareTurnWrite, type SnapshotMode } from "../capture/turn-stage";
-import { openTurnWrites } from "./open-turn-writes";
+import { withTurnWrite } from "./open-turn-writes";
 import { forgetDeletionFailure } from "./deletion-failures";
 import { type DbOwnerClient, DbOwnerDeadlineError, DbOwnerDiedError } from "../../db/owner/client";
 import { computeContent } from "../content/client";
@@ -665,8 +665,7 @@ export async function writeTranscriptInStages<Result>(
 	const capturedAt = input.capturedAt ?? new Date().toISOString();
 	const owner = await getDbOwnerForAccessor(accessor);
 	const session = { agentId, sessionKey };
-	openTurnWrites.add(session);
-	try {
+	return await withTurnWrite(session, signal, async () => {
 		for (let attempt = 0; attempt < STAGED_WRITE_ATTEMPTS; attempt++) {
 			const { transcript, rawTranscript } = input;
 			const admitted = await admitCapture(
@@ -697,10 +696,8 @@ export async function writeTranscriptInStages<Result>(
 			const result = await write({ ...next, staged });
 			if (result !== "stage") return result;
 		}
-	} finally {
-		openTurnWrites.delete(session);
-	}
-	throw new TranscriptCapturePendingError("The transcript kept changing while it was stored");
+		throw new TranscriptCapturePendingError("The transcript kept changing while it was stored");
+	});
 }
 
 async function projectCanonicalCapture(

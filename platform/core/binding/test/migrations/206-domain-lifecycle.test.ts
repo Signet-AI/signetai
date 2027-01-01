@@ -116,3 +116,24 @@ for (const [table, insertSql] of [
 		}
 	});
 }
+
+for (const from of [204, 205]) {
+	test(`v206 keeps every trigger of an upgrade from ${from}`, () => {
+		const upgraded = createMigrationDb();
+		const fresh = createMigrationDb();
+		const triggers = (db: ReturnType<typeof createMigrationDb>) =>
+			db.prepare("SELECT name, tbl_name, sql FROM sqlite_schema WHERE type='trigger' ORDER BY name").all();
+		const added = `CREATE TRIGGER "user ""added"" trigger" AFTER INSERT ON memory_jobs BEGIN SELECT NEW.id; END`;
+		try {
+			upgraded.migrate({ targetVersion: from, now });
+			upgraded.exec(added);
+			upgraded.migrate({ now });
+			fresh.migrate({ now });
+			fresh.exec(added);
+			expect(triggers(upgraded)).toEqual(triggers(fresh));
+		} finally {
+			upgraded.close();
+			fresh.close();
+		}
+	});
+}

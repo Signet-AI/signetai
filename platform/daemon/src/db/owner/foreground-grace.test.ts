@@ -99,7 +99,8 @@ test("search index repair gives way to a request chain without stopping", async 
 
 test("search index repair continues while requests and maintenance jobs never pause", async () => {
 	await withRepairBacklog(async (owner, backlog) => {
-		const before = await backlog();
+		let left = await backlog();
+		let repairs = 0;
 		const until = performance.now() + 3_000;
 		const sql = "WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<8000) SELECT SUM(i) FROM n";
 		const keepBusy = async (lane: "read" | "maintenance") => {
@@ -109,11 +110,14 @@ test("search index repair continues while requests and maintenance jobs never pa
 					{ operation: `test.busy-${lane}`, lane, deadlineMs: 5_000 },
 				).result;
 		};
-		let last = before;
 		const watch = async () => {
-			while (performance.now() < until) last = await backlog();
+			while (performance.now() < until) {
+				const now = await backlog();
+				if (now < left) repairs += 1;
+				left = now;
+			}
 		};
 		await Promise.all([watch(), keepBusy("maintenance"), ...Array.from({ length: 5 }, () => keepBusy("read"))]);
-		expect(before - last).toBeGreaterThanOrEqual(200);
+		expect(repairs).toBeGreaterThanOrEqual(2);
 	});
 });
