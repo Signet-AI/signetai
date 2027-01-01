@@ -2062,6 +2062,9 @@
     "CheckRecallPayload": {
       "additionalProperties": false,
       "properties": {
+        "includeRecalled": {
+          "type": "boolean"
+        },
         "itemIds": {
           "items": {
             "type": "string"
@@ -2074,7 +2077,8 @@
       },
       "required": [
         "sessionKey",
-        "itemIds"
+        "itemIds",
+        "includeRecalled"
       ],
       "title": "CheckRecallPayload",
       "type": "object"

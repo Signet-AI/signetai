@@ -94,6 +94,28 @@ struct Partition {
     duplicates: usize,
 }
 
+impl Partition {
+    fn selection(self, epoch: i64, include_recalled: bool) -> Result<RecallSelection> {
+        let context_epoch = epoch_number(epoch)?;
+        if !include_recalled {
+            return Ok(RecallSelection {
+                context_epoch,
+                accepted: indexes(&self.fresh),
+                repeated: Vec::new(),
+                suppressed: (self.duplicates + self.repeated.len()) as u32,
+            });
+        }
+        let mut accepted = [self.fresh, self.repeated.clone()].concat();
+        accepted.sort_unstable();
+        Ok(RecallSelection {
+            context_epoch,
+            accepted: indexes(&accepted),
+            repeated: indexes(&self.repeated),
+            suppressed: 0,
+        })
+    }
+}
+
 fn partition(ids: &[&str], delivered: &HashSet<String>) -> Partition {
     let mut seen = HashSet::new();
     let mut split = Partition {
@@ -157,22 +179,7 @@ pub(super) fn claim(
         .map(|&index| input.items[index].clone())
         .collect();
     record(tx, permit, input, epoch, &claimed)?;
-    if !input.include_recalled {
-        return Ok(RecallSelection {
-            context_epoch: epoch_number(epoch)?,
-            accepted: indexes(&split.fresh),
-            suppressed: (split.duplicates + split.repeated.len()) as u32,
-            repeated: Vec::new(),
-        });
-    }
-    let mut accepted = [split.fresh, split.repeated.clone()].concat();
-    accepted.sort_unstable();
-    Ok(RecallSelection {
-        context_epoch: epoch_number(epoch)?,
-        accepted: indexes(&accepted),
-        repeated: indexes(&split.repeated),
-        suppressed: 0,
-    })
+    split.selection(epoch, input.include_recalled)
 }
 
 fn record(
@@ -239,13 +246,7 @@ pub(super) fn check(
     let ids: Vec<&str> = input.item_ids.iter().map(String::as_str).collect();
     let epoch = current_epoch(tx, &input.session_key, agent_id)?;
     let known = delivered(tx, scope, agent_id, &input.session_key, epoch, &ids)?;
-    let split = partition(&ids, &known);
-    Ok(RecallSelection {
-        context_epoch: epoch_number(epoch)?,
-        accepted: indexes(&split.fresh),
-        repeated: Vec::new(),
-        suppressed: (split.duplicates + split.repeated.len()) as u32,
-    })
+    partition(&ids, &known).selection(epoch, input.include_recalled)
 }
 
 pub(super) fn authorize_read(

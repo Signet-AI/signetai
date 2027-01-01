@@ -83,6 +83,7 @@ pub struct ClaimRecallPayload {
 pub struct CheckRecallPayload {
     pub session_key: String,
     pub item_ids: Vec<String>,
+    pub include_recalled: bool,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

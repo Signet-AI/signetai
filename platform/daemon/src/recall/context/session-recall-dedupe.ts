@@ -106,8 +106,9 @@ async function selectRecall<T extends RecallItem>(
 	const deadlineMs = opts.deadlineAt === undefined ? DELIVERY_DEADLINE_MS : Math.floor(opts.deadlineAt - Date.now());
 	if (deadlineMs <= 0) throw new Error("Recall dedupe deadline passed");
 	const call = { deadlineMs, workUnits: opts.items.length, signal: opts.signal };
-	if (opts.items.length === 0 || (!opts.claim && opts.includeRecalled !== true))
-		return await submit({
+	const includeRecalled = opts.includeRecalled === true;
+	if (opts.items.length === 0 || !opts.claim || includeRecalled) {
+		const known = await submit<RecallSelection>({
 			...call,
 			lane: "read",
 			request: {
@@ -118,11 +119,13 @@ async function selectRecall<T extends RecallItem>(
 					payload: {
 						reader,
 						target: agentScope(agentId),
-						input: { sessionKey, itemIds: opts.items.map((item) => item.id) },
+						input: { sessionKey, itemIds: opts.items.map((item) => item.id), includeRecalled },
 					},
 				},
 			},
 		});
+		if (!includeRecalled || known.repeated.length === known.accepted.length) return known;
+	}
 	return await submit({
 		...call,
 		lane: "write",
@@ -139,7 +142,7 @@ async function selectRecall<T extends RecallItem>(
 						items: opts.items.map(wireRecallItem),
 						surface: opts.surface,
 						mode: opts.mode,
-						includeRecalled: opts.includeRecalled === true,
+						includeRecalled,
 						...(opts.promptBudget ? { promptBudget: opts.promptBudget } : {}),
 					},
 				},

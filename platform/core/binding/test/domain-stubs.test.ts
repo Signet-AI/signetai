@@ -206,7 +206,7 @@ const cases = [
 			},
 		},
 	},
-	{ op: "recall.check", payload: { ...read, input: { sessionKey: "session", itemIds: [] } } },
+	{ op: "recall.check", payload: { ...read, input: { sessionKey: "session", itemIds: [], includeRecalled: false } } },
 	{ op: "recall.ledgerRead", payload: { ...read, input: { sessionKey: "session", before: null, limit: 1 } } },
 	{
 		op: "memory.saveAggregate",
