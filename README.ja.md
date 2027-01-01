@@ -1,4 +1,4 @@
-<!-- readme-sync source=README.md blob=25fa88102970a928e9a3f2e616d333967997f006 Generated from README.md by scripts/sync-readme-translations.ts. Manual fixes are kept on later syncs. -->
+<!-- readme-sync source=README.md blob=6fcd1a5981fffcf64f1f91ab56860d676cedf077 Generated from README.md by scripts/sync-readme-translations.ts. Manual fixes are kept on later syncs. -->
 > [!CAUTION]
 > **詐欺警告: Signet にトークンやコインは存在しません。** Signet の名前を使ったトークンやコインは、本プロジェクトとは一切関係ありません。「Signet を支援するから」といった理由で購入しないでください。
 
@@ -39,6 +39,8 @@ npm install -g signetai
 bun add -g signetai
 ```
 
+npm 12 では、ネイティブパッケージとそのインストールスクリプトを許可してください: `npm install -g --allow-remote=all --allow-scripts=signetai signetai`
+
 Windows x64 の場合は、PowerShell で以下を実行し、その後新しいウィンドウを開いて更新後の `PATH` を有効にしてください:
 
 ```powershell
@@ -65,9 +67,9 @@ Install and fully configure Signet AI by following this guide exactly: https://s
 
 ## 仕組み
 
-**ソース**は、すでにお持ちのコンテキストを Signet に取り込みます。接続したソースはその場でインデックス化され、編集されることはありません。ファイルや Web ページは 1 回限りのインポートとして取り込めます（[対応ソースとフォーマット](#対応ソースとフォーマット)を参照）。インポートしたエージェントのトランスクリプトには、誰が・いつ・何を話したか、どこから来たかが保持されます。中断したインポートは再開でき、同じトランスクリプトを再インポートしても重複せず、トランスクリプトを JSONL としてエクスポートすることもできます。
+**ソース**は、すでにお持ちのコンテキストを Signet に取り込みます。接続したソースはその場でインデックス化され、編集されることはありません。ファイルや Web ページは 1 回限りのインポートとして取り込めます（[対応ソースとフォーマット](#対応ソースとフォーマット)を参照）。インポートしたエージェントのトランスクリプトには、誰が・いつ・何を話したか、どこから来たかが保持され、JSONL として書き出すこともできます。
 
-**Dreaming** は、Signet が把握している内容を最新に保ちます。新しい証拠を既存のナレッジと合わせて読み、見つけた人物・プロジェクト・事実・関係性を結び付け、矛盾にフラグを立て、主張の変更を提案します。適用された変更には証拠が引用され、証拠そのものが書き換えられることはありません。締め切りや誰かの現在の役職など、時期によって変わる主張にはレビュー日を設定でき、改めて確認されます。ダッシュボードでは、Dreaming の各パスとその変更提案、ツール呼び出しを確認できます。
+**Dreaming** は、Signet が把握している内容を最新に保ちます。新しい証拠を既存のナレッジと合わせて読み、見つけた人物・プロジェクト・事実・関係性を結び付け、矛盾にフラグを立て、主張の変更を提案します。適用された変更には証拠が引用され、証拠そのものが書き換えられることはありません。ダッシュボードでは、Dreaming の各パスとその変更提案、ツール呼び出しを確認できます。
 
 詳しくはこちら: [ソース](https://docs.signetai.sh/sources/) · [データポータビリティ](https://docs.signetai.sh/cli/data-portability/) · [Dreaming](https://docs.signetai.sh/pipeline/) · [ナレッジグラフ](https://docs.signetai.sh/knowledge-graph/) · [アーキテクチャ](https://docs.signetai.sh/architecture/)
 
@@ -77,7 +79,7 @@ Install and fully configure Signet AI by following this guide exactly: https://s
 |---|---|
 |Obsidian|1 つ以上の Vault 内の Markdown ノートをインデックス化し、ファイルの変更に合わせて再スキャンします。読み取り専用です。|
 |GitHub|Issue、Pull Request、Discussion、選択した Markdown ドキュメント（コメントを含む）。|
-|Notion|Notion インテグレーションと共有したページとデータベースエントリ。同期では変更のないページをスキップします。|
+|Notion|Notion インテグレーションと共有したページとデータベースエントリ。|
 |Discord|ボットトークン、ボットゲートウェイへの常時接続、またはローカルの Discord デスクトップキャッシュを通じたサーバーのチャンネルとスレッド。|
 |Web ページ|公開 URL を 1 回限りでインポートし、ページのメタデータ付きの読みやすい Markdown に変換します。|
 
@@ -97,7 +99,7 @@ Install and fully configure Signet AI by following this guide exactly: https://s
 
 ## Harnesses
 
-Harness とは、エージェントが動作するアプリや環境のことです。Signet は各 Harness が備えるフック、プラグイン、拡張機能を通じて接続します。ライフサイクルフックを持つ Harness では、作業中はバックグラウンドでメモリを提供し、トランスクリプトを取り込み、フックイベントを送信するため、エージェントを乗り換えても一からやり直す必要はありません。Gemini CLI は MCP のみで接続するため、エージェントがメモリにアクセスするのは Signet のツールを呼び出したときだけです。Kimi Code のセッションフックとプロンプトフックは現在失敗します（[#2350](https://github.com/Signet-AI/signetai/issues/2350)）。
+Harness とは、エージェントが動作するアプリや環境のことです。Signet は各 Harness が備えるフック、プラグイン、拡張機能を通じて接続します。ライフサイクルフックを持つ Harness では、作業中はバックグラウンドでメモリを提供し、トランスクリプトを取り込み、フックイベントを送信するため、エージェントを乗り換えても一からやり直す必要はありません。Gemini CLI は MCP のみで接続するため、エージェントがメモリにアクセスするのは Signet のツールを呼び出したときだけです。
 
 |Harness|統合方式|
 |---|---|
@@ -113,7 +115,7 @@ Harness とは、エージェントが動作するアプリや環境のことで
 |[ForgeCode](https://forgecode.dev/)|Hooks + MCP|
 |[Muse Code](https://dev.meta.ai/docs/muse-code)|Hooks + MCP|
 
-エージェント同士が Signet を通じて[メッセージをやり取り](https://docs.signetai.sh/hooks/#cross-agent-notifications)することもできます。メッセージは永続的に保存され、受信側の次のセッションまたはプロンプトの開始時に届きます。
+エージェント同士が Signet を通じて[メッセージをやり取り](https://docs.signetai.sh/hooks/#cross-agent-notifications)することもできます。
 
 お使いの Harness が見当たらない場合は、[Issue を起票](https://github.com/Signet-AI/signetai/issues)してください。セットアップ方法については [Harness ガイド](https://docs.signetai.sh/harnesses/)を参照してください。
 
@@ -134,13 +136,13 @@ signet desktop install
 - **出所（プロビナンス）:** 想起の結果にはソースが付いているため、エージェントは元の証拠を開けます。
 - **主張のトレース:** Signet がなぜそう判断しているのかを問い合わせると、主張の履歴、競合する主張、ソースの該当箇所を CLI、API、MCP から確認できます。
 - **エージェントスコープ:** メモリはエージェントごとにスコープが分かれています。[エージェントスコープ](https://docs.signetai.sh/knowledge-graph/#agent-scope)を参照してください。
-- **シークレット:** シークレットは暗号化して保存され、マスターキーは OS のキーリングに保管されます。キーリングが利用できないホストでは代わりに互換キーを使い、プロバイダーのヘルスはこれを degraded と報告します。キーリングを使うストアでは、キーリングがロックされているか見つからない場合、フォールバックせずエラーになります。キーリングをバックアップ計画に含めてください。詳細は[シークレット](https://docs.signetai.sh/secrets/)を参照してください。
+- **シークレット:** シークレットは暗号化して保存され、利用可能な場合はマスターキーが OS のキーリングに保管されます。キーリングをバックアップ計画に含めてください。詳細は[シークレット](https://docs.signetai.sh/secrets/)を参照してください。
 - **認証情報:** API キーなど、既知の認証情報の形式に一致するテキストは、想起とコンテキストの結果では伏せ字になります。
-- **保護ステータス:** `signet status --json` と API は、ワークスペースの各部分の保護の根拠と、復元が検証済みかどうかを報告します。[Workspace v2](https://docs.signetai.sh/workspace-v2/) を参照してください。
+- **保護ステータス:** ワークスペースがどのように保護されているか、復元が検証済みかどうかは、[Workspace v2](https://docs.signetai.sh/workspace-v2/) を参照して確認できます。
 
 ## テレメトリ
 
-テレメトリは、有効にするまでオフです。セットアップとダッシュボードで一度だけ確認され、CLI のプロンプトの既定値は「いいえ」です。同意すると、Signet は匿名の使用データを送信します。インストール数とバージョン数、機能と Harness の利用状況、プロバイダーごとのトークン数とコストの合計、クラッシュレポートです。使用状況イベントには、メモリの内容、プロンプト、応答、検索クエリは含まれません。クラッシュレポートには、ホームパスを取り除いたエラーメッセージとスタックの行が含まれます。すべてのイベントはワークスペース内のログにも書き込まれるため、何が送信されたのかを正確に確認できます。
+テレメトリは、有効にするまでオフです。セットアップとダッシュボードで一度だけ確認され、CLI のプロンプトの既定値は「いいえ」です。同意すると、Signet は匿名の使用データを送信します。インストール数とバージョン数、機能と Harness の利用状況、プロバイダーごとのトークン数とコストの合計、クラッシュレポートです。使用状況イベントには、メモリの内容、プロンプト、応答、検索クエリは含まれません。クラッシュレポートには、ローカルパスやエラー由来のその他のテキストを含む、エラーメッセージとスタックが含まれることがあります。また、デーモンはテレメトリイベントをワークスペース内のログにも記録するため、内容を確認できます。
 
 npm パッケージは、インストール時に匿名のインストールカウントを 1 回送信します。スキップするには、インストール前に `SIGNET_TELEMETRY_OPTOUT=1` を設定してください。後から拒否するには `signet telemetry off` を実行します。詳細は[テレメトリ](https://docs.signetai.sh/analytics/)を参照してください。
 
