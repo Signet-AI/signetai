@@ -15,7 +15,7 @@ const EVIDENCE: &str = "SELECT h.result_id,h.kind,h.evidence_id,h.agent_id,h.mem
   UNION ALL SELECT 'transcript:'||t.session_key,'transcript',t.session_key,t.agent_id,t.compartment_id,NULL
     FROM session_transcripts t WHERE t.agent_id=?1 AND t.session_key IN (SELECT value FROM json_each(?4))
   UNION ALL SELECT 'transcript:'||r.session_id,'artifact',r.source_path,r.agent_id,r.compartment_id,NULL
-    FROM memory_artifacts r WHERE r.agent_id=?1 AND r.source_kind='transcript' AND r.session_id IN (SELECT value FROM json_each(?4))
+    FROM memory_artifacts r WHERE ?4<>'[]' AND r.agent_id=?1 AND r.source_kind='transcript' AND r.session_id IN (SELECT value FROM json_each(?4))
   UNION ALL SELECT 'native-artifact:'||r.rowid,'artifact',r.source_path,r.agent_id,r.compartment_id,NULL
     FROM memory_artifacts r WHERE r.rowid IN (SELECT value FROM json_each(?5))
   UNION ALL SELECT 'source-chunk:'||e.id,NULL,e.source_id,e.agent_id,e.compartment_id,NULL
@@ -24,7 +24,7 @@ const EVIDENCE: &str = "SELECT h.result_id,h.kind,h.evidence_id,h.agent_id,h.mem
     FROM embeddings e JOIN memory_artifacts r ON r.agent_id=e.agent_id AND r.source_path=e.source_id
     WHERE e.id IN (SELECT value FROM json_each(?6))
   UNION ALL SELECT 'constructed:'||n.name,NULL,NULL,n.agent_id,n.compartment_id,NULL
-    FROM entities n WHERE n.agent_id=?1 AND n.name IN (SELECT value FROM json_each(?7))
+    FROM entities n WHERE ?7<>'[]' AND n.agent_id=?1 AND n.name IN (SELECT value FROM json_each(?7))
   UNION ALL SELECT json_extract(i.value,'$.id'),NULL,NULL,NULL,c.value,NULL
     FROM json_each(?8) i CROSS JOIN json_each(i.value,'$.readProvenance.compartmentIds') c
   UNION ALL SELECT json_extract(i.value,'$.id'),'attribute',a.id,a.agent_id,a.compartment_id,a.memory_id
