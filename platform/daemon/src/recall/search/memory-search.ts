@@ -94,11 +94,7 @@ import {
 	scoreStructuredPathEvidenceViaOwner,
 } from "../graph/structured-path-evidence";
 import { rankPositions, reciprocalRankScore, selectPrimaryCandidates } from "./rank-fusion";
-import {
-	type RecallDedupeMeta,
-	applyRecallDedupeAsync,
-	readDeliveredItems,
-} from "../context/session-recall-dedupe";
+import { type RecallDedupeMeta, applyRecallDedupeAsync, readDeliveredItems } from "../context/session-recall-dedupe";
 import { recordFirstSourceRecall } from "../../telemetry/search/source-lifecycle";
 import { escapeLike } from "../../db/owner/sql-utils";
 import { recordRecallPerformed } from "../../telemetry/search/recall";
