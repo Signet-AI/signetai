@@ -487,6 +487,11 @@ test("the migration snapshot detects CHECK violations and its verdict is single-
 		database,
 		"CREATE TABLE verifier_check(value INTEGER CHECK (value > 0)); PRAGMA ignore_check_constraints=ON; INSERT INTO verifier_check VALUES(-1)",
 	);
+	copyFileSync(database, copy);
+	const foreign = open(copy, { networkFilesystem: false, now: new Date().toISOString() });
+	const foreignEpoch = foreign.epoch;
+	const foreignSchema: unknown = foreign.connection().prepare("PRAGMA schema_version").get();
+	foreign.close();
 	const key = migrationVerifyCheckpointKey(copy);
 	expect(
 		await start(database, async (owner) => {
@@ -494,8 +499,10 @@ test("the migration snapshot detects CHECK violations and its verdict is single-
 			if (epoch === undefined) throw new Error("Missing owner epoch");
 			const { verifier } = await startMigrationVerifyAttempt(owner, key, 5_000, epoch);
 			if (verifier == null) throw new Error("The WAL database did not issue a verifier ticket");
+			expect(foreignEpoch).toBe(verifier.ownerEpoch);
+			expect(foreignSchema).toMatchObject({ schema_version: verifier.schemaVersion });
 			const request = JSON.stringify([verifier, fullIntegrityBudget(5_000)]);
-			await expect(verifyMigrationSnapshot(copy, request)).rejects.toThrow();
+			await expect(verifyMigrationSnapshot(copy, request)).rejects.toThrow("Migration verifier checkpoint is missing");
 			const result = await verifyMigrationSnapshot(database, request);
 			expect(result.check).toMatchObject({
 				ok: false,
