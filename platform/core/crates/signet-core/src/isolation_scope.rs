@@ -41,6 +41,11 @@ pub struct ReadScope {
 }
 
 impl ReadScope {
+    pub(crate) fn in_projects(mut self, projects: Vec<String>) -> Self {
+        self.projects = Some(projects);
+        self
+    }
+
     pub fn reach(&self) -> &RequestedReach {
         &self.reach
     }

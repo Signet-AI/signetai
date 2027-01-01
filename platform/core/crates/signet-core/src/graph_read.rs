@@ -5,9 +5,12 @@ use types::*;
 
 use crate::entity_quality::lowercase_words;
 use crate::executor::Tx;
-use crate::isolation_content::{Reader, decode, decode_one};
-use crate::isolation_contract::IsolationErrorCode;
-use crate::isolation_scope::{ReadScope, without_idle_in_flight_in_tx};
+use crate::isolation_authorization::{Authority, AuthorityKind, require_principal_in_tx};
+use crate::isolation_content::{decode, decode_one};
+use crate::isolation_contract::{
+    IsolationCredentialKind, IsolationErrorCode, IsolationPrincipal, IsolationRole, ReaderInput,
+};
+use crate::isolation_scope::{ReadScope, resolve_scope_in_tx, without_idle_in_flight_in_tx};
 use crate::memory_heads::ecmascript_space;
 use crate::read_scope::ScopePredicate;
 use crate::{Error, Params, Result, Rows, Value};
@@ -76,11 +79,29 @@ struct Graph<'a, 'c> {
     scope: ReadScope,
 }
 
+fn reader_scope(tx: &mut Tx<'_>, reader: &ReaderInput) -> Result<(ReadScope, Authority)> {
+    let mut reader = reader.clone();
+    if let IsolationPrincipal::Legacy { credential, .. } = &mut reader.principal
+        && credential.kind == IsolationCredentialKind::Token
+    {
+        credential.id = serde_json::Value::from(credential.id.as_str()).to_string();
+    }
+    let authority = require_principal_in_tx(tx, &reader.principal, Some(&reader.now))?;
+    let administrator_token = authority.kind() == AuthorityKind::Legacy
+        && authority.role() == IsolationRole::Admin
+        && !authority.organization_mode();
+    let named_projects = reader.projects.take_if(|_| administrator_token);
+    let mut scope = resolve_scope_in_tx(tx, &authority, &reader)?;
+    if let Some(projects) = named_projects {
+        scope = scope.in_projects(projects);
+    }
+    Ok((without_idle_in_flight_in_tx(tx, scope)?, authority))
+}
+
 pub fn graph_read(tx: &mut Tx<'_>, request: &GraphReadRequest) -> Result<GraphReadResponse> {
     use GraphRead as R;
     use GraphReadResponse as O;
-    let Reader { scope, authority } = Reader::resolve(tx, &request.reader)?;
-    let scope = without_idle_in_flight_in_tx(tx, scope)?;
+    let (scope, authority) = reader_scope(tx, &request.reader)?;
     let mut graph = Graph { tx, scope };
     Ok(match &request.read {
         R::Entities {
