@@ -1,4 +1,5 @@
-use super::{RecallItem, json};
+use super::{RecallItem, agent, json};
+use crate::domain_authority::Permit;
 use crate::executor::Tx;
 use crate::isolation_admission::{CompartmentWriteScope, classifications_for_write_in_tx};
 use crate::{Error, Params, Result, Value};
@@ -82,10 +83,18 @@ fn bound_transcript(item: &RecallItem) -> bool {
 impl Evidence {
     pub(super) fn resolve(
         tx: &mut Tx<'_>,
-        agent_id: &str,
+        permit: &Permit<'_>,
         session_key: Option<&str>,
         items: &[RecallItem],
     ) -> Result<Self> {
+        let agent_id = agent(permit)?;
+        let writer = CompartmentWriteScope {
+            agent_id,
+            principal_user_id: permit
+                .principal()
+                .and_then(|authority| authority.audience_user()),
+            ..CompartmentWriteScope::default()
+        };
         let ids: BTreeSet<&str> = items
             .iter()
             .flat_map(|item| {
@@ -143,7 +152,7 @@ impl Evidence {
                         matches!(kind, Some("artifact" | "transcript"))
                             || result_id.starts_with("source-chunk:")
                     }),
-                    ..CompartmentWriteScope::default()
+                    ..writer
                 },
             )?);
             if let (Some(kind), Some(id)) = (kind, evidence_id)
@@ -162,9 +171,8 @@ impl Evidence {
         let base = classifications_for_write_in_tx(
             tx,
             &CompartmentWriteScope {
-                agent_id,
                 session_key: session_key.and_then(|key| key.split('\0').next()),
-                ..CompartmentWriteScope::default()
+                ..writer
             },
         )?;
         Ok(Self {

@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { compartmentFor } from "@signet/core";
+import { classifiedDestinationDenied, compartmentFor, withWritePrincipal } from "@signet/core";
 import { findSqliteVecExtension } from "../../../../core/binding/test/sqlite-vec";
 import { type ReadScope, scopeReader } from "../scope/read-scope";
 import type { RecallItem } from "@signet/core-binding";
@@ -17,6 +17,8 @@ import * as ownerRuntime from "../../db/owner/runtime";
 import { createPromptContext } from "../../../../core/src/prompt-context";
 import { localTestReadScope } from "../scope/test-support/local-read-scope";
 import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
+import { memberPrincipal, readerScope } from "../../../test-support/reader-scope";
+import { recordMemorySearchTelemetry } from "../../telemetry/search/memory-search";
 import * as dedupe from "./session-recall-dedupe";
 
 let dir = "";
@@ -496,6 +498,54 @@ describe("session recall claims", () => {
 		});
 		expect((await claimed).meta.failedOpen).toBe(true);
 		expect(await ledgerCount()).toBe(0);
+	});
+
+	it("refuses a writer outside the audience of the session label", async () => {
+		const principal = memberPrincipal("u1");
+		await accessor.withWriteTxAsync((db) =>
+			db.exec(`INSERT INTO agents(id,name,kind,owner_user_id,created_at,updated_at) VALUES('agent-a','A','personal','u1','now','now');
+				INSERT INTO classifications(id,name) VALUES('cls_u2','U2');
+				INSERT INTO classification_audience(classification_id,principal_kind,principal_id) VALUES('cls_u2','user','u2');
+				INSERT INTO classification_assignments(target_kind,target_id,agent_id,classification_id,applied_by,applied_at)
+				 VALUES('session','sess-labelled','agent-a','cls_u2','u2','now')`),
+		);
+		const readScope = readerScope({ ...localTestReadScope("agent-a"), compartments: [] }, principal);
+		const observe = (sessionKey: string) =>
+			recordMemorySearchTelemetry({
+				principal,
+				route: "test",
+				agentId: "agent-a",
+				sessionKey,
+				project: null,
+				params: { query: "q", readScope },
+				response: {
+					query: "q",
+					method: "hybrid",
+					results: [],
+					meta: { totalReturned: 0, hasSupplementary: false, noHits: true, timings: { totalMs: 1, stages: [] } },
+				},
+				retentionDays: 1,
+			});
+		const claimAs = (sessionKey: string) =>
+			claimRecallItemsAsync({ sessionKey, agentId: "agent-a", surface: "test", mode: "direct", items, readScope });
+		const observed = () =>
+			accessor.withReadDbAsync((db) => db.prepare("SELECT session_key FROM memory_search_telemetry").all());
+
+		await withWritePrincipal({ userId: "u1" }, async () => {
+			expect((await claimAs("sess-labelled")).meta).toMatchObject({ enabled: false, failedOpen: true });
+			expect(classifiedDestinationDenied()).toBe(true);
+		});
+		await withWritePrincipal({ userId: "u1" }, async () => {
+			await observe("sess-labelled");
+			expect(classifiedDestinationDenied()).toBe(true);
+		});
+		expect(await ledgerCount()).toBe(0);
+		expect(await observed()).toEqual([]);
+
+		expect((await claimAs("sess-plain")).items).toEqual(items);
+		await observe("sess-plain");
+		expect(await ledgerCount()).toBe(2);
+		expect(await observed()).toEqual([{ session_key: "sess-plain" }]);
 	});
 
 	it("claims only the rows that fit the serialized prompt", async () => {

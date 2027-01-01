@@ -19,7 +19,7 @@ pub(super) fn record(
 ) -> Result<ChangedRows> {
     let agent_id = agent(permit)?;
     let id = permit.request_id().ok_or(Error::AuthorityChanged)?;
-    let evidence = Evidence::resolve(tx, agent_id, input.session_key.as_deref(), &input.results)?;
+    let evidence = Evidence::resolve(tx, permit, input.session_key.as_deref(), &input.results)?;
     let ids: Vec<&str> = input.results.iter().map(|item| item.id.as_str()).collect();
     let compartment = evidence.compartment(tx, &ids, permit.now())?;
     let recorded = tx.execute(

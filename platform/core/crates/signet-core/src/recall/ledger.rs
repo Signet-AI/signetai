@@ -193,7 +193,7 @@ fn record(
         return Ok(());
     }
     let agent_id = agent(permit)?;
-    let evidence = Evidence::resolve(tx, agent_id, Some(&input.session_key), items)?;
+    let evidence = Evidence::resolve(tx, permit, Some(&input.session_key), items)?;
     for item in items {
         let id = item.id.as_str();
         let compartment = evidence.compartment(tx, &[id], permit.now())?;
