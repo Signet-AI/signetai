@@ -519,7 +519,9 @@ export function runDbOwnerWorker(): void {
 		return Math.max(0, FOREGROUND_GRACE_MS - (now - lastForegroundAt));
 	}
 	let lastFtsRepairAt = 0;
+	let ftsRepairBacklog = false;
 	function ftsRepairHoldMs(): number {
+		if (!ftsRepairBacklog) return 0;
 		const now = Date.now();
 		if (now - lastFtsRepairAt >= FTS_REPAIR_STARVATION_MS) return 0;
 		const lastTurnAt = foregroundQueue.length > 0 ? Math.max(lastFtsRepairAt, lastMaintenanceAt) : lastFtsRepairAt;
@@ -2409,8 +2411,11 @@ export function runDbOwnerWorker(): void {
 				db.exec("PRAGMA busy_timeout=0");
 				db.exec("BEGIN IMMEDIATE");
 				try {
-					repairFtsAdmissionStepInTx(db, base, 100, performance.now() + 20);
+					const deadline = performance.now() + 20;
+					const { updated } = repairFtsAdmissionStepInTx(db, base, 100, deadline);
+					const full = updated >= 100 || performance.now() >= deadline;
 					db.exec("COMMIT");
+					ftsRepairBacklog = full && hasPendingFtsAdmissionRepair(db, base);
 				} catch (error) {
 					rollbackActiveTransaction(db, error);
 					throw error;
