@@ -50,6 +50,20 @@ export async function isAgentKnownFenced(agentId: string): Promise<boolean> {
 	return false;
 }
 
+export async function isAgentKnownFencedWithin(agentId: string, waitMs: number): Promise<boolean> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		return await Promise.race([
+			isAgentKnownFenced(agentId),
+			new Promise<boolean>((resolve) => {
+				timer = setTimeout(resolve, waitMs, false);
+			}),
+		]);
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
 export function isAgentWriteFenceError(error: unknown): boolean {
 	return error instanceof Error && error.message.includes("agent_write_fenced");
 }

@@ -1,4 +1,9 @@
-import { isAgentKnownFenced, isAgentWriteFenceError, isAgentWriteFenced } from "../../agents/identity/removal";
+import {
+	isAgentKnownFenced,
+	isAgentKnownFencedWithin,
+	isAgentWriteFenceError,
+	isAgentWriteFenced,
+} from "../../agents/identity/removal";
 import { classifyCoreIsolationError, rethrowCoreIsolationError } from "../../auth/write-destination";
 import { failure } from "../../auth/identity-middleware";
 import type { ReadScope } from "../../recall/scope/read-scope";
@@ -818,7 +823,8 @@ function registerNotifications(app: Hono): void {
 			const requestedAgentId = resolveAgentId({ agentId: parseOptionalString(payload.agentId), sessionKey });
 			const scopedAgent = resolveScopedAgentId(c, requestedAgentId, "default");
 			if (scopedAgent.error) return c.json({ error: scopedAgent.error }, 403);
-			if (await isAgentKnownFenced(scopedAgent.agentId)) return c.json({ error: "agent_write_fenced" }, 409);
+			if (await isAgentKnownFencedWithin(scopedAgent.agentId, NOTIFICATION_FENCE_WAIT_MS))
+				return c.json({ error: "agent_write_fenced" }, 409);
 			const sessionError = await validateSessionControl(c, sessionKey, scopedAgent.agentId, {
 				context: "sessionKey",
 				project: parseOptionalString(payload.project),
@@ -2637,6 +2643,8 @@ const SESSION_LIFECYCLE_HOOKS = [
 	"/api/hooks/pre-compaction",
 	"/api/hooks/compaction-complete",
 ] as const;
+
+const NOTIFICATION_FENCE_WAIT_MS = 500;
 
 export function registerHooksRoutes(app: Hono): void {
 	for (const path of ["/api/hooks/*", "/api/cross-agent", "/api/cross-agent/*"]) {

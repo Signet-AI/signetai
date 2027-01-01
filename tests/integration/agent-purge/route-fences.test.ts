@@ -381,6 +381,9 @@ test("hooks answer while the database owner is busy past their deadline", async 
 		const content = "a memory saved while the owner is busy";
 		const saved = request(daemon.origin, "/api/hooks/remember", {}, "POST", { harness: "codex", content });
 		const pending = Promise.all(["default", removed].flatMap((agentId) => hooks.map((name) => hook(name, agentId))));
+		const noticeAt = performance.now();
+		success(await hook("notifications", "default"), "notifications");
+		expect(performance.now() - noticeAt).toBeLessThan(3_000);
 		await Bun.sleep(12_000);
 		process.kill(pid, "SIGCONT");
 		expect((await pending).map(({ status, body }) => ({ status, body }))).toEqual(
