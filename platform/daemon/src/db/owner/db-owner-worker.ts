@@ -7,7 +7,7 @@ import {
 } from "@signet/core-binding";
 import { indexProjectMode } from "../../embeddings/vectors/projection";
 import { settlePromotedModel, type EmbeddingModelPromotion } from "../../embeddings/index/model-owner";
-import { registerInlineIsolationCommand } from "./runtime";
+import { registerInlineDomainCommand, registerInlineIsolationCommand } from "./runtime";
 import { expandScopeSlots, hasScopeSlots } from "./statement-scope";
 import { DbOwnerFrameTooLargeError, DbOwnerLineBuffer, encodeDbOwnerMessage } from "./line-buffer";
 import { ScopedHeadCache } from "../../dreaming/head/scoped-cache";
@@ -433,6 +433,9 @@ export function runDbOwnerWorker(): void {
 		);
 		db = coreConnection;
 		registerInlineIsolationCommand((command) => isolationCommand(coreHandle, command));
+		registerInlineDomainCommand((command, deadlineAt) =>
+			domainCommand(coreHandle, command, ownerAdmission(command, { deadlineAt, enqueuedAt: Date.now() })),
+		);
 	} catch (error) {
 		send({ type: "fatal", error: serializeError(error) });
 		terminate(1);

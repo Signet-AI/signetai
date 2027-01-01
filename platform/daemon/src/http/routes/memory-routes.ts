@@ -328,7 +328,8 @@ function recordRecallQaTelemetry(input: {
 	readonly cfg: ResolvedMemoryConfig;
 }): void {
 	if (!input.cfg.pipelineV2.telemetry.memorySearchQaEnabled) return;
-	void recordMemorySearchTelemetry(getDbAccessor(), {
+	void recordMemorySearchTelemetry({
+		principal: scopeReader(input.params.readScope).principal,
 		route: input.route,
 		agentId: input.agentId,
 		sessionKey: input.sessionKey,
