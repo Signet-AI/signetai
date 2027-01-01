@@ -438,6 +438,33 @@ describe("content.read variants", () => {
 			}
 		}
 	});
+
+	test("a keyword candidate call keeps its memories while the requested shards await repair", () => {
+		const { handle, db } = workspace({ claimed: true });
+		const reader = own(user("u1", "s1"));
+		const keyword = {
+			op: "fts_candidates",
+			family: "combined",
+			includeHints: true,
+			match: "alpha",
+			limit: 10,
+			filters: emptyFilters,
+		} as const;
+		const before = answer(read(handle, reader, keyword), "fts_candidates").result;
+		expect(before.memories.map((row) => row.id).sort()).toEqual(["m-a1", "m-a3"]);
+		run(
+			db,
+			"INSERT INTO entities(id,name,canonical_name,entity_type,agent_id,created_at,updated_at) VALUES('e-a1','alpha','alpha','concept','agent-a',?,?)",
+			now,
+			now,
+		);
+		expect(() => read(handle, reader, { op: "shards", base: "entities_fts" })).toThrow("fts_shard_repair_pending");
+		expect(answer(read(handle, reader, { ...keyword, shards: "entities_fts" }), "fts_candidates").result).toEqual(
+			before,
+		);
+		memory(db, "m-a4", "agent-a", "alpha later", null);
+		expect(() => read(handle, reader, { ...keyword, shards: "entities_fts" })).toThrow("fts_shard_repair_pending");
+	});
 });
 
 describe("matrix A: agent-only", () => {

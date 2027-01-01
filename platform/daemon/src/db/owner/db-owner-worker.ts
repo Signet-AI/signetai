@@ -512,7 +512,6 @@ export function runDbOwnerWorker(): void {
 	const MAX_FOREGROUND_BURST = 32;
 	const FOREGROUND_GRACE_MS = 15;
 	const MAINTENANCE_STARVATION_MS = 250;
-	const FTS_REPAIR_STARVATION_MS = 500;
 	let lastForegroundAt = 0;
 	let lastMaintenanceAt = Date.now();
 	let graceTimer: ReturnType<typeof setTimeout> | undefined;
@@ -520,17 +519,6 @@ export function runDbOwnerWorker(): void {
 		if (foregroundQueue.length > 0 || maintenanceQueue.length === 0) return 0;
 		const now = Date.now();
 		if (now - lastMaintenanceAt >= MAINTENANCE_STARVATION_MS) return 0;
-		return Math.max(0, FOREGROUND_GRACE_MS - (now - lastForegroundAt));
-	}
-	let lastFtsRepairAt = 0;
-	let ftsRepairBacklog = false;
-	function ftsRepairHoldMs(): number {
-		if (!ftsRepairBacklog) return 0;
-		const now = Date.now();
-		if (now - lastFtsRepairAt >= FTS_REPAIR_STARVATION_MS) return 0;
-		const lastTurnAt = foregroundQueue.length > 0 ? Math.max(lastFtsRepairAt, lastMaintenanceAt) : lastFtsRepairAt;
-		if (now - lastTurnAt >= MAINTENANCE_STARVATION_MS) return 0;
-		if (foregroundQueue.length > 0 || maintenanceQueue.length > 0) return FOREGROUND_GRACE_MS;
 		return Math.max(0, FOREGROUND_GRACE_MS - (now - lastForegroundAt));
 	}
 	let activeJob: JobExecutionContext | null = null;
@@ -2415,15 +2403,11 @@ export function runDbOwnerWorker(): void {
 				const base = FTS_BASES[(ftsRepairCursor + offset) % FTS_BASES.length];
 				if (base === undefined || !hasPendingFtsAdmissionRepair(db, base)) continue;
 				ftsRepairCursor = (ftsRepairCursor + offset + 1) % FTS_BASES.length;
-				lastFtsRepairAt = Date.now();
 				db.exec("PRAGMA busy_timeout=0");
 				db.exec("BEGIN IMMEDIATE");
 				try {
-					const deadline = performance.now() + 20;
-					const { updated } = repairFtsAdmissionStepInTx(db, base, 100, deadline);
-					const full = updated >= 100 || performance.now() >= deadline;
+					repairFtsAdmissionStepInTx(db, base, 100, performance.now() + 20);
 					db.exec("COMMIT");
-					ftsRepairBacklog = full && hasPendingFtsAdmissionRepair(db, base);
 				} catch (error) {
 					rollbackActiveTransaction(db, error);
 					throw error;
@@ -2456,11 +2440,6 @@ export function runDbOwnerWorker(): void {
 			if (orphanedBy(undefined)) {
 				exitAsOrphan(null);
 				return;
-			}
-			const repairHold = ftsRepairDue ? ftsRepairHoldMs() : 0;
-			if (repairHold > 0) {
-				ftsRepairDue = false;
-				scheduleFtsRepair(repairHold);
 			}
 			if (ftsRepairDue) repairFtsBatch();
 			if (exiting) return;
