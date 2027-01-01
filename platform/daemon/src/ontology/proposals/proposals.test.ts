@@ -2232,7 +2232,7 @@ describe("ontology proposals", () => {
 		).rejects.toThrow("Extraction produces proposals only; apply them explicitly");
 
 		expect((await listOntologyProposals(getDbAccessor(), { agentId: "ant" })).items).toHaveLength(0);
-		expect((await listEpistemicAssertions(getDbAccessor(), { agentId: "ant", status: "all" })).items).toHaveLength(0);
+		expect((await listEpistemicAssertions({ agentId: "ant", status: "all" })).items).toHaveLength(0);
 	});
 
 	it("mechanically extracts conservative proposals from plain transcript text", async () => {
@@ -2556,7 +2556,7 @@ describe("ontology proposals", () => {
 			actor: "ant",
 		});
 
-		const evidence = await getOntologyClaimEvidence(getDbAccessor(), {
+		const evidence = await getOntologyClaimEvidence({
 			agentId: "ant",
 			entity: "Signet",
 			aspect: "architecture",
@@ -2832,7 +2832,7 @@ describe("ontology proposals", () => {
 		const dependencyId = applied.result?.dependencyId;
 		expect(typeof dependencyId).toBe("string");
 
-		const evidence = await getOntologyLinkEvidence(getDbAccessor(), {
+		const evidence = await getOntologyLinkEvidence({
 			agentId: "ant",
 			id: dependencyId as string,
 		});
@@ -3671,7 +3671,7 @@ describe("ontology proposals", () => {
 			actor: "operator",
 			reason: "proposal review rejected this candidate",
 		});
-		const evidence = await getOntologyClaimEvidence(getDbAccessor(), {
+		const evidence = await getOntologyClaimEvidence({
 			agentId: "ant",
 			entity: "Signet",
 			aspect: "architecture",

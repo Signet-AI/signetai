@@ -299,6 +299,15 @@ pub fn call(conn: Option<&mut dyn Connection>, op: &str, p: &Value) -> Result<Va
             )
         }
         "maintenance.caps" => value(signet_core::maintenance_contract::caps()),
+        "graph.normalizeEntityName" => value(signet_core::entity_quality::normalize_entity_name(
+            text(p, "name")?,
+        )),
+        "graph.classifyEntityQuality" => {
+            value(signet_core::entity_quality::classify_entity_quality(
+                text(p, "name")?,
+                optional_text(p, "type")?,
+            ))
+        }
         "isolation.policy" => {
             policy(rmpv::ext::from_value(p.clone()).map_err(|e| invalid(e.to_string()))?)
         }

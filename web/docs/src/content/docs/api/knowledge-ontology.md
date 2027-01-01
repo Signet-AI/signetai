@@ -269,17 +269,9 @@ Unpin an entity. Requires `modify`. Applies `unpin_entity`. Returns
 
 ### GET /api/knowledge/entities/health
 
-Per-entity predictor comparison health.
-
-| Query | Default | Notes |
-|-------|---------|-------|
-| `since` | | Timestamp lower bound |
-| `min_comparisons` | `3` | Minimum `1` |
-
-Response: an array of `{ "entityId", "entityName", "comparisonCount",
-"winRate", "avgMargin", "trend" }`, where `trend` is `improving`, `stable`, or
-`declining`. Returns an empty array when no predictor comparisons have been
-recorded.
+Kept for older clients. Predictor comparisons are no longer recorded, so the
+response is always an empty array. `since` and `min_comparisons` are accepted
+and ignored.
 
 ### GET /api/knowledge/stats
 

@@ -159,6 +159,7 @@ async function executeInlineOwnerRequest(
 		"command" in request &&
 		(request.kind === "classification" ||
 			request.kind === "content_read" ||
+			request.kind === "graph_read" ||
 			request.kind === "embedding_projection" ||
 			request.kind === "vector_search" ||
 			request.kind === "recall")
@@ -763,7 +764,7 @@ function submitOptions(options: DbOwnerSqlOptions): DbOwnerSubmitOptions {
 	};
 }
 
-async function submitWithAdmission<Result>(
+export async function submitWithAdmission<Result>(
 	owner: DbOwnerClient,
 	request: Parameters<DbOwnerClient["submit"]>[0],
 	options: DbOwnerSqlOptions,

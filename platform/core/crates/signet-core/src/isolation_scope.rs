@@ -404,6 +404,18 @@ fn in_flight(tx: &mut Tx<'_>, user_id: &str) -> Result<bool> {
     .is_empty())
 }
 
+pub(crate) fn without_idle_in_flight_in_tx(
+    tx: &mut Tx<'_>,
+    mut scope: ReadScope,
+) -> Result<ReadScope> {
+    if let Some(user) = &scope.in_flight_user_id
+        && !in_flight(tx, user)?
+    {
+        scope.in_flight_user_id = None;
+    }
+    Ok(scope)
+}
+
 pub fn resolve_scope_in_tx(
     tx: &mut Tx<'_>,
     authority: &Authority,

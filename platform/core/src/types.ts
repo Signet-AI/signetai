@@ -1,3 +1,38 @@
+import type {
+	AttributeKind,
+	AttributeStatus,
+	ClaimTimePrecision,
+	DependencyType,
+	Entity,
+	EntityAlias,
+	EntityAspect,
+	EntityAttribute,
+	EntityDependency,
+	EntityType,
+	OntologyRowStatus,
+} from "@signet/core-binding";
+export {
+	ATTRIBUTE_KINDS,
+	ATTRIBUTE_STATUSES,
+	CLAIM_TIME_PRECISIONS,
+	DEPENDENCY_TYPES,
+	ENTITY_TYPES,
+	ONTOLOGY_ROW_STATUSES,
+} from "@signet/core-binding/vocabulary";
+export type {
+	AttributeKind,
+	AttributeStatus,
+	ClaimTimePrecision,
+	DependencyType,
+	Entity,
+	EntityAlias,
+	EntityAspect,
+	EntityAttribute,
+	EntityDependency,
+	EntityType,
+	OntologyRowStatus,
+};
+
 export const ACCOUNTING_PROVENANCES = [
 	"provider_reported",
 	"locally_estimated",
@@ -560,40 +595,6 @@ export interface MemoryJob {
 	updatedAt: string;
 }
 
-export interface Entity {
-	personUserId?: string;
-	id: string;
-	name: string;
-	canonicalName?: string;
-	entityType: string;
-	agentId: string;
-	description?: string;
-	mentions?: number;
-	pinned?: boolean;
-	pinnedAt?: string | null;
-	status?: OntologyRowStatus;
-	archivedAt?: string | null;
-	archivedBy?: string | null;
-	archiveReason?: string | null;
-	proposalId?: string | null;
-	proposalEvidence?: readonly unknown[];
-	createdAt: string;
-	updatedAt: string;
-}
-
-export interface EntityAlias {
-	readonly id: string;
-	readonly entityId: string;
-	readonly agentId: string;
-	readonly alias: string;
-	readonly canonicalAlias: string;
-	readonly confidence: number;
-	readonly source: string | null;
-	readonly status: OntologyRowStatus;
-	readonly createdAt: string;
-	readonly updatedAt: string;
-}
-
 export interface Relation {
 	id: string;
 	sourceEntityId: string;
@@ -647,77 +648,6 @@ export interface DecisionResult {
 	readonly proposals: readonly DecisionProposal[];
 	readonly warnings: readonly string[];
 }
-
-export const ENTITY_TYPES = [
-	"person",
-	"project",
-	"system",
-	"tool",
-	"concept",
-	"skill",
-	"task",
-	"source",
-	"artifact",
-	"agent",
-	"policy",
-	"action",
-	"workflow",
-	"event",
-	"object_type",
-	"interface",
-	"observation",
-	"claim_slot",
-	"claim_value",
-	"unknown",
-] as const;
-export type EntityType = (typeof ENTITY_TYPES)[number];
-
-export const ATTRIBUTE_KINDS = ["attribute", "constraint", "claim"] as const;
-export type AttributeKind = (typeof ATTRIBUTE_KINDS)[number];
-
-export const CLAIM_TIME_PRECISIONS = ["day", "week", "month", "year", "approximate"] as const;
-export type ClaimTimePrecision = (typeof CLAIM_TIME_PRECISIONS)[number];
-
-export const ATTRIBUTE_STATUSES = ["active", "superseded", "deleted"] as const;
-export type AttributeStatus = (typeof ATTRIBUTE_STATUSES)[number];
-export const ONTOLOGY_ROW_STATUSES = ["active", "archived"] as const;
-export type OntologyRowStatus = (typeof ONTOLOGY_ROW_STATUSES)[number];
-
-export const DEPENDENCY_TYPES = [
-	"uses",
-	"requires",
-	"owned_by",
-	"owns",
-	"blocks",
-	"informs",
-	"maintains",
-	"implements",
-	"built",
-	"depends_on",
-	"related_to",
-	"learned_from",
-	"teaches",
-	"knows",
-	"assumes",
-	"supports_claim",
-	"authored_by",
-	"links_to",
-	"contains",
-	"contains_note",
-	"contradicts",
-	"supersedes",
-	"part_of",
-	"produced_artifact",
-	"precedes",
-	"follows",
-	"triggers",
-	"may_execute",
-	"requires_approval_from",
-	"impacts",
-	"produces",
-	"consumes",
-] as const;
-export type DependencyType = (typeof DEPENDENCY_TYPES)[number];
 
 export const DEPENDENCY_DESCRIPTIONS: Record<DependencyType, string> = {
 	uses: "actively calls or consumes at runtime",
@@ -823,82 +753,6 @@ export interface OntologyProposal {
 	readonly updatedAt: string;
 	readonly appliedAt: string | null;
 	readonly rejectedAt: string | null;
-}
-
-export interface EntityAspect {
-	readonly id: string;
-	readonly entityId: string;
-	readonly agentId: string;
-	readonly name: string;
-	readonly canonicalName: string;
-	readonly weight: number;
-	readonly status?: OntologyRowStatus;
-	readonly archivedAt?: string | null;
-	readonly archivedBy?: string | null;
-	readonly archiveReason?: string | null;
-	readonly proposalId?: string | null;
-	readonly proposalEvidence?: readonly unknown[];
-	readonly createdAt: string;
-	readonly updatedAt: string;
-}
-
-export interface EntityAttribute {
-	readonly id: string;
-	readonly aspectId: string;
-	readonly agentId: string;
-	readonly memoryId: string | null;
-	readonly kind: AttributeKind;
-	readonly content: string;
-	readonly normalizedContent: string;
-	readonly groupKey: string | null;
-	readonly claimKey: string | null;
-	readonly confidence: number;
-	readonly importance: number;
-	readonly status: AttributeStatus;
-	readonly supersededBy: string | null;
-	readonly version?: number;
-	readonly versionRootId?: string | null;
-	readonly previousAttributeId?: string | null;
-	readonly archivedAt?: string | null;
-	readonly archivedBy?: string | null;
-	readonly archiveReason?: string | null;
-	readonly sourceKind: string | null;
-	readonly sourceId: string | null;
-	readonly sourcePath: string | null;
-	readonly sourceRoot: string | null;
-	readonly proposalId: string | null;
-	readonly proposalEvidence: readonly unknown[];
-	readonly occurredStart?: string | null;
-	readonly occurredEnd?: string | null;
-	readonly validFrom?: string | null;
-	readonly validUntil?: string | null;
-	readonly timePrecision?: ClaimTimePrecision | null;
-	readonly createdAt: string;
-	readonly updatedAt: string;
-}
-
-export interface EntityDependency {
-	readonly id: string;
-	readonly sourceEntityId: string;
-	readonly targetEntityId: string;
-	readonly agentId: string;
-	readonly aspectId: string | null;
-	readonly dependencyType: DependencyType;
-	readonly strength: number;
-	readonly confidence: number;
-	readonly reason: string | null;
-	readonly status?: OntologyRowStatus;
-	readonly archivedAt?: string | null;
-	readonly archivedBy?: string | null;
-	readonly archiveReason?: string | null;
-	readonly sourceKind: string | null;
-	readonly sourceId: string | null;
-	readonly sourcePath: string | null;
-	readonly sourceRoot: string | null;
-	readonly proposalId: string | null;
-	readonly proposalEvidence: readonly unknown[];
-	readonly createdAt: string;
-	readonly updatedAt: string;
 }
 
 export interface EpistemicAssertion {

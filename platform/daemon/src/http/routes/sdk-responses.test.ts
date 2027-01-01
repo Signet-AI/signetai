@@ -8,9 +8,7 @@ import { SignetClient } from "../../../../../libs/sdk/src/index";
 import { reservePort } from "../../../../../tests/support/reserve-port";
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { localPrincipal } from "../../auth/principal";
-import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
-import { dbOwnerBatch, ownerStatement } from "../../db/owner/runtime";
-import { getEntityHealth as readEntityHealth } from "../../ontology/graph/knowledge-graph";
+import { closeDbAccessor } from "../../db/owner/accessor";
 import { registerHooksRoutes } from "./hooks-routes";
 import { registerKnowledgeRoutes } from "./knowledge-routes";
 import { registerTelemetryRoutes } from "./telemetry-routes";
@@ -73,28 +71,9 @@ test("an empty memory search telemetry export is an empty string", async () => {
 });
 
 test("synthesis and entity health types describe what the daemon answers", async () => {
-	await dbOwnerBatch(
-		[
-			ownerStatement(
-				"CREATE TABLE IF NOT EXISTS predictor_comparisons (agent_id TEXT, focal_entity_id TEXT, focal_entity_name TEXT, predictor_won INTEGER, margin REAL, created_at TEXT)",
-				[],
-			),
-			ownerStatement(
-				"INSERT INTO entities (id, name, canonical_name, entity_type, agent_id, created_at, updated_at) VALUES ('entity-1','Entity','entity','project','default','2026-01-01','2026-01-01')",
-				[],
-			),
-			ownerStatement(
-				"INSERT INTO predictor_comparisons (agent_id, focal_entity_id, focal_entity_name, predictor_won, margin, created_at) VALUES ('default','entity-1','Entity',1,0.5,'2026-01-01'),('default','entity-1','Entity',0,0.1,'2026-01-02'),('default','entity-1','Entity',1,0.2,'2026-01-03')",
-				[],
-			),
-		],
-		{ operation: "test.predictor-comparisons", lane: "write" },
-	);
 	const getSynthesisConfig = await client.getSynthesisConfig();
 	const requestSynthesis = await client.requestSynthesis();
 	const getEntityHealth = await client.getEntityHealth();
 	expect(typeErrors({ getSynthesisConfig, requestSynthesis, getEntityHealth })).toEqual([]);
-	const unscoped = await readEntityHealth(getDbAccessor(), "default");
-	expect(unscoped).toHaveLength(1);
-	expect(typeErrors({ getEntityHealth: unscoped })).toEqual([]);
+	expect(getEntityHealth).toEqual([]);
 }, 60_000);

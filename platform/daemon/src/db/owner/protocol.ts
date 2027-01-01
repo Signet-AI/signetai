@@ -460,6 +460,7 @@ export interface DbOwnerIsolationKinds {
 		| "classification.import"
 		| "classification.reconcileSupersede";
 	readonly content_read: "content.read" | "content.publicResponse";
+	readonly graph_read: "graph.read";
 	readonly fts_partition: "fts.partition";
 	readonly embedding_projection: "index.project" | "index.vectorRepairNeeded";
 	readonly vector_search: "search.vector";
@@ -488,6 +489,7 @@ export type DbOwnerWiredIsolationOperation =
 	| "content.read"
 	| "content.publicResponse"
 	| "content.redactPointers"
+	| "graph.read"
 	| "search.keyword"
 	| "search.vector"
 	| "search.hybrid";

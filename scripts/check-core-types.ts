@@ -21,6 +21,7 @@ const readOperations = new Set([
 	"StorageSnapshotRequest",
 	"ScopeResolveWriteRequest",
 	"ContentReadRequest",
+	"GraphReadRequest",
 	"ContentPublicResponseRequest",
 	"ContentRedactPointersRequest",
 	"ClassificationReadRequest",
@@ -107,9 +108,9 @@ if (import.meta.main) {
 		);
 		const directory = join(root, "platform/core/binding/generated");
 		const violations: string[] = [];
-		for (const name of ["index.ts", "openapi-components.json"]) {
+		for (const name of ["index.ts", "vocabulary.ts", "openapi-components.json"]) {
 			const generated = readFileSync(join(scratch, name), "utf8");
-			if (name === "index.ts") violations.push(...auditRequestIds(generated));
+			if (name.endsWith(".ts")) violations.push(...auditRequestIds(generated));
 			else violations.push(...auditSchemaRequestIds(JSON.parse(generated)));
 			if (process.argv.includes("--write")) {
 				mkdirSync(directory, { recursive: true });

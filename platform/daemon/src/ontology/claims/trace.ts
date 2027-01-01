@@ -1,14 +1,13 @@
 import type { AttributeKind, Entity, EntityAspect, EntityAttribute, EpistemicAssertion } from "@signet/core";
-import type { DbAccessor } from "../../db/owner/accessor";
 import {
 	knowledgeReadDb,
 	knowledgeTableExists as tableExists,
 	readKnowledgeTraceSource,
 	type KnowledgeReadDb,
 } from "../graph/hygiene";
-import type { ReadScope } from "../../recall/scope/read-scope";
+import { localAllReadScope, type ReadScope } from "../../recall/scope/read-scope";
 import { sourceIdCandidates } from "../../dreaming/evidence/episodic-sources";
-import { listEntityAttributesByPath } from "../graph/knowledge-graph";
+import { graphRead } from "../graph/graph-read";
 import { redactCredentials } from "@signet/core";
 
 const SOURCE_KINDS = ["memory", "artifact", "transcript", "summary"] as const;
@@ -379,7 +378,7 @@ function compactExcerpt(content: string, quote: string): string {
 	return `${start > 0 ? "..." : ""}${content.slice(start, end)}${end < content.length ? "..." : ""}`;
 }
 
-function publicReference(value: unknown): unknown | null {
+function publicReference(value: unknown): string | Record<string, string> | null {
 	const parsed = parseReference(value);
 	if (!parsed) return null;
 	const kind = canonicalSourceKind(parsed.sourceKind);
@@ -397,8 +396,8 @@ function publicReference(value: unknown): unknown | null {
 	return result;
 }
 
-function publicEvidence(values: readonly unknown[]): readonly unknown[] {
-	return values.map(publicReference).filter((item): item is unknown => item !== null);
+function publicEvidence(values: readonly unknown[]): (string | Record<string, string>)[] {
+	return values.map(publicReference).filter((item) => item !== null);
 }
 
 function visibleSessionKeys(sessionKey: string | null): readonly string[] {
@@ -1082,7 +1081,6 @@ async function readReverse(
 }
 
 export async function explainOntologyClaim(
-	accessor: DbAccessor,
 	params: ExplainClaimParams,
 	readScope?: ReadScope,
 ): Promise<ClaimTraceResult> {
@@ -1093,21 +1091,16 @@ export async function explainOntologyClaim(
 	const maxDepth = boundedDepth(params.maxDepth);
 	const sessionKey = params.sessionKey?.trim() || null;
 	const project = params.project?.trim() || null;
-	const result = await listEntityAttributesByPath(
-		accessor,
-		{
-			agentId: params.agentId,
-			entity: params.entity,
-			aspect: params.aspect,
-			group: params.group,
-			claim: params.claim,
-			kind: params.kind,
-			status: "all",
-			limit: versionLimit + 1,
-			offset: 0,
-		},
-		readScope,
-	);
+	const result = await graphRead(readScope ?? localAllReadScope({ kind: "own", agentId: params.agentId }), {
+		op: "claimAttributes",
+		entity: params.entity,
+		aspect: params.aspect,
+		group: params.group,
+		claim: params.claim,
+		kind: params.kind,
+		limit: versionLimit + 1,
+		offset: 0,
+	});
 	if (result === null) throw new OntologyClaimTraceError("Claim path not found", 404);
 	if (result.items.length === 0) throw new OntologyClaimTraceError("Claim path has no versions", 404);
 

@@ -767,7 +767,7 @@
     },
     {
       "path": "db/owner/db-owner-worker.ts",
-      "line": 1405,
+      "line": 1413,
       "api": "withReadDbAsync",
       "source": "const embedding = await getDbAccessor().withReadDbAsync(",
       "category": "hot-path",
@@ -775,28 +775,28 @@
     },
     {
       "path": "db/owner/db-owner-worker.ts",
-      "line": 1451,
+      "line": 1459,
       "api": "writeFileSync",
       "source": "writeFileSync(startedMarker, \"started\\n\");",
       "category": "hot-path"
     },
     {
       "path": "db/owner/db-owner-worker.ts",
-      "line": 1452,
+      "line": 1460,
       "api": "existsSync",
       "source": "while (!existsSync(releaseMarker)) await new Promise((resolve) => setTimeout(resolve, 5));",
       "category": "hot-path"
     },
     {
       "path": "db/owner/db-owner-worker.ts",
-      "line": 1596,
+      "line": 1604,
       "api": "existsSync",
       "source": "return staleEpoch || (retirementPath !== undefined && existsSync(retirementPath));",
       "category": "hot-path"
     },
     {
       "path": "db/owner/db-owner-worker.ts",
-      "line": 2331,
+      "line": 2339,
       "api": "writeFileSync",
       "source": "if (activeFile) writeFileSync(activeFile, `${Date.now()}\\n`);",
       "category": "hot-path"
@@ -1365,7 +1365,7 @@
     },
     {
       "path": "http/routes/hooks-routes.ts",
-      "line": 1799,
+      "line": 1805,
       "api": "existsSync",
       "source": "if (!existsSync(getCurrentMemoryDbPath())) {",
       "category": "hot-path"
@@ -1428,7 +1428,7 @@
     },
     {
       "path": "http/routes/memory-routes.ts",
-      "line": 129,
+      "line": 130,
       "api": "withReadDbAsync",
       "source": "embedding: await getDbAccessor().withReadDbAsync(async (db) => resolveActiveEmbeddingConfig(db, cfg.embedding), {",
       "category": "hot-path",
@@ -1436,21 +1436,21 @@
     },
     {
       "path": "http/routes/memory-routes.ts",
-      "line": 258,
+      "line": 260,
       "api": "mkdirSync",
       "source": "mkdirSync(dir, { recursive: true });",
       "category": "hot-path"
     },
     {
       "path": "http/routes/memory-routes.ts",
-      "line": 274,
+      "line": 276,
       "api": "writeFileSync",
       "source": "writeFileSync(path, noteContent, { encoding: \"utf-8\", flag: \"wx\" });",
       "category": "hot-path"
     },
     {
       "path": "http/routes/memory-routes.ts",
-      "line": 3232,
+      "line": 3237,
       "api": "withReadDbAsync",
       "source": "const index = await getDbAccessor().withReadDbAsync(",
       "category": "hot-path",
@@ -1458,7 +1458,7 @@
     },
     {
       "path": "http/routes/memory-routes.ts",
-      "line": 3249,
+      "line": 3254,
       "api": "withReadDbAsync",
       "source": "const report = await getDbAccessor().withReadDbAsync(",
       "category": "hot-path",
@@ -1466,21 +1466,21 @@
     },
     {
       "path": "http/routes/misc-routes.ts",
-      "line": 138,
+      "line": 143,
       "api": "readdirSync",
       "source": "const dirFiles = readdirSync(AGENTS_DIR);",
       "category": "hot-path"
     },
     {
       "path": "http/routes/misc-routes.ts",
-      "line": 143,
+      "line": 148,
       "api": "statSync",
       "source": "const fileStat = statSync(filePath);",
       "category": "hot-path"
     },
     {
       "path": "http/routes/misc-routes.ts",
-      "line": 145,
+      "line": 150,
       "api": "readFileSync",
       "source": "const content = readFileSync(filePath, \"utf-8\");",
       "category": "hot-path"
@@ -1830,7 +1830,7 @@
     },
     {
       "path": "ontology/claims/assertions.ts",
-      "line": 533,
+      "line": 531,
       "api": "withWriteTx",
       "source": "return accessor.withWriteTx((db: WriteDb) => {",
       "category": "hot-path",
@@ -1838,7 +1838,7 @@
     },
     {
       "path": "ontology/claims/assertions.ts",
-      "line": 584,
+      "line": 582,
       "api": "withWriteTx",
       "source": "return accessor.withWriteTx((db: WriteDb) => {",
       "category": "hot-path",
@@ -1846,7 +1846,7 @@
     },
     {
       "path": "ontology/claims/assertions.ts",
-      "line": 620,
+      "line": 618,
       "api": "withWriteTx",
       "source": "return accessor.withWriteTx((db: WriteDb) => {",
       "category": "hot-path",

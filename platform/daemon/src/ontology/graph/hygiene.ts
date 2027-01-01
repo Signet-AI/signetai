@@ -1163,7 +1163,7 @@ export function knowledgeTargetSql(table: string, alias: string, scope: ReadScop
 		args: [...own.args, ...citation.args],
 	};
 	if (!parent) return checked;
-	const parentAlias = alias + "_parent";
+	const parentAlias = `${alias}_parent`;
 	const readable = knowledgeTargetSql(parent.table, parentAlias, scope);
 	return {
 		sql: `${checked.sql} AND EXISTS(SELECT 1 FROM main.${parent.table} ${parentAlias} WHERE ${parentAlias}.id=${alias}.${parent.key}${readable.sql})`,
@@ -1788,20 +1788,6 @@ export function knowledgeReadDb(readScope?: ReadScope): KnowledgeReadDb {
 
 export async function knowledgeTableExists(db: KnowledgeReadDb, table: string): Promise<boolean> {
 	return Boolean(await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table));
-}
-
-export async function knowledgeReadQuery<Row>(
-	statement: import("../../db/owner/protocol").DbOwnerStatement,
-	options: import("../../db/owner/sql").DbOwnerSqlOptions,
-	readScope?: ReadScope,
-): Promise<Row> {
-	const scoped = scopedKnowledgeStatement(statement, readScope);
-	const params = scoped.params.map((value): DbOwnerParameter => {
-		if (value === null || typeof value === "string" || typeof value === "number" || typeof value === "boolean")
-			return value;
-		throw new Error("Invalid knowledge read parameter");
-	});
-	return dbOwnerQuery<Row>({ ...scoped, params }, options);
 }
 
 export async function knowledgeReadOwner(

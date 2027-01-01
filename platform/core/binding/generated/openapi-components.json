@@ -562,6 +562,64 @@
       "title": "ArchiveAndRemoveAgentPayload",
       "type": "object"
     },
+    "AspectCounts": {
+      "properties": {
+        "attributeCount": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "constraintCount": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "attributeCount",
+        "constraintCount"
+      ],
+      "title": "AspectCounts",
+      "type": "object"
+    },
+    "AspectWithCounts": {
+      "properties": {
+        "aspect": {
+          "$ref": "#/components/schemas/EntityAspect"
+        },
+        "attributeCount": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "constraintCount": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "aspect",
+        "attributeCount",
+        "constraintCount"
+      ],
+      "title": "AspectWithCounts",
+      "type": "object"
+    },
+    "AttributeKind": {
+      "enum": [
+        "attribute",
+        "constraint",
+        "claim"
+      ],
+      "title": "AttributeKind",
+      "type": "string"
+    },
+    "AttributeStatus": {
+      "enum": [
+        "active",
+        "superseded",
+        "deleted"
+      ],
+      "title": "AttributeStatus",
+      "type": "string"
+    },
     "AttributedMemory": {
       "properties": {
         "agentId": {
@@ -2136,6 +2194,29 @@
       "title": "ChunkEmbedding",
       "type": "object"
     },
+    "ClaimAttributes": {
+      "properties": {
+        "aspect": {
+          "$ref": "#/components/schemas/EntityAspect"
+        },
+        "entity": {
+          "$ref": "#/components/schemas/Entity"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/components/schemas/EntityAttribute"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "entity",
+        "aspect",
+        "items"
+      ],
+      "title": "ClaimAttributes",
+      "type": "object"
+    },
     "ClaimTemporalEdge": {
       "additionalProperties": false,
       "properties": {
@@ -2199,6 +2280,17 @@
       ],
       "title": "ClaimTemporalMetadata",
       "type": "object"
+    },
+    "ClaimTimePrecision": {
+      "enum": [
+        "day",
+        "week",
+        "month",
+        "year",
+        "approximate"
+      ],
+      "title": "ClaimTimePrecision",
+      "type": "string"
     },
     "ClassificationDefinition": {
       "properties": {
@@ -6983,6 +7075,62 @@
       "title": "DeleteDocumentJobPayload",
       "type": "object"
     },
+    "DependencyType": {
+      "enum": [
+        "uses",
+        "requires",
+        "owned_by",
+        "owns",
+        "blocks",
+        "informs",
+        "maintains",
+        "implements",
+        "built",
+        "depends_on",
+        "related_to",
+        "learned_from",
+        "teaches",
+        "knows",
+        "assumes",
+        "supports_claim",
+        "authored_by",
+        "links_to",
+        "contains",
+        "contains_note",
+        "contradicts",
+        "supersedes",
+        "part_of",
+        "produced_artifact",
+        "precedes",
+        "follows",
+        "triggers",
+        "may_execute",
+        "requires_approval_from",
+        "impacts",
+        "produces",
+        "consumes"
+      ],
+      "title": "DependencyType",
+      "type": "string"
+    },
+    "DirectedDependencyCounts": {
+      "properties": {
+        "incomingDependencyCount": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "outgoingDependencyCount": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "incomingDependencyCount",
+        "outgoingDependencyCount"
+      ],
+      "title": "DirectedDependencyCounts",
+      "type": "object"
+    },
     "DocumentAdmission": {
       "additionalProperties": false,
       "properties": {
@@ -10568,6 +10716,948 @@
       "title": "EnsureLegacyAgentRegistrationPayload",
       "type": "object"
     },
+    "Entity": {
+      "properties": {
+        "agentId": {
+          "type": "string"
+        },
+        "archiveReason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "archivedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "archivedBy": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "canonicalName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "entityType": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "mentions": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "personUserId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pinned": {
+          "type": "boolean"
+        },
+        "pinnedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "proposalEvidence": {
+          "items": {
+            "$ref": "#/components/schemas/JsonValue"
+          },
+          "type": "array"
+        },
+        "proposalId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/components/schemas/OntologyRowStatus"
+        },
+        "updatedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "entityType",
+        "agentId",
+        "mentions",
+        "pinned",
+        "status",
+        "proposalEvidence",
+        "createdAt",
+        "updatedAt"
+      ],
+      "title": "Entity",
+      "type": "object"
+    },
+    "EntityAlias": {
+      "properties": {
+        "agentId": {
+          "type": "string"
+        },
+        "alias": {
+          "type": "string"
+        },
+        "canonicalAlias": {
+          "type": "string"
+        },
+        "confidence": {
+          "format": "double",
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "entityId": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "source": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/components/schemas/OntologyRowStatus"
+        },
+        "updatedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "entityId",
+        "agentId",
+        "alias",
+        "canonicalAlias",
+        "confidence",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ],
+      "title": "EntityAlias",
+      "type": "object"
+    },
+    "EntityAspect": {
+      "properties": {
+        "agentId": {
+          "type": "string"
+        },
+        "archiveReason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "archivedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "archivedBy": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "canonicalName": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "entityId": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "proposalEvidence": {
+          "items": {
+            "$ref": "#/components/schemas/JsonValue"
+          },
+          "type": "array"
+        },
+        "proposalId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/components/schemas/OntologyRowStatus"
+        },
+        "updatedAt": {
+          "type": "string"
+        },
+        "weight": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "entityId",
+        "agentId",
+        "name",
+        "canonicalName",
+        "weight",
+        "status",
+        "proposalEvidence",
+        "createdAt",
+        "updatedAt"
+      ],
+      "title": "EntityAspect",
+      "type": "object"
+    },
+    "EntityAspects": {
+      "properties": {
+        "entity": {
+          "$ref": "#/components/schemas/Entity"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/components/schemas/AspectWithCounts"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "entity",
+        "items"
+      ],
+      "title": "EntityAspects",
+      "type": "object"
+    },
+    "EntityAttribute": {
+      "properties": {
+        "agentId": {
+          "type": "string"
+        },
+        "archiveReason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "archivedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "archivedBy": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "aspectId": {
+          "type": "string"
+        },
+        "claimKey": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "confidence": {
+          "format": "double",
+          "type": "number"
+        },
+        "content": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "groupKey": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "importance": {
+          "format": "double",
+          "type": "number"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "memoryId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "normalizedContent": {
+          "type": "string"
+        },
+        "occurredEnd": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "occurredStart": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "previousAttributeId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "proposalEvidence": {
+          "items": {
+            "$ref": "#/components/schemas/JsonValue"
+          },
+          "type": "array"
+        },
+        "proposalId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceKind": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourcePath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceRoot": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "type": "string"
+        },
+        "supersededBy": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "timePrecision": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/ClaimTimePrecision"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "updatedAt": {
+          "type": "string"
+        },
+        "validFrom": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "validUntil": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "version": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "versionRootId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "aspectId",
+        "agentId",
+        "kind",
+        "content",
+        "normalizedContent",
+        "confidence",
+        "importance",
+        "status",
+        "version",
+        "versionRootId",
+        "proposalEvidence",
+        "createdAt",
+        "updatedAt"
+      ],
+      "title": "EntityAttribute",
+      "type": "object"
+    },
+    "EntityClaimSummary": {
+      "properties": {
+        "activeCount": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "attributeCount": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "claimKey": {
+          "type": "string"
+        },
+        "constraintCount": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "groupKey": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "latestUpdatedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "preview": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "supersededCount": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "claimKey",
+        "attributeCount",
+        "constraintCount",
+        "activeCount",
+        "supersededCount"
+      ],
+      "title": "EntityClaimSummary",
+      "type": "object"
+    },
+    "EntityClaims": {
+      "properties": {
+        "aspect": {
+          "$ref": "#/components/schemas/EntityAspect"
+        },
+        "entity": {
+          "$ref": "#/components/schemas/Entity"
+        },
+        "hasMore": {
+          "type": "boolean"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/components/schemas/EntityClaimSummary"
+          },
+          "type": "array"
+        },
+        "limit": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "offset": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "entity",
+        "aspect",
+        "items",
+        "limit",
+        "offset",
+        "hasMore"
+      ],
+      "title": "EntityClaims",
+      "type": "object"
+    },
+    "EntityDependency": {
+      "properties": {
+        "agentId": {
+          "type": "string"
+        },
+        "archiveReason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "archivedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "archivedBy": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "aspectId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "confidence": {
+          "format": "double",
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "dependencyType": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "proposalEvidence": {
+          "items": {
+            "$ref": "#/components/schemas/JsonValue"
+          },
+          "type": "array"
+        },
+        "proposalId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceEntityId": {
+          "type": "string"
+        },
+        "sourceId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceKind": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourcePath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceRoot": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/components/schemas/OntologyRowStatus"
+        },
+        "strength": {
+          "format": "double",
+          "type": "number"
+        },
+        "targetEntityId": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "sourceEntityId",
+        "targetEntityId",
+        "agentId",
+        "dependencyType",
+        "strength",
+        "confidence",
+        "status",
+        "proposalEvidence",
+        "createdAt",
+        "updatedAt"
+      ],
+      "title": "EntityDependency",
+      "type": "object"
+    },
+    "EntityGroupSummary": {
+      "properties": {
+        "attributeCount": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "claimCount": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "constraintCount": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "groupKey": {
+          "type": "string"
+        },
+        "latestUpdatedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "groupKey",
+        "attributeCount",
+        "constraintCount",
+        "claimCount"
+      ],
+      "title": "EntityGroupSummary",
+      "type": "object"
+    },
+    "EntityGroups": {
+      "properties": {
+        "aspect": {
+          "$ref": "#/components/schemas/EntityAspect"
+        },
+        "entity": {
+          "$ref": "#/components/schemas/Entity"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/components/schemas/EntityGroupSummary"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "entity",
+        "aspect",
+        "items"
+      ],
+      "title": "EntityGroups",
+      "type": "object"
+    },
+    "EntityKnowledgeTree": {
+      "properties": {
+        "entity": {
+          "$ref": "#/components/schemas/Entity"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/components/schemas/EntityTreeAspect"
+          },
+          "type": "array"
+        },
+        "limits": {
+          "$ref": "#/components/schemas/EntityTreeLimits"
+        }
+      },
+      "required": [
+        "entity",
+        "limits",
+        "items"
+      ],
+      "title": "EntityKnowledgeTree",
+      "type": "object"
+    },
+    "EntityQualityReason": {
+      "enum": [
+        "too_short",
+        "punctuation_only",
+        "numeric_only",
+        "generic_or_scaffolding_name",
+        "metadata_role",
+        "discourse_fragment",
+        "role_prefixed_scaffolding",
+        "non_concrete_entity_type",
+        "unknown_entity_type",
+        "event_without_time_or_event_signal"
+      ],
+      "title": "EntityQualityReason",
+      "type": "string"
+    },
+    "EntityQualityResult": {
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/EntityQualityReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "title": "EntityQualityResult",
+      "type": "object"
+    },
+    "EntityTreeAspect": {
+      "properties": {
+        "aspect": {
+          "$ref": "#/components/schemas/EntityAspect"
+        },
+        "attributeCount": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "claimCount": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "constraintCount": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "groupCount": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "groups": {
+          "items": {
+            "$ref": "#/components/schemas/EntityTreeGroup"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "aspect",
+        "attributeCount",
+        "constraintCount",
+        "groupCount",
+        "claimCount",
+        "groups"
+      ],
+      "title": "EntityTreeAspect",
+      "type": "object"
+    },
+    "EntityTreeClaim": {
+      "properties": {
+        "activeCount": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "attributeCount": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "claimKey": {
+          "type": "string"
+        },
+        "constraintCount": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "latestUpdatedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "preview": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "supersededCount": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "claimKey",
+        "attributeCount",
+        "constraintCount",
+        "activeCount",
+        "supersededCount"
+      ],
+      "title": "EntityTreeClaim",
+      "type": "object"
+    },
+    "EntityTreeGroup": {
+      "properties": {
+        "attributeCount": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "claimCount": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "claims": {
+          "items": {
+            "$ref": "#/components/schemas/EntityTreeClaim"
+          },
+          "type": "array"
+        },
+        "claimsHasMore": {
+          "type": "boolean"
+        },
+        "constraintCount": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "groupKey": {
+          "type": "string"
+        },
+        "latestUpdatedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "groupKey",
+        "attributeCount",
+        "constraintCount",
+        "claimCount",
+        "claims",
+        "claimsHasMore"
+      ],
+      "title": "EntityTreeGroup",
+      "type": "object"
+    },
+    "EntityTreeLimits": {
+      "additionalProperties": false,
+      "properties": {
+        "depth": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "maxAspects": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "maxClaims": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "maxGroups": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "maxTotalClaims": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "maxAspects",
+        "maxGroups",
+        "maxClaims",
+        "maxTotalClaims",
+        "depth"
+      ],
+      "title": "EntityTreeLimits",
+      "type": "object"
+    },
+    "EntityType": {
+      "enum": [
+        "person",
+        "project",
+        "system",
+        "tool",
+        "concept",
+        "skill",
+        "task",
+        "source",
+        "artifact",
+        "agent",
+        "policy",
+        "action",
+        "workflow",
+        "event",
+        "object_type",
+        "interface",
+        "observation",
+        "claim_slot",
+        "claim_value",
+        "unknown"
+      ],
+      "title": "EntityType",
+      "type": "string"
+    },
     "EvidenceLink": {
       "additionalProperties": false,
       "properties": {
@@ -11076,6 +12166,805 @@
       ],
       "title": "FtsPartitionResponse",
       "type": "object"
+    },
+    "GraphRead": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "limit": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offset": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "op": {
+              "const": "entities",
+              "type": "string"
+            },
+            "query": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "limit",
+            "offset"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "op": {
+              "const": "entity",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "op": {
+              "const": "entityByName",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "op": {
+              "const": "resolveEntity",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "pinned",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "entityId": {
+              "type": "string"
+            },
+            "op": {
+              "const": "aliases",
+              "type": "string"
+            },
+            "status": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/OntologyRowStatus"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "entityId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "entityId": {
+              "type": "string"
+            },
+            "op": {
+              "const": "aspects",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "entityId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "entity": {
+              "type": "string"
+            },
+            "op": {
+              "const": "aspectsByName",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "entity"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "entity": {
+              "type": "string"
+            },
+            "limits": {
+              "$ref": "#/components/schemas/EntityTreeLimits"
+            },
+            "op": {
+              "const": "tree",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "entity",
+            "limits"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "aspect": {
+              "type": "string"
+            },
+            "entity": {
+              "type": "string"
+            },
+            "op": {
+              "const": "groups",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "entity",
+            "aspect"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "aspect": {
+              "type": "string"
+            },
+            "entity": {
+              "type": "string"
+            },
+            "group": {
+              "type": "string"
+            },
+            "limit": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offset": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "op": {
+              "const": "claims",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "entity",
+            "aspect",
+            "group",
+            "limit",
+            "offset"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "aspect": {
+              "type": "string"
+            },
+            "claim": {
+              "type": "string"
+            },
+            "entity": {
+              "type": "string"
+            },
+            "group": {
+              "type": "string"
+            },
+            "kind": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/AttributeKind"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "limit": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offset": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "op": {
+              "const": "claimAttributes",
+              "type": "string"
+            },
+            "status": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/AttributeStatus"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "entity",
+            "aspect",
+            "group",
+            "claim",
+            "limit",
+            "offset"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "aspectId": {
+              "type": "string"
+            },
+            "entityId": {
+              "type": "string"
+            },
+            "kind": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/AttributeKind"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "limit": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offset": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "op": {
+              "const": "attributes",
+              "type": "string"
+            },
+            "status": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/AttributeStatus"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "entityId",
+            "aspectId",
+            "limit",
+            "offset"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "direction": {
+              "$ref": "#/components/schemas/LinkDirection"
+            },
+            "entityId": {
+              "type": "string"
+            },
+            "op": {
+              "const": "links",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "entityId",
+            "direction"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "op": {
+              "const": "link",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "stats",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "agentId": {
+              "type": "string"
+            },
+            "op": {
+              "const": "workspaceStats",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "agentId"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "GraphRead"
+    },
+    "GraphReadRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "read": {
+          "$ref": "#/components/schemas/GraphRead"
+        },
+        "reader": {
+          "$ref": "#/components/schemas/ReaderInput"
+        }
+      },
+      "required": [
+        "reader",
+        "read"
+      ],
+      "title": "GraphReadRequest",
+      "type": "object"
+    },
+    "GraphReadResponse": {
+      "oneOf": [
+        {
+          "properties": {
+            "op": {
+              "const": "entities",
+              "type": "string"
+            },
+            "result": {
+              "items": {
+                "$ref": "#/components/schemas/KnowledgeEntityListItem"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "op",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "op": {
+              "const": "entity",
+              "type": "string"
+            },
+            "result": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/KnowledgeEntityDetail"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "op": {
+              "const": "entityByName",
+              "type": "string"
+            },
+            "result": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/KnowledgeEntityDetail"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "op": {
+              "const": "resolveEntity",
+              "type": "string"
+            },
+            "result": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ResolvedNamedEntity"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "op": {
+              "const": "pinned",
+              "type": "string"
+            },
+            "result": {
+              "items": {
+                "$ref": "#/components/schemas/PinnedEntitySummary"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "op",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "op": {
+              "const": "aliases",
+              "type": "string"
+            },
+            "result": {
+              "items": {
+                "$ref": "#/components/schemas/EntityAlias"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "op",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "op": {
+              "const": "aspects",
+              "type": "string"
+            },
+            "result": {
+              "items": {
+                "$ref": "#/components/schemas/AspectWithCounts"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "op",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "op": {
+              "const": "aspectsByName",
+              "type": "string"
+            },
+            "result": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/EntityAspects"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "op": {
+              "const": "tree",
+              "type": "string"
+            },
+            "result": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/EntityKnowledgeTree"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "op": {
+              "const": "groups",
+              "type": "string"
+            },
+            "result": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/EntityGroups"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "op": {
+              "const": "claims",
+              "type": "string"
+            },
+            "result": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/EntityClaims"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "op": {
+              "const": "claimAttributes",
+              "type": "string"
+            },
+            "result": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ClaimAttributes"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "op": {
+              "const": "attributes",
+              "type": "string"
+            },
+            "result": {
+              "items": {
+                "$ref": "#/components/schemas/EntityAttribute"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "op",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "op": {
+              "const": "links",
+              "type": "string"
+            },
+            "result": {
+              "items": {
+                "$ref": "#/components/schemas/KnowledgeDependencyEdge"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "op",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "op": {
+              "const": "link",
+              "type": "string"
+            },
+            "result": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/EntityDependency"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "op": {
+              "const": "stats",
+              "type": "string"
+            },
+            "result": {
+              "$ref": "#/components/schemas/KnowledgeStats"
+            }
+          },
+          "required": [
+            "op",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "op": {
+              "const": "workspaceStats",
+              "type": "string"
+            },
+            "result": {
+              "$ref": "#/components/schemas/KnowledgeStats"
+            }
+          },
+          "required": [
+            "op",
+            "result"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "GraphReadResponse"
     },
     "HeadCommit": {
       "additionalProperties": false,
@@ -12968,6 +14857,7 @@
         "content.read",
         "content.publicResponse",
         "content.redactPointers",
+        "graph.read",
         "classification.read",
         "classification.mutate",
         "classification.import",
@@ -13500,6 +15390,213 @@
       "title": "KeysetRepairBody",
       "type": "object"
     },
+    "KnowledgeDependencyEdge": {
+      "properties": {
+        "aspectId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "dependencyType": {
+          "type": "string"
+        },
+        "direction": {
+          "$ref": "#/components/schemas/LinkDirection"
+        },
+        "id": {
+          "type": "string"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceEntityId": {
+          "type": "string"
+        },
+        "sourceEntityName": {
+          "type": "string"
+        },
+        "strength": {
+          "format": "double",
+          "type": "number"
+        },
+        "targetEntityId": {
+          "type": "string"
+        },
+        "targetEntityName": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "direction",
+        "dependencyType",
+        "strength",
+        "sourceEntityId",
+        "sourceEntityName",
+        "targetEntityId",
+        "targetEntityName",
+        "createdAt",
+        "updatedAt"
+      ],
+      "title": "KnowledgeDependencyEdge",
+      "type": "object"
+    },
+    "KnowledgeEntityDetail": {
+      "properties": {
+        "aspectCount": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "attributeCount": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "constraintCount": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "dependencyCount": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "entity": {
+          "$ref": "#/components/schemas/Entity"
+        },
+        "incomingDependencyCount": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "outgoingDependencyCount": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "structuralDensity": {
+          "$ref": "#/components/schemas/StructuralDensity"
+        }
+      },
+      "required": [
+        "entity",
+        "aspectCount",
+        "attributeCount",
+        "constraintCount",
+        "dependencyCount",
+        "structuralDensity",
+        "incomingDependencyCount",
+        "outgoingDependencyCount"
+      ],
+      "title": "KnowledgeEntityDetail",
+      "type": "object"
+    },
+    "KnowledgeEntityListItem": {
+      "properties": {
+        "aspectCount": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "attributeCount": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "constraintCount": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "dependencyCount": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "entity": {
+          "$ref": "#/components/schemas/Entity"
+        }
+      },
+      "required": [
+        "entity",
+        "aspectCount",
+        "attributeCount",
+        "constraintCount",
+        "dependencyCount"
+      ],
+      "title": "KnowledgeEntityListItem",
+      "type": "object"
+    },
+    "KnowledgeStats": {
+      "properties": {
+        "aspectCount": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "attributeCount": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "averageAspectWeight": {
+          "format": "double",
+          "type": "number"
+        },
+        "claimCount": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "constraintCount": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "coveragePercent": {
+          "format": "double",
+          "type": "number"
+        },
+        "dependencyCount": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "entityCount": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "feedbackUpdatedAspectCount": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "maxWeightAspectCount": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "minWeightAspectCount": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "unassignedMemoryCount": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "entityCount",
+        "aspectCount",
+        "attributeCount",
+        "claimCount",
+        "constraintCount",
+        "dependencyCount",
+        "unassignedMemoryCount",
+        "coveragePercent",
+        "feedbackUpdatedAspectCount",
+        "averageAspectWeight",
+        "maxWeightAspectCount",
+        "minWeightAspectCount"
+      ],
+      "title": "KnowledgeStats",
+      "type": "object"
+    },
     "Lane": {
       "enum": [
         "read",
@@ -13759,6 +15856,15 @@
       ],
       "title": "LineagePremise",
       "type": "object"
+    },
+    "LinkDirection": {
+      "enum": [
+        "incoming",
+        "outgoing",
+        "both"
+      ],
+      "title": "LinkDirection",
+      "type": "string"
     },
     "LiveCaptureAdmission": {
       "additionalProperties": false,
@@ -16118,6 +18224,14 @@
       "title": "OfflineVectorInspectResponse",
       "type": "object"
     },
+    "OntologyRowStatus": {
+      "enum": [
+        "active",
+        "archived"
+      ],
+      "title": "OntologyRowStatus",
+      "type": "string"
+    },
     "OperationOutcome": {
       "oneOf": [
         {
@@ -16405,6 +18519,26 @@
         "end"
       ],
       "title": "PathRange",
+      "type": "object"
+    },
+    "PinnedEntitySummary": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "pinnedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "pinnedAt"
+      ],
+      "title": "PinnedEntitySummary",
       "type": "object"
     },
     "PlanHeadPublicationPayload": {
@@ -19817,6 +21951,36 @@
       "title": "RequeueQuarantinedCapturesPayload",
       "type": "object"
     },
+    "ResolvedNamedEntity": {
+      "properties": {
+        "canonicalName": {
+          "type": "string"
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "entityType": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "canonicalName",
+        "entityType"
+      ],
+      "title": "ResolvedNamedEntity",
+      "type": "object"
+    },
     "ResultAttributionResponse": {
       "properties": {
         "agents": {
@@ -21794,6 +23958,34 @@
       "title": "StoredSessionCeilings",
       "type": "object"
     },
+    "StructuralDensity": {
+      "properties": {
+        "aspectCount": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "attributeCount": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "constraintCount": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "dependencyCount": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "aspectCount",
+        "attributeCount",
+        "constraintCount",
+        "dependencyCount"
+      ],
+      "title": "StructuralDensity",
+      "type": "object"
+    },
     "StructuredMemory": {
       "additionalProperties": false,
       "properties": {
@@ -23008,6 +25200,34 @@
         }
       ],
       "title": "TranscriptsResponse"
+    },
+    "TreeAspectCounts": {
+      "properties": {
+        "attributeCount": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "claimCount": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "constraintCount": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "groupCount": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "attributeCount",
+        "constraintCount",
+        "groupCount",
+        "claimCount"
+      ],
+      "title": "TreeAspectCounts",
+      "type": "object"
     },
     "TroubleshootExecBody": {
       "additionalProperties": false,
