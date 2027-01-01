@@ -4,6 +4,7 @@ import {
 	openVectorFixtureConnection,
 } from "../../embeddings/vectors/test-support/vector-fixture.test";
 import { initTestDbAccessor as initDbAccessor } from "../../../test-support/joined-accessor";
+import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -500,6 +501,37 @@ describe("session recall claims", () => {
 		expect((await claimed).meta.failedOpen).toBe(true);
 		expect(await ledgerCount()).toBe(0);
 	});
+
+	it.skipIf(process.platform === "win32")(
+		"gives up on a started claim before the prompt hook does",
+		async () => {
+			const promptHookLimitMs = 10_000;
+			const owner = await ownerRuntime.getDbOwner();
+			const lock = new Database(dbAccessor.getDbAccessorPath());
+			lock.exec("BEGIN IMMEDIATE");
+			const claimed = claimRecallItemsAsync({
+				sessionKey: "sess-hung",
+				agentId: "agent-a",
+				surface: "test",
+				mode: "automatic",
+				items,
+				deadlineAt: Date.now() + 1_000,
+			});
+			try {
+				while (owner.health().activeJobId === null) await Bun.sleep(1);
+				const { pid } = owner.health();
+				if (pid === null) throw new Error("DB owner missing");
+				process.kill(pid, "SIGSTOP");
+			} finally {
+				lock.exec("ROLLBACK");
+				lock.close();
+			}
+			const answer = await Promise.race([claimed, Bun.sleep(promptHookLimitMs)]);
+			expect(answer?.items).toEqual(items);
+			expect(answer?.meta.failedOpen).toBe(true);
+		},
+		20_000,
+	);
 
 	it("refuses a writer outside the audience of the session label", async () => {
 		const principal = memberPrincipal("u1");

@@ -20,7 +20,7 @@ import { logger } from "../../runtime/logging/logger";
 import { scopeReader } from "../scope/read-scope";
 
 const DELIVERY_DEADLINE_MS = 30_000;
-const CLAIM_OUTCOME_WAIT_MS = 30_000;
+const CLAIM_OUTCOME_WAIT_MS = 3_000;
 const DELIVERED_LOOKUP_LIMIT = 10_000;
 const DELIVERED_PAGE_ROWS = 1_000;
 
