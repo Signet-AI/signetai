@@ -281,7 +281,7 @@ describe("document routes", () => {
 			await waitFor(() =>
 				getDbAccessor().withReadDb((db) => {
 					const row = db.prepare("SELECT status FROM memory_jobs WHERE id = 'job-empty'").get() as { status: string };
-					return row.status === "dead";
+					return row.status === "dead" && telemetry.events.some((event) => event.event === "pipeline.operation");
 				}),
 			);
 		} finally {
