@@ -300,16 +300,16 @@ export async function markMigrationVerifyTerminal(
 export async function settleMigrationVerifyAttempt(
 	owner: DbOwnerClient,
 	verification: MigrationVerifierResult,
+	status: "running" | "complete" | typeof MIGRATION_VERIFY_FAILED_STATUS,
+	deadlineMs: number,
 	signal?: AbortSignal,
 ): Promise<void> {
-	const status =
-		verification.check == null ? "running" : verification.check.ok ? "complete" : MIGRATION_VERIFY_FAILED_STATUS;
 	await writeMigrationVerifyCheckpoint(
 		owner,
 		verification.verifier.checkpointKey,
 		"running",
 		status,
-		{ deadlineMs: 5_000, signal },
+		{ deadlineMs, signal },
 		verification,
 	);
 }

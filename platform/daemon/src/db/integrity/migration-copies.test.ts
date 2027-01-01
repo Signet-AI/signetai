@@ -24,7 +24,7 @@ import {
 } from "@signet/core-binding";
 import { reservePort } from "../../../../../tests/support/reserve-port";
 import { pendingMigrationBackupPath, releaseMigrationBackups } from "../owner/accessor";
-import { createDbOwnerClient, type DbOwnerClient } from "../owner/client";
+import { createDbOwnerClient, DbOwnerWritesBlockedError, type DbOwnerClient } from "../owner/client";
 import {
 	INTEGRITY_PRINCIPAL,
 	fullIntegrityBudget,
@@ -519,6 +519,7 @@ WHEN NEW.status = '${MIGRATION_VERIFY_FAILED_STATUS}' BEGIN SELECT RAISE(ABORT, 
 	);
 	let blocked = false;
 	const published: string[] = [];
+	const errors: unknown[] = [];
 	let failure: unknown;
 	expect(
 		await start(database, async (owner) => {
@@ -531,6 +532,9 @@ WHEN NEW.status = '${MIGRATION_VERIFY_FAILED_STATUS}' BEGIN SELECT RAISE(ABORT, 
 						throw new Error("Must retain the rollback copy");
 					},
 					publishStatus: (status) => published.push(status),
+					log: (_message, details) => {
+						if (details?.error !== undefined) errors.push(details.error);
+					},
 					armWriteBlock: () => {
 						blocked = true;
 						owner.setWriteBlocked(true);
@@ -540,11 +544,19 @@ WHEN NEW.status = '${MIGRATION_VERIFY_FAILED_STATUS}' BEGIN SELECT RAISE(ABORT, 
 			} catch (error) {
 				failure = error instanceof Error ? error.message : String(error);
 			}
+			if (blocked)
+				expect(() =>
+					owner.submit(
+						{ kind: "query", statement: { sql: "INSERT INTO verifier_check VALUES(1)", result: "run" } },
+						{ operation: "application.write", lane: "write", deadlineMs: 1_000 },
+					),
+				).toThrow(DbOwnerWritesBlockedError);
 		}),
 	).toBeNull();
 	expect(published.at(-1)).toBe("corrupt");
 	expect(blocked).toBe(true);
-	expect(failure).toMatch(/failed|verdict commit refused/);
+	expect(failure).toBe("failed");
+	expect(errors).toEqual([expect.stringContaining("verdict commit refused")]);
 	expect(readMigrationVerifySidecarStatus(copy)).toBe(MIGRATION_VERIFY_FAILED_STATUS);
 	expect(checkpoint(database, migrationVerifyCheckpointKey(copy))).toEqual({ status: "running", attempt_count: 1 });
 }, 60_000);
@@ -687,12 +699,29 @@ test("the migration snapshot detects CHECK violations and its verdict is single-
 				{ ...verifier, schemaVersion: verifier.schemaVersion + 1 },
 				{ ...verifier, ownerEpoch: verifier.ownerEpoch + 1 },
 			]) {
-				await expect(settleMigrationVerifyAttempt(owner, { ...result, verifier: other })).rejects.toThrow(
-					"no longer live",
-				);
+				await expect(
+					settleMigrationVerifyAttempt(
+						owner,
+						{ ...result, verifier: other },
+						MIGRATION_VERIFY_FAILED_STATUS,
+						MIGRATION_VERIFY_ATTEMPT_DEADLINE_MS,
+					),
+				).rejects.toThrow("no longer live");
 			}
-			await settleMigrationVerifyAttempt(owner, result);
-			await expect(settleMigrationVerifyAttempt(owner, result)).rejects.toThrow("no longer live");
+			await settleMigrationVerifyAttempt(
+				owner,
+				result,
+				MIGRATION_VERIFY_FAILED_STATUS,
+				MIGRATION_VERIFY_ATTEMPT_DEADLINE_MS,
+			);
+			await expect(
+				settleMigrationVerifyAttempt(
+					owner,
+					result,
+					MIGRATION_VERIFY_FAILED_STATUS,
+					MIGRATION_VERIFY_ATTEMPT_DEADLINE_MS,
+				),
+			).rejects.toThrow("no longer live");
 		}),
 	).toBeNull();
 	expect(checkpoint(database, key)).toEqual({ status: "failed:integrity-unverified", attempt_count: 1 });

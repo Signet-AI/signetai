@@ -12,7 +12,28 @@ const MIN_WAL_ALLOWANCE = 256 * 1024 * 1024;
 const WAL_ALLOWANCE_DIVISOR = 8;
 const SAMPLE_MS = 100;
 const MAX_OUTPUT_BYTES = 256 * 1024;
+const CORRUPTION_EXIT = 11;
 let active: { stop: (reason: string) => void; settled: Promise<void> } | null = null;
+
+export function isCorruptionError(error: unknown): boolean {
+	if (typeof error === "object" && error !== null) {
+		const code = ("sqliteCode" in error ? error.sqliteCode : undefined) ?? ("code" in error ? error.code : undefined);
+		if (typeof code === "number") return (code & 0xff) === 11 || (code & 0xff) === 26;
+		if (typeof code === "string") {
+			const normalized = code.toUpperCase();
+			return (
+				normalized === "11" ||
+				normalized === "26" ||
+				normalized.startsWith("SQLITE_CORRUPT") ||
+				normalized === "SQLITE_NOTADB"
+			);
+		}
+	}
+	const message = (error instanceof Error ? error.message : String(error)).toLowerCase();
+	return ["database disk image is malformed", "file is not a database", "database disk image malformed"].some(
+		(signature) => message.includes(signature),
+	);
+}
 
 export function migrationVerifierRunning(): boolean {
 	return active !== null;
@@ -77,7 +98,8 @@ export async function runMigrationVerifierWorker(): Promise<void> {
 		});
 		process.exit(0);
 	} catch (error) {
-		process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`, () => process.exit(1));
+		const code = isCorruptionError(error) ? CORRUPTION_EXIT : 1;
+		process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`, () => process.exit(code));
 	}
 }
 
@@ -172,10 +194,13 @@ export async function verifyWithHelper(options: MigrationVerifierOptions): Promi
 	try {
 		log?.("Migration integrity verifier started", { pid: child.pid, checkId: verifier.checkId });
 		const code = await closed;
+		if (code === CORRUPTION_EXIT) throw Object.assign(new Error(diagnostic.trim()), { sqliteCode: CORRUPTION_EXIT });
+		const check = code === 0 ? checkedResponse(JSON.parse(output), verifier) : undefined;
+		if (check?.ok === false) return check;
 		await sample();
-		if (code !== 0 || reason !== undefined)
+		if (check === undefined || reason !== undefined)
 			throw new Error(reason ?? `Migration verifier exited (${code}): ${diagnostic.trim()}`);
-		return checkedResponse(JSON.parse(output), verifier);
+		return check;
 	} finally {
 		clearInterval(sampleTimer);
 		clearTimeout(deadline);
