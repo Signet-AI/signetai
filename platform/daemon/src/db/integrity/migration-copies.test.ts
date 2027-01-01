@@ -541,6 +541,60 @@ test("the migration snapshot detects CHECK violations and its verdict is single-
 	}
 }, 60_000);
 
+test("a replacement owner cannot authorize the previous epoch's verifier", async () => {
+	const { database, copy } = workspaceAt(LATEST_SCHEMA_VERSION);
+	const now = new Date().toISOString();
+	const checkpointKey = migrationVerifyCheckpointKey(copy);
+	const host = open(database, { networkFilesystem: false, now });
+	const requestId = crypto.randomUUID();
+	let result: Awaited<ReturnType<typeof verifyMigrationSnapshot>>;
+	try {
+		const { verifier } = host.call<IntegrityCheckpointAttemptResponse>(
+			"integrity.checkpointAttempt",
+			{
+				requestId,
+				now,
+				principal: INTEGRITY_PRINCIPAL,
+				checkpointKey,
+				expectedStatus: "running",
+				verifierEpoch: host.epoch,
+			},
+			requestId,
+		);
+		if (verifier == null) throw new Error("The WAL database did not issue a verifier ticket");
+		result = await verifyMigrationSnapshot(database, JSON.stringify([verifier, fullIntegrityBudget(5_000)]));
+		expect(result.check).toMatchObject({ ok: true, phase: "complete" });
+	} finally {
+		host.close();
+	}
+	const replacement = open(database, { networkFilesystem: false, now });
+	try {
+		expect(replacement.epoch).toBeGreaterThan(result.verifier.ownerEpoch);
+		expect(replacement.connection().prepare("PRAGMA schema_version").get()).toMatchObject({
+			schema_version: result.verifier.schemaVersion,
+		});
+		const terminalId = crypto.randomUUID();
+		expect(() =>
+			replacement.call(
+				"integrity.checkpointTerminal",
+				{
+					requestId: terminalId,
+					now,
+					principal: INTEGRITY_PRINCIPAL,
+					checkpointKey,
+					expectedStatus: "running",
+					status: "complete",
+					verification: { ...result, verifier: { ...result.verifier, ownerEpoch: replacement.epoch } },
+				},
+				terminalId,
+			),
+		).toThrow("no longer live");
+	} finally {
+		replacement.close();
+	}
+	expect(checkpoint(database, checkpointKey)).toEqual({ status: "running", attempt_count: 1 });
+});
+
 test("a rollback-journal database counts the attempt without issuing a verifier ticket", () => {
 	const { database, copy } = workspaceAt(LATEST_SCHEMA_VERSION);
 	const now = new Date().toISOString();
