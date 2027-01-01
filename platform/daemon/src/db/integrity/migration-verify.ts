@@ -434,7 +434,7 @@ async function verifyMigrationIntegrity(options: MigrationVerifyGateOptions): Pr
 			options,
 			supervised?.recordFailed ?? (() => store.markTerminal(MIGRATION_VERIFY_FAILED_STATUS)),
 			result,
-			supervised !== undefined,
+			supervisor !== undefined,
 		);
 		await options.onProgress?.(result);
 		return { phase: "failed", attemptCount, admitted: result.admitted, scheduled: false };

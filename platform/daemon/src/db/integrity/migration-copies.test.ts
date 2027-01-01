@@ -511,57 +511,68 @@ if (process.env.SIGNET_MIGRATION_VERIFIER_DB) {
 	90_000,
 );
 
-test("a failed commit of a damaged verdict leaves writes blocked", async () => {
-	const { database, copy } = workspaceAt(LATEST_SCHEMA_VERSION);
-	seedViolation(database);
-	change(
-		database,
-		`CREATE TRIGGER reject_failed_verdict BEFORE UPDATE ON db_integrity_checkpoints
+test.each([1, MIGRATION_VERIFY_MAX_INCOMPLETE_ATTEMPTS])(
+	"a failed commit of a damaged verdict leaves writes blocked (attempt %i)",
+	async (attempt) => {
+		const { database, copy } = workspaceAt(LATEST_SCHEMA_VERSION);
+		const key = migrationVerifyCheckpointKey(copy);
+		seedViolation(database);
+		if (attempt > 1)
+			change(
+				database,
+				`INSERT INTO db_integrity_checkpoints(checkpoint_key, status, attempt_count, updated_at)
+VALUES('${key}', 'running', ${attempt - 1}, '2026-01-01')`,
+			);
+		change(
+			database,
+			`CREATE TRIGGER reject_failed_verdict BEFORE UPDATE ON db_integrity_checkpoints
 WHEN NEW.status = '${MIGRATION_VERIFY_FAILED_STATUS}' BEGIN SELECT RAISE(ABORT, 'verdict commit refused'); END`,
-	);
-	let blocked = false;
-	const published: string[] = [];
-	const errors: unknown[] = [];
-	let failure: unknown;
-	expect(
-		await start(database, async (owner) => {
-			try {
-				const result = await runMigrationIntegrityVerifyGate({
-					owner,
-					backupPath: copy,
-					supervisor: { database, signal: new AbortController().signal, onStart: () => {} },
-					pruneBackup: () => {
-						throw new Error("Must retain the rollback copy");
-					},
-					publishStatus: (status) => published.push(status),
-					log: (_message, details) => {
-						if (details?.error !== undefined) errors.push(details.error);
-					},
-					armWriteBlock: () => {
-						blocked = true;
-						owner.setWriteBlocked(true);
-					},
-				});
-				failure = result.phase;
-			} catch (error) {
-				failure = error instanceof Error ? error.message : String(error);
-			}
-			if (blocked)
-				expect(() =>
-					owner.submit(
-						{ kind: "query", statement: { sql: "INSERT INTO verifier_check VALUES(1)", result: "run" } },
-						{ operation: "application.write", lane: "write", deadlineMs: 1_000 },
-					),
-				).toThrow(DbOwnerWritesBlockedError);
-		}),
-	).toBeNull();
-	expect(published.at(-1)).toBe("corrupt");
-	expect(blocked).toBe(true);
-	expect(failure).toBe("failed");
-	expect(errors).toEqual([expect.stringContaining("verdict commit refused")]);
-	expect(readMigrationVerifySidecarStatus(copy)).toBe(MIGRATION_VERIFY_FAILED_STATUS);
-	expect(checkpoint(database, migrationVerifyCheckpointKey(copy))).toEqual({ status: "running", attempt_count: 1 });
-}, 60_000);
+		);
+		let blocked = false;
+		const published: string[] = [];
+		const errors: unknown[] = [];
+		let failure: unknown;
+		expect(
+			await start(database, async (owner) => {
+				try {
+					const result = await runMigrationIntegrityVerifyGate({
+						owner,
+						backupPath: copy,
+						supervisor: { database, signal: new AbortController().signal, onStart: () => {} },
+						pruneBackup: () => {
+							throw new Error("Must retain the rollback copy");
+						},
+						publishStatus: (status) => published.push(status),
+						log: (_message, details) => {
+							if (details?.error !== undefined) errors.push(details.error);
+						},
+						armWriteBlock: () => {
+							blocked = true;
+							owner.setWriteBlocked(true);
+						},
+					});
+					failure = result.phase;
+				} catch (error) {
+					failure = error instanceof Error ? error.message : String(error);
+				}
+				if (blocked)
+					expect(() =>
+						owner.submit(
+							{ kind: "query", statement: { sql: "INSERT INTO verifier_check VALUES(1)", result: "run" } },
+							{ operation: "application.write", lane: "write", deadlineMs: 1_000 },
+						),
+					).toThrow(DbOwnerWritesBlockedError);
+			}),
+		).toBeNull();
+		expect(published.at(-1)).toBe("corrupt");
+		expect(blocked).toBe(true);
+		expect(failure).toBe("failed");
+		expect(errors).toEqual([expect.stringContaining("verdict commit refused")]);
+		expect(readMigrationVerifySidecarStatus(copy)).toBe(MIGRATION_VERIFY_FAILED_STATUS);
+		expect(checkpoint(database, key)).toEqual({ status: "running", attempt_count: attempt });
+	},
+	60_000,
+);
 
 test("the eighth migration check runs inside the owner", async () => {
 	const { database, copy } = workspaceAt(LATEST_SCHEMA_VERSION);
