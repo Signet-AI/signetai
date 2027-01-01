@@ -1,6 +1,6 @@
 use super::helpers::add_column;
 use super::{Artifacts, ColumnArtifact, Context, agent_write_fence};
-use crate::{Connection, Params, Result};
+use crate::{Connection, Params, Result, Value};
 
 const COLUMNS: &[(&str, &str, &str)] = &[
     (
@@ -228,10 +228,35 @@ pub(super) const ARTIFACTS: Artifacts = Artifacts {
     ],
 };
 
-pub(super) fn up(conn: &mut dyn Connection, ctx: &Context) -> Result<()> {
-    for &(table, column, definition) in COLUMNS {
-        add_column(conn, table, column, definition)?;
+fn without_triggers(
+    conn: &mut dyn Connection,
+    change: impl FnOnce(&mut dyn Connection) -> Result<()>,
+) -> Result<()> {
+    let triggers = conn.query(
+        "SELECT name,sql FROM sqlite_schema WHERE type='trigger' ORDER BY rowid",
+        Params::None,
+    )?;
+    let text = |row, column| triggers.value(row, column).and_then(Value::as_str);
+    for name in (0..triggers.len()).filter_map(|row| text(row, "name")) {
+        conn.execute_batch(&format!(
+            "DROP TRIGGER main.\"{}\"",
+            name.replace('"', "\"\"")
+        ))?;
     }
+    change(conn)?;
+    for sql in (0..triggers.len()).filter_map(|row| text(row, "sql")) {
+        conn.execute_batch(sql)?;
+    }
+    Ok(())
+}
+
+pub(super) fn up(conn: &mut dyn Connection, ctx: &Context) -> Result<()> {
+    without_triggers(conn, |conn| {
+        for &(table, column, definition) in COLUMNS {
+            add_column(conn, table, column, definition)?;
+        }
+        Ok(())
+    })?;
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS agent_purge_progress (
             agent_id TEXT PRIMARY KEY NOT NULL,

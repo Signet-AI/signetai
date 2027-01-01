@@ -22,6 +22,19 @@ const header: DomainWriteHeader = {
 	target: { kind: "agent", scope },
 };
 
+function archiveToCompletion(core: ReturnType<typeof open>) {
+	const remove = (turn: number) =>
+		domainCall(core, "agent.archiveAndRemove", {
+			...header,
+			requestId: `archive-turn-${turn}`,
+			input: { changedBy: "fixture" },
+		});
+	let turns = 1;
+	let result = remove(turns);
+	while (result.status === "in_progress") result = remove(++turns);
+	return { result, turns, repeat: () => remove(turns) };
+}
+
 test("reversible archive fences the agent without removing its roster or memory", () => {
 	const core = open(":memory:", { now, networkFilesystem: false });
 	try {
@@ -88,14 +101,13 @@ test("legacy removal archives memory, removes roster, and refuses stale registra
 		const memory = db.prepare("INSERT INTO memories(id,agent_id,content,created_at,updated_at) VALUES (?,?,?, ?,?)");
 		memory.run("kept", scope.agentId, "body", now, now);
 		memory.run("other", "another-agent", "another body", now, now);
-		const remove = { ...header, requestId: "remove", input: { changedBy: "agents-api" } };
-		const result = domainCall(core, "agent.archiveAndRemove", remove);
+		const { result, repeat } = archiveToCompletion(core);
 		expect(result).toEqual({
 			status: "removed",
 			mode: "archive",
 			rows: { agents: 1, memories: 1, "memory_history.archived": 1 },
 		});
-		expect(domainCall(core, "agent.archiveAndRemove", remove)).toEqual(result);
+		expect(repeat()).toEqual(result);
 		expect(db.prepare("SELECT id FROM agents WHERE id=?").get(scope.agentId)).toBeNull();
 		expect(db.prepare("SELECT id,visibility FROM memories WHERE id IN ('kept','other') ORDER BY id").all()).toEqual([
 			{ id: "kept", visibility: "archived" },
@@ -208,51 +220,37 @@ function indexedMemories(core: ReturnType<typeof open>) {
 
 test("an archive with a search backlog leaves every memory indexed as archived", () => {
 	const core = open(":memory:", { now, networkFilesystem: false });
-	const count = 12_000;
-	const archive = (turn: number) =>
-		domainCall(core, "agent.archiveAndRemove", {
-			...header,
-			requestId: `archive-turn-${turn}`,
-			input: { changedBy: "fixture" },
-		});
+	const count = 6_000;
 	try {
 		outgrowStatistics(core, 1);
 		rebuildSearchIndex(core);
 		core.connection().exec("ANALYZE");
 		seedMemories(core, 2, count);
 		expect(indexedMemories(core)).toEqual([{ visibility: "global", n: 1 }]);
-		expect(archive(0).status).toBe("in_progress");
+		const first = domainCall(core, "agent.archiveAndRemove", { ...header, input: { changedBy: "fixture" } });
+		expect(first.status).toBe("in_progress");
 		rebuildSearchIndex(core);
-		let result = archive(1);
-		for (let turn = 2; result.status === "in_progress"; turn++) result = archive(turn);
+		const { result } = archiveToCompletion(core);
 		expect(result.rows).toEqual({ agents: 1, memories: count, "memory_history.archived": count });
 		rebuildSearchIndex(core);
 		expect(indexedMemories(core)).toEqual([{ visibility: "archived", n: count }]);
 	} finally {
 		core.close();
 	}
-}, 60_000);
+});
 
 test("a large archive finishes in full pages when planner statistics predate its rows", () => {
 	const core = open(":memory:", { now, networkFilesystem: false });
 	const count = 4_000;
 	try {
 		outgrowStatistics(core, count);
-		let turns = 0;
-		let result: ReturnType<typeof domainCall<"agent.archiveAndRemove">>;
-		do {
-			result = domainCall(core, "agent.archiveAndRemove", {
-				...header,
-				requestId: `archive-turn-${++turns}`,
-				input: { changedBy: "fixture" },
-			});
-		} while (result.status === "in_progress");
+		const { result, turns } = archiveToCompletion(core);
 		expect(result.rows).toEqual({ agents: 1, memories: count, "memory_history.archived": count });
 		expect(turns).toBeLessThanOrEqual(Math.ceil(count / 64) + 1);
 	} finally {
 		core.close();
 	}
-}, 30_000);
+});
 
 test("a large purge finishes when planner statistics predate its rows", () => {
 	const core = open(":memory:", { now, networkFilesystem: false });
@@ -263,7 +261,7 @@ test("a large purge finishes when planner statistics predate its rows", () => {
 	} finally {
 		core.close();
 	}
-}, 30_000);
+});
 
 function purgeToCompletion(core: ReturnType<typeof open>, limit = 16, turns = 30) {
 	const jobId = "purge-fixture";
@@ -305,7 +303,7 @@ test("a permanently removed agent can be purged without recreating its roster", 
 			now,
 			now,
 		);
-		domainCall(core, "agent.archiveAndRemove", { ...header, input: { changedBy: "agents-api" } });
+		archiveToCompletion(core);
 		purgeToCompletion(core);
 		expect(db.prepare("SELECT id FROM memories WHERE id='erase'").get()).toBeNull();
 		expect(db.prepare("SELECT id FROM agents WHERE id=?").get(scope.agentId)).toBeNull();

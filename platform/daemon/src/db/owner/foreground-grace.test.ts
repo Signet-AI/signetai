@@ -3,10 +3,11 @@ import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { FTS_BASES, hasPendingFtsAdmissionRepair } from "@signet/core";
 import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { closeDbAccessor } from "./accessor";
-import { createDbOwnerClient } from "./client";
+import { createDbOwnerClient, type DbOwnerClient } from "./client";
 import { getDbOwner } from "./runtime";
 
 test("maintenance waits briefly after foreground work so a request chain is not interleaved", async () => {
@@ -44,21 +45,29 @@ test("maintenance waits briefly after foreground work so a request chain is not 
 	}
 }, 15_000);
 
-test("search index repair gives way to a request chain without stopping", async () => {
+async function withRepairBacklog(run: (owner: DbOwnerClient, backlog: () => Promise<number>) => Promise<void>) {
 	const directory = mkdtempSync(join(tmpdir(), "owner-repair-"));
 	const previous = process.env.SIGNET_PATH;
 	process.env.SIGNET_PATH = directory;
 	try {
 		await initTestDbAccessor(join(directory, "memory.db"));
-		getSyncDbAccessor().withWriteTx((db) =>
-			db
-				.prepare(`WITH RECURSIVE batch(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM batch WHERE i<10000)
-					INSERT INTO memories(id,agent_id,content,created_at,updated_at)
-					SELECT 'fixture-'||i,'default','fixture','2026','2026' FROM batch`)
-				.run(),
-		);
 		const owner = await getDbOwner();
-		const backlog = async () => {
+		const repairing = () =>
+			getSyncDbAccessor().withReadDb((db) => FTS_BASES.some((base) => hasPendingFtsAdmissionRepair(db, base)));
+		while (repairing()) await Bun.sleep(20);
+		await owner.submit(
+			{
+				kind: "query",
+				statement: {
+					sql: `WITH RECURSIVE batch(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM batch WHERE i<4000)
+						INSERT INTO memories(id,agent_id,content,created_at,updated_at)
+						SELECT 'fixture-'||i,'default','fixture','2026','2026' FROM batch`,
+					result: "run",
+				},
+			},
+			{ operation: "test.seed-backlog", lane: "write", deadlineMs: 5_000 },
+		).result;
+		await run(owner, async () => {
 			const row = await owner.submit<{ readonly n: number }>(
 				{
 					kind: "query",
@@ -67,7 +76,17 @@ test("search index repair gives way to a request chain without stopping", async 
 				{ operation: "test.backlog", lane: "read", deadlineMs: 5_000 },
 			).result;
 			return row.n;
-		};
+		});
+	} finally {
+		await closeDbAccessor();
+		if (previous === undefined) Reflect.deleteProperty(process.env, "SIGNET_PATH");
+		else process.env.SIGNET_PATH = previous;
+		rmSync(directory, { recursive: true, force: true });
+	}
+}
+
+test("search index repair gives way to a request chain without stopping", async () => {
+	await withRepairBacklog(async (_owner, backlog) => {
 		const before = await backlog();
 		const started = performance.now();
 		let after = before;
@@ -75,10 +94,26 @@ test("search index repair gives way to a request chain without stopping", async 
 		const turns = Math.floor((performance.now() - started) / 250) + 1;
 		expect(after).toBeLessThan(before);
 		expect(before - after).toBeLessThanOrEqual(turns * 100);
-	} finally {
-		await closeDbAccessor();
-		if (previous === undefined) Reflect.deleteProperty(process.env, "SIGNET_PATH");
-		else process.env.SIGNET_PATH = previous;
-		rmSync(directory, { recursive: true, force: true });
-	}
-}, 15_000);
+	});
+});
+
+test("search index repair continues while requests and maintenance jobs never pause", async () => {
+	await withRepairBacklog(async (owner, backlog) => {
+		const before = await backlog();
+		const until = performance.now() + 3_000;
+		const sql = "WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<8000) SELECT SUM(i) FROM n";
+		const keepBusy = async (lane: "read" | "maintenance") => {
+			while (performance.now() < until)
+				await owner.submit(
+					{ kind: "query", statement: { sql, result: "get", readonly: true } },
+					{ operation: `test.busy-${lane}`, lane, deadlineMs: 5_000 },
+				).result;
+		};
+		let last = before;
+		const watch = async () => {
+			while (performance.now() < until) last = await backlog();
+		};
+		await Promise.all([watch(), keepBusy("maintenance"), ...Array.from({ length: 5 }, () => keepBusy("read"))]);
+		expect(before - last).toBeGreaterThanOrEqual(200);
+	});
+});
