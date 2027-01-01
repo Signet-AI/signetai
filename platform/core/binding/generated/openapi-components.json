@@ -108,6 +108,29 @@
       "title": "AdvanceDocumentJobPayload",
       "type": "object"
     },
+    "AdvanceRecallEpochPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "type": "string"
+        },
+        "sessionKey": {
+          "type": "string"
+        },
+        "sourceRef": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "sessionKey",
+        "reason"
+      ],
+      "title": "AdvanceRecallEpochPayload",
+      "type": "object"
+    },
     "AgentArchive": {
       "additionalProperties": false,
       "properties": {
@@ -2036,6 +2059,26 @@
       "title": "CheckFtsBody",
       "type": "object"
     },
+    "CheckRecallPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "itemIds": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "sessionKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionKey",
+        "itemIds"
+      ],
+      "title": "CheckRecallPayload",
+      "type": "object"
+    },
     "CheckpointRow": {
       "properties": {
         "agentId": {
@@ -2134,6 +2177,52 @@
         "vector"
       ],
       "title": "ChunkEmbedding",
+      "type": "object"
+    },
+    "ClaimRecallPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "includeRecalled": {
+          "type": "boolean"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/components/schemas/RecallItem"
+          },
+          "type": "array"
+        },
+        "mode": {
+          "type": "string"
+        },
+        "promptBudget": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/RecallPromptBudget"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reader": {
+          "$ref": "#/components/schemas/ReaderInput"
+        },
+        "sessionKey": {
+          "type": "string"
+        },
+        "surface": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "reader",
+        "sessionKey",
+        "items",
+        "surface",
+        "mode",
+        "includeRecalled"
+      ],
+      "title": "ClaimRecallPayload",
       "type": "object"
     },
     "ClaimTemporalEdge": {
@@ -7842,6 +7931,11 @@
         "lineage.recordSessionCandidates",
         "lineage.trackFts",
         "lineage.sessionFeedback",
+        "recall.claim",
+        "recall.advanceEpoch",
+        "recall.recordSearchObservation",
+        "recall.check",
+        "recall.ledgerRead",
         "memory.saveAggregate",
         "memory.commitCompaction",
         "memory.purgeAuthoredPage",
@@ -8734,6 +8828,40 @@
             "input"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/CheckRecallPayload"
+            },
+            "op": {
+              "const": "recall.check",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/ReadRecallLedgerPayload"
+            },
+            "op": {
+              "const": "recall.ledgerRead",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
         }
       ],
       "title": "DomainReadOperation"
@@ -9210,6 +9338,57 @@
             },
             "op": {
               "const": "lineage.sessionFeedback",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/ClaimRecallPayload"
+            },
+            "op": {
+              "const": "recall.claim",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/AdvanceRecallEpochPayload"
+            },
+            "op": {
+              "const": "recall.advanceEpoch",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/RecordSearchObservationPayload"
+            },
+            "op": {
+              "const": "recall.recordSearchObservation",
               "type": "string"
             }
           },
@@ -18650,6 +18829,33 @@
       "title": "ReadMemoryHeadPayload",
       "type": "object"
     },
+    "ReadRecallLedgerPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "before": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "limit": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sessionKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionKey",
+        "limit"
+      ],
+      "title": "ReadRecallLedgerPayload",
+      "type": "object"
+    },
     "ReadRestrictions": {
       "additionalProperties": false,
       "properties": {
@@ -18763,6 +18969,206 @@
       "title": "RebuildCursor",
       "type": "object"
     },
+    "RecallArtifactKey": {
+      "additionalProperties": false,
+      "properties": {
+        "agentId": {
+          "type": "string"
+        },
+        "sourcePath": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agentId",
+        "sourcePath"
+      ],
+      "title": "RecallArtifactKey",
+      "type": "object"
+    },
+    "RecallEpoch": {
+      "additionalProperties": false,
+      "properties": {
+        "contextEpoch": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "contextEpoch"
+      ],
+      "title": "RecallEpoch",
+      "type": "object"
+    },
+    "RecallItem": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "readProvenance": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/RecallReadProvenance"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "score": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "source": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "RecallItem",
+      "type": "object"
+    },
+    "RecallLedgerPage": {
+      "additionalProperties": false,
+      "properties": {
+        "itemIds": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "nextCursor": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "itemIds"
+      ],
+      "title": "RecallLedgerPage",
+      "type": "object"
+    },
+    "RecallPromptBudget": {
+      "additionalProperties": false,
+      "properties": {
+        "header": {
+          "type": "string"
+        },
+        "lines": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "maxChars": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "header",
+        "lines",
+        "maxChars"
+      ],
+      "title": "RecallPromptBudget",
+      "type": "object"
+    },
+    "RecallReadProvenance": {
+      "additionalProperties": false,
+      "properties": {
+        "artifactKeys": {
+          "items": {
+            "$ref": "#/components/schemas/RecallArtifactKey"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "attributeIds": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "compartmentIds": {
+          "items": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "resultIds": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "title": "RecallReadProvenance",
+      "type": "object"
+    },
+    "RecallSelection": {
+      "additionalProperties": false,
+      "properties": {
+        "accepted": {
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "contextEpoch": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "repeated": {
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "suppressed": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "contextEpoch",
+        "accepted",
+        "repeated",
+        "suppressed"
+      ],
+      "title": "RecallSelection",
+      "type": "object"
+    },
     "RecordLivePromptPayload": {
       "additionalProperties": false,
       "properties": {
@@ -18813,6 +19219,84 @@
         "input"
       ],
       "title": "RecordPreparedLiveCapturePayload",
+      "type": "object"
+    },
+    "RecordSearchObservationPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "cutoff": {
+          "type": "string"
+        },
+        "durationMs": {
+          "format": "double",
+          "type": "number"
+        },
+        "filtersJson": {
+          "type": "string"
+        },
+        "keywordQuery": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "method": {
+          "type": "string"
+        },
+        "noHits": {
+          "type": "boolean"
+        },
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "query": {
+          "type": "string"
+        },
+        "results": {
+          "items": {
+            "$ref": "#/components/schemas/RecallItem"
+          },
+          "type": "array"
+        },
+        "resultsJson": {
+          "type": "string"
+        },
+        "route": {
+          "type": "string"
+        },
+        "sessionKey": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "timingsJson": {
+          "type": "string"
+        },
+        "topScore": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "route",
+        "query",
+        "filtersJson",
+        "method",
+        "noHits",
+        "durationMs",
+        "timingsJson",
+        "resultsJson",
+        "results",
+        "cutoff"
+      ],
+      "title": "RecordSearchObservationPayload",
       "type": "object"
     },
     "RecordSessionCandidatesPayload": {

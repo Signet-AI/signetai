@@ -794,6 +794,12 @@ pub enum DomainWriteOperation {
     TrackSessionFts(TrackSessionFtsPayload),
     #[serde(rename = "lineage.sessionFeedback")]
     RecordSessionFeedback(RecordSessionFeedbackPayload),
+    #[serde(rename = "recall.claim")]
+    ClaimRecall(crate::recall::ClaimRecallPayload),
+    #[serde(rename = "recall.advanceEpoch")]
+    AdvanceRecallEpoch(crate::recall::AdvanceRecallEpochPayload),
+    #[serde(rename = "recall.recordSearchObservation")]
+    RecordSearchObservation(crate::recall::RecordSearchObservationPayload),
     #[serde(rename = "memory.saveAggregate")]
     SaveAggregateMemory(SaveAggregateMemoryPayload),
     #[serde(rename = "memory.commitCompaction")]
@@ -929,6 +935,10 @@ pub enum DomainReadOperation {
     PlanHeadPublication(PlanHeadPublicationPayload),
     #[serde(rename = "agent.purgeStatus")]
     ReadAgentPurge(ReadAgentPurgePayload),
+    #[serde(rename = "recall.check")]
+    CheckRecall(crate::recall::CheckRecallPayload),
+    #[serde(rename = "recall.ledgerRead")]
+    ReadRecallLedger(crate::recall::ReadRecallLedgerPayload),
 }
 
 impl DomainReadRequest {
@@ -980,6 +990,16 @@ pub enum DomainOperation {
     TrackSessionFts,
     #[serde(rename = "lineage.sessionFeedback")]
     RecordSessionFeedback,
+    #[serde(rename = "recall.claim")]
+    ClaimRecall,
+    #[serde(rename = "recall.advanceEpoch")]
+    AdvanceRecallEpoch,
+    #[serde(rename = "recall.recordSearchObservation")]
+    RecordSearchObservation,
+    #[serde(rename = "recall.check")]
+    CheckRecall,
+    #[serde(rename = "recall.ledgerRead")]
+    ReadRecallLedger,
     #[serde(rename = "memory.saveAggregate")]
     SaveAggregateMemory,
     #[serde(rename = "memory.commitCompaction")]
@@ -1130,6 +1150,11 @@ route_domain! {
     RecordSessionCandidates => "lineage.recordSessionCandidates", Recall;
     TrackSessionFts => "lineage.trackFts", Recall;
     RecordSessionFeedback => "lineage.sessionFeedback", Recall;
+    ClaimRecall => "recall.claim", Delivery;
+    AdvanceRecallEpoch => "recall.advanceEpoch", Delivery;
+    RecordSearchObservation => "recall.recordSearchObservation", Delivery;
+    CheckRecall => "recall.check", Read;
+    ReadRecallLedger => "recall.ledgerRead", Read;
     SaveAggregateMemory => "memory.saveAggregate", Remember;
     CommitMemoryCompaction => "memory.commitCompaction", Remember;
     PurgeAuthoredMemoryPage => "memory.purgeAuthoredPage", Admin;
@@ -1266,6 +1291,7 @@ pub fn registrations() -> impl Iterator<Item = &'static DomainRegistration> {
         crate::agent_removal::REGISTRATIONS,
         crate::jobs::REGISTRATIONS,
         crate::capture_jobs::REGISTRATIONS,
+        crate::recall::REGISTRATIONS,
     ]
     .into_iter()
     .flatten()
@@ -1357,6 +1383,8 @@ impl DomainReadOperation {
             Self::InspectMemoryHead(_) => DomainOperation::InspectMemoryHead,
             Self::PlanHeadPublication(_) => DomainOperation::PlanHeadPublication,
             Self::ReadAgentPurge(_) => DomainOperation::ReadAgentPurge,
+            Self::CheckRecall(_) => DomainOperation::CheckRecall,
+            Self::ReadRecallLedger(_) => DomainOperation::ReadRecallLedger,
         }
     }
     pub fn authorize(&self, tx: &mut Tx<'_>, permit: &Permit) -> Result<()> {
@@ -1389,6 +1417,9 @@ impl DomainWriteOperation {
             Self::RecordSessionCandidates(_) => DomainOperation::RecordSessionCandidates,
             Self::TrackSessionFts(_) => DomainOperation::TrackSessionFts,
             Self::RecordSessionFeedback(_) => DomainOperation::RecordSessionFeedback,
+            Self::ClaimRecall(_) => DomainOperation::ClaimRecall,
+            Self::AdvanceRecallEpoch(_) => DomainOperation::AdvanceRecallEpoch,
+            Self::RecordSearchObservation(_) => DomainOperation::RecordSearchObservation,
             Self::SaveAggregateMemory(_) => DomainOperation::SaveAggregateMemory,
             Self::CommitMemoryCompaction(_) => DomainOperation::CommitMemoryCompaction,
             Self::PurgeAuthoredMemoryPage(_) => DomainOperation::PurgeAuthoredMemoryPage,

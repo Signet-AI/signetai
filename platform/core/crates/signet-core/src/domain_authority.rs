@@ -23,6 +23,7 @@ pub(crate) enum DomainPolicy {
     Forget,
     Recover,
     Recall,
+    Delivery,
     Documents,
     Admin,
     Local,
@@ -913,6 +914,7 @@ fn authorize_write(
                 DomainPolicy::Forget => IsolationPermission::Forget,
                 DomainPolicy::Recover => IsolationPermission::Recover,
                 DomainPolicy::Recall => IsolationPermission::Recall,
+                DomainPolicy::Delivery => delivery_permission(&authority),
                 DomainPolicy::Documents => IsolationPermission::Documents,
                 DomainPolicy::Admin => IsolationPermission::Admin,
                 DomainPolicy::Local if authority.local() => IsolationPermission::Admin,
@@ -1008,6 +1010,14 @@ fn authorize_write(
             Ok(admitted)
         }
         _ => Err(Error::Isolation(IsolationErrorCode::Permission)),
+    }
+}
+
+fn delivery_permission(authority: &Authority) -> IsolationPermission {
+    if authority.has(IsolationPermission::Remember) {
+        IsolationPermission::Remember
+    } else {
+        IsolationPermission::Recall
     }
 }
 
@@ -1397,6 +1407,9 @@ pub fn authorize_read_in_tx(
     let permission = match op {
         DomainOperation::ReadAgentPurge | DomainOperation::PlanHeadPublication => {
             IsolationPermission::Admin
+        }
+        DomainOperation::CheckRecall | DomainOperation::ReadRecallLedger => {
+            delivery_permission(&authority)
         }
         _ => IsolationPermission::Recall,
     };
