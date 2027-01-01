@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
 import { bindPrincipalAccess } from "../../auth/agent-access";
+import { createApiKey } from "../../auth/api-keys";
 import { readOrganization } from "../../auth/organization-store";
 import { legacyPrincipal, localPrincipal, type Principal } from "../../auth/principal";
 import type { TokenClaims } from "../../auth/types";
@@ -651,6 +652,24 @@ describe("knowledge and ontology organization reads", () => {
 			expect(JSON.stringify(plain)).toContain("public value");
 			for (const sub of [" reader ", "\treader", "reader\n"])
 				expect(await answers(tokenApp({ sub, role: "readonly", scope: { agent: "default" } })), sub).toEqual(plain);
+		});
+
+		test("an API key limited to projects reads the graph like a token limited to one", async () => {
+			const keyApp = (name: string, allowedProjects?: readonly string[]) => {
+				const { id } = createApiKey(getDbAccessor(), {
+					name,
+					role: "readonly",
+					agentId: "default",
+					allowedProjects,
+				});
+				return tokenApp({ sub: `api-key:${id}`, role: "readonly", scope: { agent: "default" } });
+			};
+			expect(JSON.stringify(await answers(keyApp("open")))).toContain("public value");
+			const token = tokenApp({ sub: "reader", role: "readonly", scope: { agent: "default", project: "alpha" } });
+			const limited = await answers(token);
+			expect(JSON.stringify(limited)).not.toContain("public value");
+			expect(await answers(keyApp("one", ["alpha"]))).toEqual(limited);
+			expect(await answers(keyApp("two", ["alpha", "beta"]))).toEqual(limited);
 		});
 
 		test("a token reader does not see a memory while its classification is unsettled", async () => {
