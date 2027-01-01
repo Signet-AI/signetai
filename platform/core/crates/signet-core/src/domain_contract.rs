@@ -1151,7 +1151,7 @@ route_domain! {
     TrackSessionFts => "lineage.trackFts", Recall;
     RecordSessionFeedback => "lineage.sessionFeedback", Recall;
     ClaimRecall => "recall.claim", Delivery;
-    AdvanceRecallEpoch => "recall.advanceEpoch", Delivery;
+    AdvanceRecallEpoch => "recall.advanceEpoch", Remember;
     RecordSearchObservation => "recall.recordSearchObservation", Delivery;
     CheckRecall => "recall.check", Read;
     ReadRecallLedger => "recall.ledgerRead", Read;

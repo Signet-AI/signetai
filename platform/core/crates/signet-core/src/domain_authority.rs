@@ -980,7 +980,12 @@ fn authorize_write(
                         | DomainOperation::FailAgentPurge
                         | DomainOperation::PurgeAuthoredMemoryPage
                 ) {
-                    require_agent_in_tx(tx, &authority, &scope.agent_id)?;
+                    if policy == DomainPolicy::Delivery {
+                        let agent_id = scope.agent_id.clone();
+                        require_reach(tx, &authority, &RequestedReach::Own { agent_id })?;
+                    } else {
+                        require_agent_in_tx(tx, &authority, &scope.agent_id)?;
+                    }
                     require_writable_agent_in_tx(tx, scope)?;
                     require_audience_in_tx(tx, &authority, scope)?;
                 } else if op != DomainOperation::PurgeAuthoredMemoryPage

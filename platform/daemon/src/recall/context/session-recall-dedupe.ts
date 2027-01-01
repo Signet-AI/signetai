@@ -106,7 +106,7 @@ async function selectRecall<T extends RecallItem>(
 	const deadlineMs = opts.deadlineAt === undefined ? DELIVERY_DEADLINE_MS : Math.floor(opts.deadlineAt - Date.now());
 	if (deadlineMs <= 0) throw new Error("Recall dedupe deadline passed");
 	const call = { deadlineMs, workUnits: opts.items.length, signal: opts.signal };
-	if (!opts.claim && opts.includeRecalled !== true)
+	if (opts.items.length === 0 || (!opts.claim && opts.includeRecalled !== true))
 		return await submit({
 			...call,
 			lane: "read",
