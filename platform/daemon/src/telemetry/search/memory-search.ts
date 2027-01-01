@@ -247,8 +247,6 @@ function rowToItem(row: MemorySearchTelemetryRow): MemorySearchTelemetryItem {
 	};
 }
 
-export { recallResultEvidenceInTx } from "../../db/owner/helpers";
-
 export async function recordMemorySearchTelemetry(input: MemorySearchTelemetryRecordInput): Promise<void> {
 	const { results, method, meta } = input.response;
 	const header = recallWriteHeader(input.principal, input.agentId);
