@@ -5,6 +5,7 @@ import { preflightWorkspace } from "@signet/core";
 import { localEndpointStatus } from "../server/local-endpoint";
 import type { Hono } from "hono";
 import { getDatabaseIntegrityStatus } from "../../db/integrity/integrity";
+import { migrationVerifierRunning } from "../../db/integrity/migration-verifier-process";
 import { type ReadPressure, type WritePressure, getDbAccessor } from "../../db/owner/accessor";
 import { DB_OWNER_LIVENESS_STALE_MS, type DbOwnerHealth } from "../../db/owner/client";
 import {
@@ -233,7 +234,9 @@ export function mountHealthRoutes(app: Hono): void {
 			dbRuntime,
 			dbOwner,
 			dbOwnerLiveness,
-			databaseIntegrity,
+			databaseIntegrity: migrationVerifierRunning()
+				? { ...databaseIntegrity, migrationVerification: "running" }
+				: databaseIntegrity,
 			eventLoop,
 			shuttingDown,
 			updateAvailable: us.lastCheck?.updateAvailable ?? false,

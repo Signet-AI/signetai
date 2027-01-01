@@ -2461,10 +2461,15 @@ export function runDbOwnerWorker(): void {
 
 const entrypoint = process.argv[1] ?? "";
 if (
-	process.env.SIGNET_DB_OWNER_DB_PATH !== undefined &&
-	(entrypoint.endsWith("db-owner-worker.ts") ||
-		entrypoint.endsWith("db-owner-worker.js") ||
-		entrypoint.endsWith("db-owner-worker.mjs"))
+	entrypoint.endsWith("db-owner-worker.ts") ||
+	entrypoint.endsWith("db-owner-worker.js") ||
+	entrypoint.endsWith("db-owner-worker.mjs")
 ) {
-	runDbOwnerWorker();
+	if (process.env.SIGNET_MIGRATION_VERIFIER !== undefined) {
+		void import("../integrity/migration-verifier-process").then(({ runMigrationVerifierWorker }) =>
+			runMigrationVerifierWorker(),
+		);
+	} else if (process.env.SIGNET_DB_OWNER_DB_PATH !== undefined) {
+		runDbOwnerWorker();
+	}
 }

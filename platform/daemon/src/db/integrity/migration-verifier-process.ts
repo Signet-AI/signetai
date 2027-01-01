@@ -1,0 +1,183 @@
+import { realpath, stat } from "node:fs/promises";
+import { spawnHidden } from "@signet/core";
+import {
+	verifyMigrationSnapshot,
+	type IntegrityCheckResponse,
+	type MaintenanceBudget,
+	type MigrationVerifier,
+} from "@signet/core-binding";
+import { dbOwnerWorkerArguments, type DbOwnerClient } from "../owner/client";
+
+const WAL_ALLOWANCE = 64 * 1024 * 1024;
+const SAMPLE_MS = 100;
+const MAX_OUTPUT_BYTES = 256 * 1024;
+let active: { stop: (reason: string) => void; settled: Promise<void> } | null = null;
+
+export function migrationVerifierRunning(): boolean {
+	return active !== null;
+}
+
+export function stopMigrationVerifier(reason = "Daemon is shutting down"): Promise<void> | undefined {
+	const run = active;
+	run?.stop(reason);
+	return run?.settled;
+}
+
+function checkedResponse(value: unknown, ticket: MigrationVerifier): IntegrityCheckResponse {
+	if (
+		typeof value !== "object" ||
+		value === null ||
+		!("checkId" in value) ||
+		value.checkId !== ticket.checkId ||
+		!("checkpointKey" in value) ||
+		value.checkpointKey !== ticket.checkpointKey ||
+		!("ownerEpoch" in value) ||
+		value.ownerEpoch !== ticket.ownerEpoch ||
+		!("schemaVersion" in value) ||
+		value.schemaVersion !== ticket.schemaVersion ||
+		!("phase" in value) ||
+		value.phase !== "complete" ||
+		!("ok" in value) ||
+		typeof value.ok !== "boolean" ||
+		!("checked" in value) ||
+		typeof value.checked !== "number" ||
+		!Number.isSafeInteger(value.checked) ||
+		value.checked <= 0 ||
+		!("messages" in value) ||
+		!Array.isArray(value.messages) ||
+		!value.messages.every((item: unknown) => typeof item === "string")
+	)
+		throw new Error("Invalid or incomplete migration verifier output");
+	return {
+		schemaVersion: ticket.schemaVersion,
+		phase: value.phase,
+		ok: value.ok,
+		checked: value.checked,
+		messages: value.messages,
+	};
+}
+
+export async function runMigrationVerifierWorker(): Promise<void> {
+	process.stdin.once("end", () => process.exit(1));
+	process.stdin.once("error", () => process.exit(1));
+	process.stdin.resume();
+	try {
+		const path = process.env.SIGNET_MIGRATION_VERIFIER_DB;
+		if (path === undefined) throw new Error("Migration verifier database is missing");
+		const { verifier, check } = await verifyMigrationSnapshot(path, process.env.SIGNET_MIGRATION_VERIFIER ?? "");
+		await new Promise<void>((resolve, reject) => {
+			process.stdout.write(JSON.stringify({ ...verifier, ...check }), (error) => (error ? reject(error) : resolve()));
+		});
+		process.exit(0);
+	} catch (error) {
+		process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`, () => process.exit(1));
+	}
+}
+
+async function walBytes(path: string): Promise<number> {
+	try {
+		return (await stat(`${path}-wal`)).size;
+	} catch (error) {
+		if (error instanceof Error && "code" in error && error.code === "ENOENT") return 0;
+		throw error;
+	}
+}
+
+interface MigrationVerifierOptions {
+	readonly owner: DbOwnerClient;
+	readonly database: string;
+	readonly verifier: MigrationVerifier;
+	readonly budget: MaintenanceBudget;
+	readonly signal?: AbortSignal;
+	readonly log?: (message: string, details: Record<string, unknown>) => void;
+}
+
+export async function verifyWithHelper(options: MigrationVerifierOptions): Promise<IntegrityCheckResponse> {
+	const { owner, verifier, budget, signal, log } = options;
+	const generation = owner.health().generation;
+	const database = await realpath(options.database);
+	const baseline = await walBytes(database);
+	if (active !== null) throw new Error("A migration verifier is already running");
+	signal?.throwIfAborted();
+	const current = (): boolean => {
+		const state = owner.health();
+		return (
+			state.generation === generation &&
+			state.state === "ready" &&
+			state.coreEpoch === verifier.ownerEpoch &&
+			state.staleEpoch !== true
+		);
+	};
+	if (!current()) throw new Error("Migration verifier owner is no longer live");
+	const child = spawnHidden(process.execPath, dbOwnerWorkerArguments(undefined), {
+		env: {
+			...process.env,
+			SIGNET_MIGRATION_VERIFIER_DB: database,
+			SIGNET_MIGRATION_VERIFIER: JSON.stringify([verifier, budget]),
+		},
+		stdio: ["pipe", "pipe", "pipe"],
+	});
+	let reason: string | undefined;
+	const stop = (message: string): void => {
+		if (reason !== undefined) return;
+		reason = message;
+		child.kill("SIGKILL");
+	};
+	const abort = (): void => stop("Migration verifier was cancelled");
+	const deadline = setTimeout(() => stop("Migration verifier exceeded its deadline"), budget.deadlineMs);
+	let peak = baseline;
+	let measuring = false;
+	const sample = async (): Promise<void> => {
+		if (measuring) return;
+		measuring = true;
+		try {
+			if (!current()) stop("Migration verifier owner was replaced");
+			peak = Math.max(peak, await walBytes(database));
+			if (peak - baseline >= WAL_ALLOWANCE) stop("Migration verifier exceeded its WAL growth allowance");
+		} catch (error) {
+			stop(error instanceof Error ? error.message : String(error));
+		} finally {
+			measuring = false;
+		}
+	};
+	const sampleTimer = setInterval(() => {
+		void sample();
+	}, SAMPLE_MS);
+	signal?.addEventListener("abort", abort, { once: true });
+	child.stdin?.on("error", abort);
+	let output = "";
+	let bytes = 0;
+	let diagnostic = "";
+	child.stdout?.setEncoding("utf8");
+	child.stdout?.on("data", (chunk: string) => {
+		bytes += Buffer.byteLength(chunk);
+		if (bytes > MAX_OUTPUT_BYTES) stop("Migration verifier output exceeded its limit");
+		else output += chunk;
+	});
+	child.stderr?.setEncoding("utf8");
+	child.stderr?.on("data", (chunk: string) => {
+		diagnostic = `${diagnostic}${chunk}`.slice(-4096);
+	});
+	child.once("error", (error) => stop(error.message));
+	const closed = new Promise<number | null>((resolve) => child.once("close", resolve));
+	active = { stop, settled: closed.then(() => {}) };
+	try {
+		log?.("Migration integrity verifier started", { pid: child.pid, checkId: verifier.checkId });
+		const code = await closed;
+		await sample();
+		if (code !== 0 || reason !== undefined)
+			throw new Error(reason ?? `Migration verifier exited (${code}): ${diagnostic.trim()}`);
+		return checkedResponse(JSON.parse(output), verifier);
+	} finally {
+		clearInterval(sampleTimer);
+		clearTimeout(deadline);
+		signal?.removeEventListener("abort", abort);
+		active = null;
+		log?.("Migration integrity verifier stopped", {
+			walBaselineBytes: baseline,
+			walPeakBytes: peak,
+			walGrowthAllowanceBytes: WAL_ALLOWANCE,
+			reason,
+		});
+	}
+}

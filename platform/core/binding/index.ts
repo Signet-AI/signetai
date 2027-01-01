@@ -1,4 +1,4 @@
-import type { MigrateResult, OwnerAdmission } from "./generated/index.ts";
+import type { MigrationVerifierResult, MigrateResult, OwnerAdmission } from "./generated/index.ts";
 export type * from "./generated/index.ts";
 import { ClassifiedDestinationError } from "./write-principal.ts";
 import { pack } from "msgpackr/pack";
@@ -262,6 +262,10 @@ export function open(path: string, options: OpenOptions): CoreHandle {
 export function openConnection(path: string, options: OpenOptions): Connection {
 	return open(path, options).connection();
 }
+export async function verifyMigrationSnapshot(path: string, request: string): Promise<MigrationVerifierResult> {
+	return decode(await native.verifyMigrationSnapshot(path, request));
+}
+
 export function migrate(path: string, options: OpenOptions): MigrateResult {
 	return decode(invoke(() => native.migrate(openRequest(path, options))));
 }

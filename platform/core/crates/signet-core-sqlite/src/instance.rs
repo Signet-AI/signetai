@@ -556,7 +556,10 @@ impl Instance {
                 serde_json::to_value(signet_core::executor::run_write(
                     &mut self.conn,
                     self.epoch,
-                    Some(&request.request_id),
+                    request
+                        .verification
+                        .is_none()
+                        .then_some(request.request_id.as_str()),
                     op,
                     fingerprint,
                     &request.now,

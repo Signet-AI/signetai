@@ -11,6 +11,8 @@ import {
 	MIGRATION_VERIFY_PARKED_STATUS,
 	readMigrationVerifyCheckpoint,
 	resolveParkedMigrationVerify,
+	settleMigrationVerifyAttempt,
+	startMigrationVerifyAttempt,
 	type MigrationVerifyCheckpoint,
 	type ParkedMigrationResolution,
 } from "./incremental";
@@ -23,6 +25,7 @@ import {
 	type IntegrityCheckStatus,
 } from "./integrity";
 import { MIGRATION_VERIFY_OPERATOR_COMMAND } from "./migration-verify-command";
+import { verifyWithHelper } from "./migration-verifier-process";
 import { runOwnerJob } from "../maintenance/maintenance";
 import { maintenanceOwnerRequest } from "../maintenance/core-operation";
 import { INTEGRITY_PRINCIPAL, committedFullIntegrityBudget, fullIntegrityBudget, integrityBudget } from "./incremental";
@@ -32,6 +35,7 @@ import {
 	type IntegrityCheckResponse,
 	type IntegrityFullCheckResponse,
 	type MaintenanceCommand,
+	type MigrationVerifier,
 	type OperationOutcome,
 } from "@signet/core-binding";
 
@@ -211,6 +215,7 @@ export interface MigrationVerifyCheckpointStore {
 export interface MigrationVerifyGateOptions {
 	readonly owner: DbOwnerClient;
 	readonly backupPath: string;
+	readonly supervisor?: { readonly database: string; readonly signal: AbortSignal; readonly onStart: () => void };
 	readonly databaseSizeBytes?: number;
 	readonly checkpointStore?: MigrationVerifyCheckpointStore;
 	readonly runAttempt?: () => Promise<MigrationVerifyResult>;
@@ -328,6 +333,49 @@ export async function runMigrationIntegrityVerifyGate(
 	}
 }
 
+async function runSupervisedAttempt(
+	options: MigrationVerifyGateOptions,
+	supervisor: NonNullable<MigrationVerifyGateOptions["supervisor"]>,
+	verifier: MigrationVerifier,
+	attemptDeadlineMs: number,
+): Promise<MigrationVerifyResult> {
+	const startedAt = Date.now();
+	let check: IntegrityCheckResponse | undefined;
+	let messages: readonly string[] = [];
+	try {
+		try {
+			check = await verifyWithHelper({
+				...supervisor,
+				owner: options.owner,
+				verifier,
+				budget: fullIntegrityBudget(attemptDeadlineMs),
+				log: options.log,
+			});
+			messages = check.messages;
+		} catch (error) {
+			messages = [error instanceof Error ? error.message : String(error)];
+		}
+		try {
+			supervisor.signal.throwIfAborted();
+			await settleMigrationVerifyAttempt(options.owner, { verifier, check }, supervisor.signal);
+		} catch (error) {
+			check = undefined;
+			messages = [...messages, error instanceof Error ? error.message : String(error)];
+		}
+		const result: MigrationVerifyResult = {
+			phase: check === undefined ? "incomplete" : check.ok ? "pass" : "failed",
+			admitted: true,
+			messages,
+			elapsedMs: Date.now() - startedAt,
+			attemptDeadlineMs,
+		};
+		await options.onProgress?.(result);
+		return result;
+	} finally {
+		await options.onWorkerSettled?.();
+	}
+}
+
 async function verifyMigrationIntegrity(options: MigrationVerifyGateOptions): Promise<MigrationVerifyGateResult> {
 	const store = options.checkpointStore ?? ownerCheckpointStore(options.owner, options.backupPath);
 	const checkpoint = await store.read();
@@ -357,31 +405,64 @@ async function verifyMigrationIntegrity(options: MigrationVerifyGateOptions): Pr
 		return { phase: "pass", attemptCount: checkpoint.attemptCount, admitted: false, scheduled: false };
 	}
 
-	options.publishStatus?.("degraded", ["degraded:integrity-unverified"]);
 	const attemptDeadlineMs = migrationVerifyAttemptDeadlineMs(options.databaseSizeBytes ?? 0);
-	const attemptCount = await store.incrementIncompleteAttempt();
+	const supervisor = options.supervisor;
+	if (supervisor === undefined) options.publishStatus?.("degraded", ["degraded:integrity-unverified"]);
+	supervisor?.signal.throwIfAborted();
+	const ownerEpoch = supervisor === undefined ? undefined : options.owner.health().coreEpoch;
+	if (supervisor !== undefined && ownerEpoch === undefined)
+		throw new Error("Migration verifier requires a live owner epoch");
+	const started =
+		ownerEpoch === undefined
+			? undefined
+			: await startMigrationVerifyAttempt(
+					options.owner,
+					migrationVerifyCheckpointKey(options.backupPath),
+					5_000,
+					ownerEpoch,
+				);
+	const attemptCount = started?.checkpoint.attemptCount ?? (await store.incrementIncompleteAttempt());
+	const verifier = started?.verifier;
+	if (verifier == null && supervisor !== undefined)
+		options.publishStatus?.("degraded", ["degraded:integrity-unverified"]);
+	if (verifier != null) supervisor?.onStart();
 	const previousSweep = getDatabaseIntegrityStatus().incrementalProgress;
-	const result = await (
-		options.runAttempt ??
-		(() =>
-			runMigrationIntegrityVerify({
-				owner: options.owner,
-				attemptDeadlineMs,
-				onProgress: options.onProgress,
-				onWorkerSettled: options.onWorkerSettled,
-				onAdmissionFailure: options.onAdmissionFailure,
-			}))
-	)();
+	const result =
+		verifier != null && supervisor !== undefined
+			? await runSupervisedAttempt(options, supervisor, verifier, attemptDeadlineMs)
+			: await (
+					options.runAttempt ??
+					(() =>
+						runMigrationIntegrityVerify({
+							owner: options.owner,
+							attemptDeadlineMs,
+							onProgress: options.onProgress,
+							onWorkerSettled: options.onWorkerSettled,
+							onAdmissionFailure: options.onAdmissionFailure,
+						}))
+				)();
 	if (options.runAttempt !== undefined) await options.onProgress?.(result);
 
 	if (result.phase === "pass") {
-		await completeMigrationVerifyPass(options, () => store.markTerminal("complete"), result, previousSweep);
+		await completeMigrationVerifyPass(
+			options,
+			verifier == null ? () => store.markTerminal("complete") : async () => {},
+			result,
+			previousSweep,
+		);
 		return { phase: "pass", attemptCount, admitted: result.admitted, scheduled: false };
 	}
 	if (result.phase === "failed") {
-		await recordMigrationVerifyFailure(options, () => store.markTerminal(MIGRATION_VERIFY_FAILED_STATUS), result);
+		await recordMigrationVerifyFailure(
+			options,
+			verifier == null ? () => store.markTerminal(MIGRATION_VERIFY_FAILED_STATUS) : async () => {},
+			result,
+		);
 		return { phase: "failed", attemptCount, admitted: result.admitted, scheduled: false };
 	}
+	if (supervisor?.signal.aborted)
+		return { phase: "incomplete", attemptCount, admitted: result.admitted, scheduled: false };
+	if (verifier != null) options.publishStatus?.("degraded", ["degraded:integrity-unverified"]);
 
 	options.log?.("degraded:integrity-unverified", {
 		attemptCount,

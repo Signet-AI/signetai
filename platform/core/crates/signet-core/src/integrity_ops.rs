@@ -199,8 +199,81 @@ pub fn checkpoint_attempt(
         .attempt_count
         .checked_add(1)
         .ok_or_else(|| Error::Invalid("Checkpoint attempts overflow".into()))?;
+    let verifier = if let Some(owner_epoch) = request.verifier_epoch {
+        if !request
+            .checkpoint_key
+            .starts_with(MIGRATION_VERIFY_CHECKPOINT_PREFIX)
+        {
+            return Err(Error::Invalid(
+                "Verifier requires a migration checkpoint".into(),
+            ));
+        }
+        let mode = tx.query("SELECT journal_mode FROM pragma_journal_mode", Params::None)?;
+        let epoch = tx.query("SELECT epoch FROM core_owner WHERE id=1", Params::None)?;
+        if number(&epoch, "epoch")? != owner_epoch {
+            return Err(Error::Conflict("Migration verifier owner changed".into()));
+        }
+        cp.cursor.clear();
+        if text(&mode, "journal_mode")? == "wal" {
+            let schema_version = u32::try_from(tx.schema_version()?)
+                .map_err(|_| Error::Invalid("Invalid schema version".into()))?;
+            cp.cursor = format!("verifier:{}", request.request_id);
+            cp.schema_version = schema_version.into();
+            Some(MigrationVerifier {
+                checkpoint_key: request.checkpoint_key.clone(),
+                check_id: request.request_id.clone(),
+                schema_version,
+                owner_epoch,
+            })
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     persist(tx, &mut cp, &request.now)?;
-    Ok(IntegrityCheckpointAttemptResponse { checkpoint: cp })
+    Ok(IntegrityCheckpointAttemptResponse {
+        checkpoint: cp,
+        verifier,
+    })
+}
+
+fn require_live_verifier(
+    tx: &mut Tx<'_>,
+    verifier: &MigrationVerifier,
+    cp: &IntegrityCheckpoint,
+) -> Result<()> {
+    let epoch = tx.query("SELECT epoch FROM core_owner WHERE id=1", Params::None)?;
+    if cp.checkpoint_key != verifier.checkpoint_key
+        || !matches!(cp.status, IntegrityCheckpointStatus::Running)
+        || cp.cursor.strip_prefix("verifier:") != Some(verifier.check_id.as_str())
+        || cp.schema_version != i64::from(verifier.schema_version)
+        || tx.schema_version()? != cp.schema_version
+        || number(&epoch, "epoch")? != verifier.owner_epoch
+    {
+        return Err(Error::Conflict(
+            "Migration verifier is no longer live for this database".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub fn migration_verify_scan(
+    tx: &mut Tx<'_>,
+    verifier: &MigrationVerifier,
+    budget: &MaintenanceBudget,
+) -> Result<IntegrityCheckResponse> {
+    budget.validate_check(&IntegrityCheckMode::Full)?;
+    let mode = tx.query("SELECT journal_mode FROM pragma_journal_mode", Params::None)?;
+    if text(&mode, "journal_mode")? != "wal" {
+        return Err(Error::Conflict(
+            "Migration verifier requires WAL mode".into(),
+        ));
+    }
+    let cp = read(tx, &verifier.checkpoint_key)?
+        .ok_or_else(|| Error::Conflict("Migration verifier checkpoint is missing".into()))?;
+    require_live_verifier(tx, verifier, &cp)?;
+    full_check_scan(tx, budget)
 }
 
 pub fn checkpoint_terminal(
@@ -211,9 +284,40 @@ pub fn checkpoint_terminal(
     let mut cp = ensure(tx, &request.checkpoint_key, &request.now)?;
     let current = status_text(&cp.status)?;
     let target = status_text(&request.status)?;
-    if current != status_text(&request.expected_status)?
+    if let Some(verification) = &request.verification {
+        require_live_verifier(tx, &verification.verifier, &cp)?;
+        let verdict = match &verification.check {
+            Some(check)
+                if matches!(check.phase, IntegrityPhase::Complete)
+                    && check.schema_version == verification.verifier.schema_version =>
+            {
+                if check.ok {
+                    IntegrityCheckpointStatus::Complete
+                } else {
+                    IntegrityCheckpointStatus::FailedIntegrityUnverified
+                }
+            }
+            None => IntegrityCheckpointStatus::Running,
+            _ => {
+                return Err(Error::Conflict(
+                    "Incomplete or foreign migration verdict".into(),
+                ));
+            }
+        };
+        if status_text(&verdict)? != target || current != status_text(&request.expected_status)? {
+            return Err(Error::Conflict("Migration verifier status conflict".into()));
+        }
+        if let Some(check) = &verification.check {
+            let audit_id = format!("integrity:{}", verification.verifier.check_id);
+            let detail = serde_json::json!({ "to": target, "schemaVersion": check.schema_version, "checked": check.checked, "findings": if check.ok { 0 } else { check.messages.len() } });
+            tx.execute("INSERT INTO audit_events(id,at,actor_user_id,action,target_kind,target_id,outcome,detail_json) VALUES(?,?,'daemon.integrity','database.migration_verify','database',?,'ok',?)", Params::Positional(&[audit_id.as_str().into(),request.now.as_str().into(),request.checkpoint_key.as_str().into(),detail.to_string().into()]))?;
+        }
+        cp.cursor.clear();
+    } else if current != status_text(&request.expected_status)?
         || target == "running"
         || (current != "running" && current != target)
+        || (cp.cursor.starts_with("verifier:")
+            && matches!(request.status, IntegrityCheckpointStatus::Complete))
     {
         return Err(Error::Invalid("Checkpoint terminal status conflict".into()));
     }
