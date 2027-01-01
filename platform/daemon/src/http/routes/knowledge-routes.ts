@@ -34,13 +34,17 @@ export function registerKnowledgeRoutes(app: Hono): void {
 		return Number.isFinite(parsed) ? Math.min(Math.max(parsed, 1), max) : fallback;
 	};
 
+	const parseOffset = (value: string | undefined): number => {
+		const parsed = Number.parseInt(value ?? "0", 10);
+		return Number.isFinite(parsed) ? Math.min(Math.max(parsed, 0), Number.MAX_SAFE_INTEGER) : 0;
+	};
+
 	const listEntities = async (c: Context) => {
 		const requestedReadAgent = c.req.query("agent_id") ?? c.req.query("agentId");
 		const readScope = await resolveKnowledgeReadScope(c, requestedReadAgent);
 		const limitParam = Number.parseInt(c.req.query("limit") ?? "50", 10);
-		const offsetParam = Number.parseInt(c.req.query("offset") ?? "0", 10);
 		const limit = Number.isFinite(limitParam) ? Math.min(Math.max(limitParam, 1), 200) : 50;
-		const offset = Number.isFinite(offsetParam) ? Math.max(offsetParam, 0) : 0;
+		const offset = parseOffset(c.req.query("offset"));
 		const items = await graphRead(readScope, {
 			op: "entities",
 			type: c.req.query("type"),
@@ -115,8 +119,7 @@ export function registerKnowledgeRoutes(app: Hono): void {
 		if (!aspect) return c.json({ error: "aspect is required" }, 400);
 		if (!group) return c.json({ error: "group is required" }, 400);
 		const limit = parseNavigationLimit(c.req.query("limit"), 50, 200);
-		const offsetParam = Number.parseInt(c.req.query("offset") ?? "0", 10);
-		const offset = Number.isFinite(offsetParam) ? Math.min(Math.max(offsetParam, 0), Number.MAX_SAFE_INTEGER) : 0;
+		const offset = parseOffset(c.req.query("offset"));
 		const result = await graphRead(readScope, { op: "claims", entity, aspect, group, limit, offset });
 		if (!result) return c.json({ error: "Entity or aspect not found" }, 404);
 		return c.json(result);
@@ -134,9 +137,8 @@ export function registerKnowledgeRoutes(app: Hono): void {
 		if (!group) return c.json({ error: "group is required" }, 400);
 		if (!claim) return c.json({ error: "claim is required" }, 400);
 		const limitParam = Number.parseInt(c.req.query("limit") ?? "50", 10);
-		const offsetParam = Number.parseInt(c.req.query("offset") ?? "0", 10);
 		const limit = Number.isFinite(limitParam) ? Math.min(Math.max(limitParam, 1), 200) : 50;
-		const offset = Number.isFinite(offsetParam) ? Math.max(offsetParam, 0) : 0;
+		const offset = parseOffset(c.req.query("offset"));
 		const kind = c.req.query("kind");
 		const status = c.req.query("status");
 		const result = await graphRead(readScope, {
@@ -249,9 +251,8 @@ export function registerKnowledgeRoutes(app: Hono): void {
 		const requestedReadAgent = c.req.query("agent_id") ?? c.req.query("agentId");
 		const readScope = await resolveKnowledgeReadScope(c, requestedReadAgent);
 		const limitParam = Number.parseInt(c.req.query("limit") ?? "50", 10);
-		const offsetParam = Number.parseInt(c.req.query("offset") ?? "0", 10);
 		const limit = Number.isFinite(limitParam) ? Math.min(Math.max(limitParam, 1), 200) : 50;
-		const offset = Number.isFinite(offsetParam) ? Math.max(offsetParam, 0) : 0;
+		const offset = parseOffset(c.req.query("offset"));
 		const kind = c.req.query("kind");
 		const status = c.req.query("status");
 		const items = await graphRead(readScope, {

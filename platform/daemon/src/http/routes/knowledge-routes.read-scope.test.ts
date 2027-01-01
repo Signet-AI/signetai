@@ -652,5 +652,21 @@ describe("knowledge and ontology organization reads", () => {
 			for (const sub of [" reader ", "\treader", "reader\n"])
 				expect(await answers(tokenApp({ sub, role: "readonly", scope: { agent: "default" } })), sub).toEqual(plain);
 		});
+
+		test("an offset past every row is an empty page on each paged read", async () => {
+			const app = tokenApp({ sub: "reader", role: "readonly", scope: { agent: "default" } });
+			for (const path of [
+				"/api/knowledge/entities?",
+				"/api/knowledge/navigation/entities?",
+				`/api/knowledge/navigation/claims?${claimPath}&`,
+				`/api/knowledge/navigation/attributes?${claimPath}&`,
+				"/api/knowledge/entities/public/aspects/public-aspect/attributes?",
+			])
+				for (const offset of ["9007199254740993", "9223372036854775807"]) {
+					const response = await app.request(`${path}offset=${offset}`);
+					expect(response.status, path).toBe(200);
+					expect(await response.json(), path).toMatchObject({ items: [], offset: Number.MAX_SAFE_INTEGER });
+				}
+		});
 	});
 });
