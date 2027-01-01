@@ -359,6 +359,7 @@ async function runSupervisedAttempt(
 			supervisor.signal.throwIfAborted();
 			await settleMigrationVerifyAttempt(options.owner, { verifier, check }, supervisor.signal);
 		} catch (error) {
+			if (isCorruptionError(error)) throw error;
 			check = undefined;
 			messages = [...messages, error instanceof Error ? error.message : String(error)];
 		}
