@@ -199,6 +199,12 @@ pub fn checkpoint_attempt(
         .attempt_count
         .checked_add(1)
         .ok_or_else(|| Error::Invalid("Checkpoint attempts overflow".into()))?;
+    if request
+        .checkpoint_key
+        .starts_with(MIGRATION_VERIFY_CHECKPOINT_PREFIX)
+    {
+        cp.cursor.clear();
+    }
     let verifier = if let Some(owner_epoch) = request.verifier_epoch {
         if !request
             .checkpoint_key
@@ -213,7 +219,6 @@ pub fn checkpoint_attempt(
         if number(&epoch, "epoch")? != owner_epoch {
             return Err(Error::Conflict("Migration verifier owner changed".into()));
         }
-        cp.cursor.clear();
         if text(&mode, "journal_mode")? == "wal" {
             let schema_version = u32::try_from(tx.schema_version()?)
                 .map_err(|_| Error::Invalid("Invalid schema version".into()))?;

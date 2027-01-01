@@ -384,11 +384,11 @@ async function verifyMigrationIntegrity(options: MigrationVerifyGateOptions): Pr
 
 	const attemptDeadlineMs = migrationVerifyAttemptDeadlineMs(options.databaseSizeBytes ?? 0);
 	const supervisor = options.supervisor;
-	if (supervisor === undefined) options.publishStatus?.("degraded", ["degraded:integrity-unverified"]);
+	const offOwner = supervisor !== undefined && checkpoint.attemptCount < MIGRATION_VERIFY_MAX_INCOMPLETE_ATTEMPTS - 1;
+	if (!offOwner) options.publishStatus?.("degraded", ["degraded:integrity-unverified"]);
 	supervisor?.signal.throwIfAborted();
-	const ownerEpoch = supervisor === undefined ? undefined : options.owner.health().coreEpoch;
-	if (supervisor !== undefined && ownerEpoch === undefined)
-		throw new Error("Migration verifier requires a live owner epoch");
+	const ownerEpoch = offOwner ? options.owner.health().coreEpoch : undefined;
+	if (offOwner && ownerEpoch === undefined) throw new Error("Migration verifier requires a live owner epoch");
 	const started =
 		ownerEpoch === undefined
 			? undefined
@@ -400,8 +400,7 @@ async function verifyMigrationIntegrity(options: MigrationVerifyGateOptions): Pr
 				);
 	const attemptCount = started?.checkpoint.attemptCount ?? (await store.incrementIncompleteAttempt());
 	const verifier = started?.verifier;
-	if (verifier == null && supervisor !== undefined)
-		options.publishStatus?.("degraded", ["degraded:integrity-unverified"]);
+	if (verifier == null && offOwner) options.publishStatus?.("degraded", ["degraded:integrity-unverified"]);
 	if (verifier != null) supervisor?.onStart();
 	const previousSweep = getDatabaseIntegrityStatus().incrementalProgress;
 	const supervised =
