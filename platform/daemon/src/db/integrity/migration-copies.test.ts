@@ -14,11 +14,24 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { LATEST_SCHEMA_VERSION, migrate, openConnection } from "@signet/core-binding";
+import {
+	LATEST_SCHEMA_VERSION,
+	migrate,
+	open,
+	openConnection,
+	verifyMigrationSnapshot,
+	type IntegrityCheckpointAttemptResponse,
+} from "@signet/core-binding";
 import { reservePort } from "../../../../../tests/support/reserve-port";
 import { pendingMigrationBackupPath, releaseMigrationBackups } from "../owner/accessor";
 import { createDbOwnerClient, type DbOwnerClient } from "../owner/client";
-import { markMigrationVerifyTerminal } from "./incremental";
+import {
+	INTEGRITY_PRINCIPAL,
+	fullIntegrityBudget,
+	markMigrationVerifyTerminal,
+	settleMigrationVerifyAttempt,
+	startMigrationVerifyAttempt,
+} from "./incremental";
 import { migrationVerifyCheckpointKey, runMigrationIntegrityVerifyGate } from "./migration-verify";
 
 const cleanups: (() => void)[] = [];
@@ -295,16 +308,11 @@ async function runDaemon(
 	};
 	for (const name of ["HERMES_HOME", "CODEX_HOME", "SIGNET_LOG_FILE", "SIGNET_LOG_DIR"]) delete env[name];
 	let output = "";
-	const preload = process.env.SIGNET_TEST_BUN_PRELOAD;
-	const child = spawn(
-		process.execPath,
-		[...(preload ? ["--preload", preload] : []), join(import.meta.dir, "..", "..", "daemon.ts")],
-		{
-			env,
-			detached: true,
-			stdio: ["ignore", "pipe", "pipe"],
-		},
-	);
+	const child = spawn(process.execPath, [join(import.meta.dir, "..", "..", "daemon.ts")], {
+		env,
+		detached: true,
+		stdio: ["ignore", "pipe", "pipe"],
+	});
 	for (const stream of [child.stdout, child.stderr])
 		stream.on("data", (chunk: Buffer) => {
 			output += chunk.toString();
@@ -326,7 +334,7 @@ const QUIET_CONFIG =
 
 interface Health {
 	readonly pid: number;
-	readonly dbOwner?: { readonly activeJobId: string | null; readonly activeWorkloadClass: string | null };
+	readonly status: string;
 	readonly databaseIntegrity: { readonly state: string; readonly migrationVerification?: string };
 }
 
@@ -361,7 +369,11 @@ test("one daemon start finishes the second update and takes writes at once (#278
 	expect(boundaries(database)).toEqual(["202", "203"]);
 }, 60_000);
 
-test("the owner answers requests during post-migration verification (#2732)", async () => {
+async function workspaceWithVerificationLoad(): Promise<{
+	readonly workspace: string;
+	readonly database: string;
+	readonly backup: string;
+}> {
 	const { workspace, database } = workspaceAt(203);
 	writeFileSync(join(workspace, "agent.yaml"), `configVersion: 11\n${QUIET_CONFIG}`);
 	expect(await start(database)).toBeNull();
@@ -376,21 +388,24 @@ test("the owner answers requests during post-migration verification (#2732)", as
 	);
 	const backup = pendingMigrationBackupPath(database);
 	if (backup === null) throw new Error("The update made no rollback copy");
+	return { workspace, database, backup };
+}
+
+test("the owner answers requests during post-migration verification (#2732)", async () => {
+	const { workspace, backup } = await workspaceWithVerificationLoad();
 	const port = await reservePort();
 	const daemon = await runDaemon(workspace, port);
 	const url = `http://127.0.0.1:${port}`;
 	expect((await waitUntilReady(port, daemon.output)).pid).toBe(daemon.pid);
 	const deadline = Date.now() + 40_000;
-	let previous: string | null = null;
 	let running = false;
 	while (Date.now() < deadline && existsSync(backup)) {
 		const health: Health = await (await fetch(`${url}/health`, { signal: AbortSignal.timeout(2_000) })).json();
-		const active = health.dbOwner?.activeWorkloadClass === "maintenance" ? health.dbOwner.activeJobId : null;
-		if (health.databaseIntegrity.migrationVerification === "running" || (active !== null && active === previous)) {
+		if (health.databaseIntegrity.migrationVerification === "running") {
+			expect(health.status).toBe("healthy");
 			running = true;
 			break;
 		}
-		previous = active;
 		await Bun.sleep(50);
 	}
 	if (!running) throw new Error(`Did not observe post-migration verification:\n${daemon.output()}`);
@@ -399,7 +414,145 @@ test("the owner answers requests during post-migration verification (#2732)", as
 	});
 	expect(response.status).toBe(200);
 	expect(existsSync(backup)).toBe(true);
+	await waitForCondition(() => (existsSync(backup) ? undefined : true), daemon.output);
 }, 90_000);
+
+async function waitForCondition<Value>(get: () => Value | undefined, message: () => string): Promise<Value> {
+	const deadline = Date.now() + 40_000;
+	while (Date.now() < deadline) {
+		const value = get();
+		if (value !== undefined) return value;
+		await Bun.sleep(20);
+	}
+	throw new Error(message());
+}
+
+function processStopped(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+		return process.platform === "linux" && /\) Z /.test(readFileSync(`/proc/${pid}/stat`, "utf8"));
+	} catch (error) {
+		if (error instanceof Error && "code" in error && (error.code === "ESRCH" || error.code === "ENOENT")) return true;
+		throw error;
+	}
+}
+
+function checkpoint(database: string, key: string): unknown {
+	const db = openConnection(database, { networkFilesystem: false, now: new Date().toISOString(), readonly: true });
+	try {
+		return db.prepare("SELECT status, attempt_count FROM db_integrity_checkpoints WHERE checkpoint_key=?").get(key);
+	} finally {
+		db.close();
+	}
+}
+
+test.each(["verifier", "daemon"])(
+	"SIGKILL of the %s retains the rollback copy without recording a pass",
+	async (target) => {
+		const { workspace, database, backup } = await workspaceWithVerificationLoad();
+		const port = await reservePort();
+		const daemon = await runDaemon(workspace, port);
+		const health = await waitUntilReady(port, daemon.output);
+		expect(health.pid).toBe(daemon.pid);
+		const verifier = await waitForCondition(
+			() => /Migration integrity verifier started[^\n]*"pid":(\d+)/.exec(daemon.output())?.[1],
+			daemon.output,
+		);
+		const verifierPid = Number(verifier);
+		process.kill(target === "daemon" ? daemon.pid : verifierPid, "SIGKILL");
+		await waitForCondition(
+			() => (processStopped(verifierPid) ? true : undefined),
+			() => `Verifier ${verifierPid} survived ${target} exit`,
+		);
+		if (target === "verifier") {
+			await waitForCondition(
+				() =>
+					daemon.output().includes("Migration integrity verify incomplete; next attempt scheduled") ? true : undefined,
+				daemon.output,
+			);
+			const response = await fetch(`http://127.0.0.1:${port}/api/agents`, { signal: AbortSignal.timeout(2_000) });
+			expect(response.status).toBe(200);
+			process.kill(daemon.pid, "SIGTERM");
+		}
+		await daemon.exited;
+		expect(existsSync(backup)).toBe(true);
+		expect(checkpoint(database, migrationVerifyCheckpointKey(backup))).toEqual({ status: "running", attempt_count: 1 });
+	},
+	90_000,
+);
+
+test("the migration snapshot detects CHECK violations and its verdict is single-use and bound to the live database", async () => {
+	const { database, copy } = workspaceAt(LATEST_SCHEMA_VERSION);
+	change(
+		database,
+		"CREATE TABLE verifier_check(value INTEGER CHECK (value > 0)); PRAGMA ignore_check_constraints=ON; INSERT INTO verifier_check VALUES(-1)",
+	);
+	const key = migrationVerifyCheckpointKey(copy);
+	expect(
+		await start(database, async (owner) => {
+			const epoch = owner.health().coreEpoch;
+			if (epoch === undefined) throw new Error("Missing owner epoch");
+			const { verifier } = await startMigrationVerifyAttempt(owner, key, 5_000, epoch);
+			if (verifier == null) throw new Error("The WAL database did not issue a verifier ticket");
+			const request = JSON.stringify([verifier, fullIntegrityBudget(5_000)]);
+			await expect(verifyMigrationSnapshot(copy, request)).rejects.toThrow();
+			const result = await verifyMigrationSnapshot(database, request);
+			expect(result.check).toMatchObject({
+				ok: false,
+				phase: "complete",
+				messages: ["CHECK constraint failed in verifier_check"],
+			});
+			await expect(markMigrationVerifyTerminal(owner, "complete", key)).rejects.toThrow(
+				"Checkpoint terminal status conflict",
+			);
+			for (const other of [
+				{ ...verifier, checkId: "other-check" },
+				{ ...verifier, schemaVersion: verifier.schemaVersion + 1 },
+				{ ...verifier, ownerEpoch: verifier.ownerEpoch + 1 },
+			]) {
+				await expect(settleMigrationVerifyAttempt(owner, { ...result, verifier: other })).rejects.toThrow(
+					"no longer live",
+				);
+			}
+			await settleMigrationVerifyAttempt(owner, result);
+			await expect(settleMigrationVerifyAttempt(owner, result)).rejects.toThrow("no longer live");
+		}),
+	).toBeNull();
+	expect(checkpoint(database, key)).toEqual({ status: "failed:integrity-unverified", attempt_count: 1 });
+	const db = openConnection(database, { networkFilesystem: false, now: new Date().toISOString(), readonly: true });
+	try {
+		expect(db.prepare("SELECT target_id FROM audit_events WHERE action='database.migration_verify'").all()).toEqual([
+			{ target_id: key },
+		]);
+	} finally {
+		db.close();
+	}
+}, 60_000);
+
+test("a rollback-journal database counts the attempt without issuing a verifier ticket", () => {
+	const { database, copy } = workspaceAt(LATEST_SCHEMA_VERSION);
+	const now = new Date().toISOString();
+	const host = open(database, { networkFilesystem: true, now });
+	try {
+		const requestId = crypto.randomUUID();
+		const result = host.call<IntegrityCheckpointAttemptResponse>(
+			"integrity.checkpointAttempt",
+			{
+				requestId,
+				now,
+				principal: INTEGRITY_PRINCIPAL,
+				checkpointKey: migrationVerifyCheckpointKey(copy),
+				expectedStatus: "running",
+				verifierEpoch: host.epoch,
+			},
+			requestId,
+		);
+		expect(result.checkpoint.attemptCount).toBe(1);
+		expect(result.verifier).toBeUndefined();
+	} finally {
+		host.close();
+	}
+});
 
 test("a daemon that cannot read the stored check state starts and reports it as unverified", async () => {
 	const { workspace, database } = workspaceAt(203);
