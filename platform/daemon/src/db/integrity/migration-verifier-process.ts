@@ -8,6 +8,7 @@ import {
 	type MigrationVerifier,
 } from "@signet/core-binding";
 import { dbOwnerWorkerArguments, type DbOwnerClient } from "../owner/client";
+import { serializeError } from "../owner/protocol";
 
 const MIN_WAL_ALLOWANCE = 256 * 1024 * 1024;
 const WAL_ALLOWANCE_DIVISOR = 8;
@@ -17,22 +18,20 @@ const CORRUPTION_EXIT = 11;
 let active: { stop: (reason: string) => void; settled: Promise<void> } | null = null;
 
 export function isCorruptionError(error: unknown): boolean {
-	if (typeof error === "object" && error !== null) {
-		const code = ("sqliteCode" in error ? error.sqliteCode : undefined) ?? ("code" in error ? error.code : undefined);
-		if (typeof code === "number") return (code & 0xff) === 11 || (code & 0xff) === 26;
-		if (typeof code === "string") {
-			const normalized = code.toUpperCase();
-			return (
-				normalized === "11" ||
-				normalized === "26" ||
-				normalized.startsWith("SQLITE_CORRUPT") ||
-				normalized === "SQLITE_NOTADB"
-			);
-		}
+	const { sqliteCode, code, message } = serializeError(error);
+	const sqlite = sqliteCode ?? code;
+	if (typeof sqlite === "number") return (sqlite & 0xff) === 11 || (sqlite & 0xff) === 26;
+	if (typeof sqlite === "string") {
+		const normalized = sqlite.toUpperCase();
+		return (
+			normalized === "11" ||
+			normalized === "26" ||
+			normalized.startsWith("SQLITE_CORRUPT") ||
+			normalized === "SQLITE_NOTADB"
+		);
 	}
-	const message = (error instanceof Error ? error.message : String(error)).toLowerCase();
 	return ["database disk image is malformed", "file is not a database", "database disk image malformed"].some(
-		(signature) => message.includes(signature),
+		(signature) => message.toLowerCase().includes(signature),
 	);
 }
 
