@@ -16,6 +16,7 @@ import * as dbAccessor from "../../db/owner/accessor";
 import * as ownerRuntime from "../../db/owner/runtime";
 import { createPromptContext } from "../../../../core/src/prompt-context";
 import { localTestReadScope } from "../scope/test-support/local-read-scope";
+import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
 import * as dedupe from "./session-recall-dedupe";
 
 let dir = "";
@@ -405,6 +406,96 @@ describe("session recall claims", () => {
 		await advanceEpoch({ sessionKey: "sess-purge", agentId: "agent-a", reason: "test" });
 		expect((await claim("sess-purge")).items).toEqual(items);
 		expect(await citations()).toEqual([{ evidence_id: "mem-2" }, { evidence_id: "mem-2" }]);
+	});
+
+	async function committedBeforeReply(
+		sessionKey: string,
+		giveUp: { readonly signal?: AbortSignal; readonly deadlineAt?: number },
+		fire: () => void,
+	) {
+		const owner = await ownerRuntime.getDbOwner();
+		const busy = owner.submit(
+			{ kind: "sleep", durationMs: 300 },
+			{ operation: "test.busy-owner", lane: "write", deadlineMs: 5_000 },
+		);
+		while (owner.health().activeJobId !== busy.job.id) await Bun.sleep(1);
+		const claimed = claimRecallItemsAsync({
+			sessionKey,
+			agentId: "agent-a",
+			surface: "test",
+			mode: "automatic",
+			items,
+			...giveUp,
+		});
+		while (owner.health().queuedJobs === 0) await Bun.sleep(1);
+		await Bun.sleep(20);
+		const recorded = () =>
+			getSyncDbAccessor().withReadDb(
+				(db) => db.prepare("SELECT COUNT(*) AS n FROM session_recall_events WHERE session_key=?").get(sessionKey)?.n,
+			);
+		const stopAt = performance.now() + 10_000;
+		while (recorded() !== items.length) {
+			if (performance.now() > stopAt) throw new Error("claim was not committed");
+			Bun.sleepSync(2);
+		}
+		fire();
+		await busy.result;
+		return claimed;
+	}
+
+	it("returns a committed claim when the caller aborts before the reply", async () => {
+		const controller = new AbortController();
+		const claimed = await committedBeforeReply("sess-abort", { signal: controller.signal }, () => controller.abort());
+		expect(claimed.meta.failedOpen).toBeUndefined();
+		expect(claimed.items).toEqual(items);
+	});
+
+	it("returns a committed claim when the deadline passes before the reply", async () => {
+		const timers: { readonly ms: number; readonly fire: () => void }[] = [];
+		const schedule = globalThis.setTimeout;
+		const spy = spyOn(globalThis, "setTimeout").mockImplementation(((
+			fire: () => void,
+			ms?: number,
+			...args: unknown[]
+		) => {
+			timers.push({ ms: ms ?? 0, fire });
+			return schedule(fire, ms, ...args);
+		}) as typeof setTimeout);
+		try {
+			const claimed = await committedBeforeReply("sess-deadline", { deadlineAt: Date.now() + 9_000 }, () => {
+				const due = timers.filter((timer) => timer.ms > 8_000 && timer.ms <= 9_000);
+				expect(due).toHaveLength(1);
+				for (const timer of due) timer.fire();
+			});
+			expect(claimed.meta.failedOpen).toBeUndefined();
+			expect(claimed.items).toEqual(items);
+		} finally {
+			spy.mockRestore();
+		}
+	});
+
+	it("counts the owner queue against the claim deadline", async () => {
+		const owner = await ownerRuntime.getDbOwner();
+		const busy = owner.submit(
+			{ kind: "sleep", durationMs: 300 },
+			{ operation: "test.busy-owner", lane: "write", deadlineMs: 5_000 },
+		);
+		while (owner.health().activeJobId !== busy.job.id) await Bun.sleep(1);
+		const deadlineAt = Date.now() + 450;
+		const claimed = claimRecallItemsAsync({
+			sessionKey: "sess-queued",
+			agentId: "agent-a",
+			surface: "test",
+			mode: "automatic",
+			items,
+			deadlineAt,
+		});
+		await busy.result;
+		await getSyncDbAccessor().withWriteTx(() => {
+			while (Date.now() < deadlineAt + 40) Bun.sleepSync(2);
+		});
+		expect((await claimed).meta.failedOpen).toBe(true);
+		expect(await ledgerCount()).toBe(0);
 	});
 
 	it("claims only the rows that fit the serialized prompt", async () => {

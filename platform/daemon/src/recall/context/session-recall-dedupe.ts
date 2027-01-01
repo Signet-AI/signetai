@@ -14,11 +14,13 @@ import { agentScope } from "../../agents/identity/removal";
 import { getDbAccessorPath } from "../../db/owner/accessor";
 import type { DbOwnerDomainRequest } from "../../db/owner/protocol";
 import { getDbOwner } from "../../db/owner/runtime";
+import { MAX_DB_OWNER_DEADLINE_MS } from "../../db/owner/client";
 import { cancellableOwner } from "../../db/owner/sql";
 import { logger } from "../../runtime/logging/logger";
 import { scopeReader } from "../scope/read-scope";
 
 const DELIVERY_DEADLINE_MS = 30_000;
+const CLAIM_OUTCOME_WAIT_MS = 30_000;
 const DELIVERED_LOOKUP_LIMIT = 10_000;
 const DELIVERED_PAGE_ROWS = 1_000;
 
@@ -52,17 +54,30 @@ interface DeliveryCall {
 	readonly request: Extract<DbOwnerDomainRequest, { readonly command: { readonly op: `recall.${string}` } }>;
 	readonly lane: "read" | "write";
 	readonly deadlineMs: number;
+	readonly commitDeadlineAt?: number;
 	readonly workUnits: number;
 	readonly signal?: AbortSignal;
 }
 
+function remainingMs(deadlineAt: number): number {
+	const remaining = Math.floor(deadlineAt - Date.now());
+	if (remaining <= 0) throw new Error("Recall dedupe deadline passed");
+	return remaining;
+}
+
 async function submit<Result>(call: DeliveryCall): Promise<Result> {
 	const owner = cancellableOwner(await getDbOwner(getDbAccessorPath()), call.signal);
+	const commitDeadlineMs = call.commitDeadlineAt === undefined ? undefined : remainingMs(call.commitDeadlineAt);
 	return await owner.submit<Result>(call.request, {
 		operation: call.request.command.op,
 		lane: call.lane,
 		workloadClass: "foreground",
-		deadlineMs: call.deadlineMs,
+		...(commitDeadlineMs === undefined
+			? { deadlineMs: call.deadlineMs }
+			: {
+					deadlineMs: Math.min(MAX_DB_OWNER_DEADLINE_MS, commitDeadlineMs + CLAIM_OUTCOME_WAIT_MS),
+					commitDeadlineMs,
+				}),
 		estimatedWorkUnits: Math.max(1, call.workUnits),
 	}).result;
 }
@@ -103,8 +118,8 @@ async function selectRecall<T extends RecallItem>(
 	agentId: string,
 	reader: ReaderInput,
 ): Promise<RecallSelection> {
-	const deadlineMs = opts.deadlineAt === undefined ? DELIVERY_DEADLINE_MS : Math.floor(opts.deadlineAt - Date.now());
-	if (deadlineMs <= 0) throw new Error("Recall dedupe deadline passed");
+	const deadlineAt = opts.deadlineAt ?? Date.now() + DELIVERY_DEADLINE_MS;
+	const deadlineMs = remainingMs(deadlineAt);
 	const call = { deadlineMs, workUnits: opts.items.length, signal: opts.signal };
 	const includeRecalled = opts.includeRecalled === true;
 	if (opts.items.length === 0 || !opts.claim || includeRecalled) {
@@ -129,6 +144,7 @@ async function selectRecall<T extends RecallItem>(
 	return await submit({
 		...call,
 		lane: "write",
+		commitDeadlineAt: deadlineAt,
 		request: {
 			kind: "domain",
 			ownerKind: "recall_claim",

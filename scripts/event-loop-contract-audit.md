@@ -4,18 +4,18 @@ This report is generated from the deterministic migration ledger in `scripts/eve
 
 ## Current inventory
 
-- Exact ledger inventory: 535 sites
+- Exact ledger inventory: 538 sites
 - Synchronous `withWriteTx()` sites: 36
 - Synchronous `withReadDb()` sites: 41
 - Async-named DB sites: 96
 - Async-named ON-PARENT DB sites: 95
 - Async-named OFF-PARENT DB sites: 1
-- Synchronous filesystem/process sites: 362
+- Synchronous filesystem/process sites: 365
 - Compile-visible legacy DB sites remaining: 77
   - `withWriteTx`: 36
   - `withReadDb`: 41
 
-The 535-site inventory excludes test, benchmark, generated, and `__tests__` fixtures and includes every synchronous filesystem, process, and database call, including async-named DB callbacks. The 36 synchronous writes, 41 synchronous reads, and 96 async-named DB sites are the complete database-call inventory; 77 compatibility DB operations remain transitional callers for the later migration phase. The async-named DB counts above separate the 95 ON-PARENT callbacks from the 1 OFF-PARENT callbacks. Those compatibility calls are marked with `@ts-expect-error LEGACY_SYNC_DB_ACCESS`, so the compiler reports every remaining site without forcing this phase to migrate them.
+The 538-site inventory excludes test, benchmark, generated, and `__tests__` fixtures and includes every synchronous filesystem, process, and database call, including async-named DB callbacks. The 36 synchronous writes, 41 synchronous reads, and 96 async-named DB sites are the complete database-call inventory; 77 compatibility DB operations remain transitional callers for the later migration phase. The async-named DB counts above separate the 95 ON-PARENT callbacks from the 1 OFF-PARENT callbacks. Those compatibility calls are marked with `@ts-expect-error LEGACY_SYNC_DB_ACCESS`, so the compiler reports every remaining site without forcing this phase to migrate them.
 
 ## Execution-home inventory
 

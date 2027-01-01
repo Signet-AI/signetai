@@ -509,7 +509,7 @@ function inlineOwner(accessor: DbAccessor): DbOwnerClient {
 			lane: options.lane,
 			workloadClass: options.workloadClass ?? "foreground",
 			enqueuedAt: now,
-			deadlineAt: now + options.deadlineMs,
+			deadlineAt: now + (options.commitDeadlineMs ?? options.deadlineMs),
 			estimatedWorkUnits: options.estimatedWorkUnits ?? 1,
 			cancellation: "pending",
 			request,
