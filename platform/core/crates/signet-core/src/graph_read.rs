@@ -87,10 +87,10 @@ fn reader_scope(tx: &mut Tx<'_>, reader: &ReaderInput) -> Result<(ReadScope, Aut
         credential.id = serde_json::Value::from(credential.id.as_str()).to_string();
     }
     let authority = require_principal_in_tx(tx, &reader.principal, Some(&reader.now))?;
-    let administrator_token = authority.kind() == AuthorityKind::Legacy
+    let legacy_administrator = authority.kind() == AuthorityKind::Legacy
         && authority.role() == IsolationRole::Admin
         && !authority.organization_mode();
-    let named_projects = reader.projects.take_if(|_| administrator_token);
+    let named_projects = reader.projects.take_if(|_| legacy_administrator);
     let mut scope = resolve_scope_in_tx(tx, &authority, &reader)?;
     if let Some(projects) = named_projects {
         scope = scope.in_projects(projects);
