@@ -95,13 +95,13 @@ function makeOwner(getHealth: () => DbOwnerHealth, migrationsOk = true, queueHea
 beforeEach(async () => {
 	await closeRegisteredDbOwnerMaintenance();
 	stopResourceMonitors();
-	resetDbObservability();
 	await closeDbAccessor();
 	dir = mkdtempSync(join(tmpdir(), "signet-health-routes-"));
 	savedSignetPath = process.env.SIGNET_PATH;
 	process.env.SIGNET_PATH = dir;
 	writeFileSync(join(dir, "agent.yaml"), "embedding:\n  provider: none\n");
 	initDbAccessor(join(dir, "memory", "memories.db"));
+	resetDbObservability();
 });
 
 afterEach(async () => {
