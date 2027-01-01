@@ -508,6 +508,7 @@ export function runDbOwnerWorker(): void {
 	const MAX_FOREGROUND_BURST = 32;
 	const FOREGROUND_GRACE_MS = 15;
 	const MAINTENANCE_STARVATION_MS = 250;
+	const FTS_REPAIR_STARVATION_MS = 500;
 	let lastForegroundAt = 0;
 	let lastMaintenanceAt = Date.now();
 	let graceTimer: ReturnType<typeof setTimeout> | undefined;
@@ -520,6 +521,7 @@ export function runDbOwnerWorker(): void {
 	let lastFtsRepairAt = 0;
 	function ftsRepairHoldMs(): number {
 		const now = Date.now();
+		if (now - lastFtsRepairAt >= FTS_REPAIR_STARVATION_MS) return 0;
 		const lastTurnAt = foregroundQueue.length > 0 ? Math.max(lastFtsRepairAt, lastMaintenanceAt) : lastFtsRepairAt;
 		if (now - lastTurnAt >= MAINTENANCE_STARVATION_MS) return 0;
 		if (foregroundQueue.length > 0 || maintenanceQueue.length > 0) return FOREGROUND_GRACE_MS;
