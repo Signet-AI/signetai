@@ -488,9 +488,14 @@ test("the migration snapshot detects CHECK violations and its verdict is single-
 		"CREATE TABLE verifier_check(value INTEGER CHECK (value > 0)); PRAGMA ignore_check_constraints=ON; INSERT INTO verifier_check VALUES(-1)",
 	);
 	copyFileSync(database, copy);
-	const foreign = open(copy, { networkFilesystem: false, now: new Date().toISOString() });
-	const foreignEpoch = foreign.epoch;
-	const foreignSchema: unknown = foreign.connection().prepare("PRAGMA schema_version").get();
+	let foreignEpoch: number | undefined;
+	expect(
+		await start(copy, async (owner) => {
+			foreignEpoch = owner.health().coreEpoch;
+		}),
+	).toBeNull();
+	const foreign = openConnection(copy, { networkFilesystem: false, readonly: true, now: new Date().toISOString() });
+	const foreignSchema: unknown = foreign.prepare("PRAGMA schema_version").get();
 	foreign.close();
 	const key = migrationVerifyCheckpointKey(copy);
 	expect(
