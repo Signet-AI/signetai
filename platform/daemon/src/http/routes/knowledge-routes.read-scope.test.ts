@@ -653,6 +653,39 @@ describe("knowledge and ontology organization reads", () => {
 				expect(await answers(tokenApp({ sub, role: "readonly", scope: { agent: "default" } })), sub).toEqual(plain);
 		});
 
+		test("a token reader does not see a memory while its classification is unsettled", async () => {
+			const app = tokenApp({ sub: "reader", role: "readonly", scope: { agent: "default" } });
+			const attribute = async () => {
+				const response = await app.request("/api/knowledge/entities/public/aspects/public-aspect/attributes");
+				expect(response.status).toBe(200);
+				const { items } = await response.json();
+				return items.find((item: { readonly id: string }) => item.id === "public-attribute");
+			};
+			expect(await attribute()).toMatchObject({
+				memoryId: "public-memory",
+				proposalEvidence: [{ quote: "public memory" }],
+			});
+			const settle = (status: string) =>
+				getDbAccessor().withWriteTx((db) =>
+					db
+						.prepare(
+							"INSERT INTO org_jobs(id,kind,status,params_json,created_at) VALUES('token-job','classify',?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status",
+						)
+						.run(
+							status,
+							JSON.stringify({
+								id: "cls_private",
+								target: { kind: "memory", id: "public-memory", agentId: "default" },
+							}),
+							NOW,
+						),
+				);
+			settle("pending");
+			expect(await attribute()).toBeUndefined();
+			settle("complete");
+			expect(await attribute()).toMatchObject({ memoryId: "public-memory" });
+		});
+
 		test("an offset past every row is an empty page on each paged read", async () => {
 			const app = tokenApp({ sub: "reader", role: "readonly", scope: { agent: "default" } });
 			for (const path of [
