@@ -326,3 +326,52 @@ test("a restarted owner does not rescan a completed duplicate scan and writes re
 		rmSync(ws, { recursive: true, force: true });
 	}
 });
+
+test("a write too small to fill a repair step is searchable at once while requests keep arriving", async () => {
+	const ws = mkdtempSync(join(tmpdir(), "keyword-small-write-"));
+	const previous = process.env.SIGNET_PATH;
+	process.env.SIGNET_PATH = ws;
+	try {
+		mkdirSync(join(ws, "memory"));
+		writeFileSync(join(ws, "agent.yaml"), "name: SmallWrite\nembedding:\n  provider: none\n");
+		await initDbAccessor(join(ws, "memory/memories.db"));
+		const owner = await getDbOwner();
+		await repairFtsAdmissionThroughOwner(owner);
+		const indexed = async (): Promise<boolean> => {
+			const row = await owner.submit<{ readonly n: number }>(
+				{
+					kind: "query",
+					statement: { sql: "SELECT count(*) n FROM fts_shard_pending_rows", result: "get", readonly: true },
+				},
+				{ operation: "test.request-chain", lane: "read", deadlineMs: 5000 },
+			).result;
+			return row.n === 0;
+		};
+		const write = (sql: string) =>
+			owner.submit(
+				{ kind: "query", statement: { sql, result: "run", readonly: false } },
+				{ operation: "test.small-write", lane: "write", deadlineMs: 5000, estimatedWorkUnits: 51 },
+			).result;
+		const numbers = "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<51)";
+		await write(
+			`${numbers} INSERT INTO memories(id,content,type,agent_id,created_at,updated_at,updated_by) SELECT 'small-'||x,'alpha note','fact','default','2020','2020','test' FROM n`,
+		);
+		await write(
+			`${numbers} INSERT INTO memory_hints(id,memory_id,agent_id,hint,created_at) SELECT 'hint-'||x,'small-'||x,'default','alpha hint','2020' FROM n`,
+		);
+		const waits: number[] = [];
+		for (let round = 0; round < 7; round++) {
+			await write(`UPDATE memories SET project='project-${round}'`);
+			const started = performance.now();
+			expect(await indexed()).toBe(false);
+			while (!(await indexed())) {}
+			waits.push(performance.now() - started);
+		}
+		expect(waits.sort((left, right) => left - right)[3]).toBeLessThan(175);
+	} finally {
+		await closeDbAccessor();
+		if (previous === undefined) delete process.env.SIGNET_PATH;
+		else process.env.SIGNET_PATH = previous;
+		rmSync(ws, { recursive: true, force: true });
+	}
+}, 15_000);
