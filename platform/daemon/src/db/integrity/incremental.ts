@@ -256,13 +256,6 @@ export async function readMigrationVerifyCheckpoint(
 		? { attemptCount: 0, status: "running" }
 		: { attemptCount: cp.attemptCount, status: cp.status, updatedAt: cp.updatedAt };
 }
-export async function incrementMigrationVerifyAttempt(
-	owner: DbOwnerClient,
-	key = "database.migration-verify",
-	deadlineMs = 5_000,
-): Promise<number> {
-	return (await startMigrationVerifyAttempt(owner, key, deadlineMs)).checkpoint.attemptCount;
-}
 export async function startMigrationVerifyAttempt(
 	owner: DbOwnerClient,
 	key: string,
@@ -304,6 +297,7 @@ export async function settleMigrationVerifyAttempt(
 	deadlineMs: number,
 	signal?: AbortSignal,
 ): Promise<void> {
+	signal?.throwIfAborted();
 	await writeMigrationVerifyCheckpoint(
 		owner,
 		verification.verifier.checkpointKey,

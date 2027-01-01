@@ -5,7 +5,6 @@ import { rm } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import {
-	incrementMigrationVerifyAttempt,
 	markMigrationVerifyTerminal,
 	MIGRATION_VERIFY_FAILED_STATUS,
 	MIGRATION_VERIFY_PARKED_STATUS,
@@ -232,8 +231,9 @@ function ownerCheckpointStore(owner: DbOwnerClient, backupPath: string): Migrati
 	const checkpointKey = migrationVerifyCheckpointKey(backupPath);
 	return {
 		read: () => readMigrationVerifyCheckpoint(owner, checkpointKey, MIGRATION_VERIFY_ATTEMPT_DEADLINE_MS),
-		incrementIncompleteAttempt: () =>
-			incrementMigrationVerifyAttempt(owner, checkpointKey, MIGRATION_VERIFY_ATTEMPT_DEADLINE_MS),
+		incrementIncompleteAttempt: async () =>
+			(await startMigrationVerifyAttempt(owner, checkpointKey, MIGRATION_VERIFY_ATTEMPT_DEADLINE_MS)).checkpoint
+				.attemptCount,
 		markTerminal: (status) =>
 			markMigrationVerifyTerminal(owner, status, checkpointKey, MIGRATION_VERIFY_ATTEMPT_DEADLINE_MS),
 	};
@@ -298,7 +298,7 @@ export async function runMigrationIntegrityVerifyGate(
 		return await verifyMigrationIntegrity(options);
 	} catch (error) {
 		if (!isCorruptionError(error)) throw error;
-		await recordMigrationVerifyFailure(options, async () => {}, {
+		await recordMigrationVerifyFailure(options, undefined, {
 			phase: "failed",
 			admitted: false,
 			messages: [error instanceof Error ? error.message : String(error)],
@@ -346,7 +346,6 @@ async function runSupervisedAttempt(
 			else recordFailed = () => settle(MIGRATION_VERIFY_FAILED_STATUS, check);
 			return check;
 		});
-		if (result.phase !== "failed") await options.onProgress?.(result);
 		return { result, recordFailed };
 	} finally {
 		await options.onWorkerSettled?.();
@@ -375,7 +374,7 @@ async function verifyMigrationIntegrity(options: MigrationVerifyGateOptions): Pr
 	if (checkpoint.status === "complete") {
 		await completeMigrationVerifyPass(
 			options,
-			async () => {},
+			undefined,
 			{ phase: "pass", admitted: false, messages: [], elapsedMs: 0, attemptDeadlineMs: 0 },
 			sweepBefore(checkpoint),
 		);
@@ -415,12 +414,11 @@ async function verifyMigrationIntegrity(options: MigrationVerifyGateOptions): Pr
 				runMigrationIntegrityVerify({
 					owner: options.owner,
 					attemptDeadlineMs,
-					onProgress: options.onProgress,
 					onWorkerSettled: options.onWorkerSettled,
 					onAdmissionFailure: options.onAdmissionFailure,
 				}))
 		)());
-	if (options.runAttempt !== undefined) await options.onProgress?.(result);
+	if (result.phase !== "failed") await options.onProgress?.(result);
 
 	if (result.phase === "pass") {
 		await completeMigrationVerifyPass(
@@ -438,7 +436,7 @@ async function verifyMigrationIntegrity(options: MigrationVerifyGateOptions): Pr
 			result,
 			supervised !== undefined,
 		);
-		if (supervised !== undefined) await options.onProgress?.(result);
+		await options.onProgress?.(result);
 		return { phase: "failed", attemptCount, admitted: result.admitted, scheduled: false };
 	}
 	if (supervisor?.signal.aborted)
@@ -523,7 +521,7 @@ async function completeMigrationVerifyPass(
 
 async function recordMigrationVerifyFailure(
 	effects: MigrationVerifyOutcomeEffects,
-	recordFailed: () => Promise<unknown>,
+	recordFailed: (() => Promise<unknown>) | undefined,
 	result: MigrationVerifyResult,
 	retainFailureOnPersistenceError = false,
 ): Promise<boolean> {
@@ -537,7 +535,7 @@ async function recordMigrationVerifyFailure(
 	);
 	let persistenceError: unknown;
 	try {
-		await recordFailed();
+		await recordFailed?.();
 	} catch (error) {
 		persistenceError = error;
 		effects.log?.("Global integrity check failed; terminal checkpoint persistence rejected", {
@@ -846,9 +844,9 @@ export async function verifyParkedMigration(
 		attemptDeadlineMs,
 	};
 	let resultStored = true;
-	if (result.phase === "pass") await completeMigrationVerifyPass(effects, async () => {}, result, previousSweep);
+	if (result.phase === "pass") await completeMigrationVerifyPass(effects, undefined, result, previousSweep);
 	else if (result.phase === "failed")
-		resultStored = (await recordMigrationVerifyFailure(effects, async () => {}, result)) || !checksPending;
+		resultStored = (await recordMigrationVerifyFailure(effects, undefined, result)) || !checksPending;
 	else
 		runtime.log?.("Manual migration verification incomplete; checkpoint stays parked", {
 			messages,
