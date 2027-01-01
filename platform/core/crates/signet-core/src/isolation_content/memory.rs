@@ -46,7 +46,11 @@ pub fn read(tx: &mut Tx<'_>, reader: &Reader, read: &ContentRead) -> Result<Cont
                 filters,
             )?;
             if let Some(base) = shards {
-                response.shards = Some(fts_tables(tx, *base, &reader.scope)?);
+                response.shards = match fts_tables(tx, *base, &reader.scope) {
+                    Ok(tables) => Some(tables),
+                    Err(Error::Conflict(reason)) if reason == "fts_shard_repair_pending" => None,
+                    Err(error) => return Err(error),
+                };
             }
             ContentReadResponse::FtsCandidates(response)
         }
