@@ -762,6 +762,9 @@ pub struct IntegrityCheckpointAttemptRequest {
     pub principal: MaintenancePrincipal,
     pub checkpoint_key: String,
     pub expected_status: IntegrityCheckpointStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
+    pub verifier_epoch: Option<u64>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -769,6 +772,29 @@ pub struct IntegrityCheckpointAttemptRequest {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct IntegrityCheckpointAttemptResponse {
     pub checkpoint: IntegrityCheckpoint,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
+    pub verifier: Option<MigrationVerifier>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MigrationVerifier {
+    pub checkpoint_key: String,
+    pub check_id: String,
+    pub schema_version: u32,
+    pub owner_epoch: u64,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MigrationVerifierResult {
+    pub verifier: MigrationVerifier,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
+    pub check: Option<IntegrityCheckResponse>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -781,6 +807,9 @@ pub struct IntegrityCheckpointTerminalRequest {
     pub checkpoint_key: String,
     pub expected_status: IntegrityCheckpointStatus,
     pub status: IntegrityCheckpointStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
+    pub verification: Option<MigrationVerifierResult>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

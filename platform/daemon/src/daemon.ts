@@ -201,6 +201,7 @@ import {
 	registerParkedMigrationReverify,
 	runMigrationIntegrityVerifyGate,
 } from "./db/integrity/migration-verify";
+import { stopMigrationVerifier } from "./db/integrity/migration-verifier-process";
 import { type NativeMemoryBridgeHandle, startNativeMemoryBridge } from "./sources/providers/native-memory/provider";
 import { materializeEmbeddedWasmAssets, resolveEmbeddedWorkerPath } from "./runtime/update/native-runtime-assets";
 import {
@@ -374,6 +375,7 @@ let localEndpoint: Awaited<ReturnType<typeof bindLocalEndpoint>> | null = null;
 let dbOwnerClient: DbOwnerClient | null = null;
 let dbOwnerMaintenanceHandle: DbOwnerMaintenance | null = null;
 let globalVerifyInFlight = false;
+const migrationVerifierShutdown = new AbortController();
 let migrationIntegrityWritesBlocked = false;
 let recallDbOwner: DbOwnerClient | null = null;
 let dreamingWorkerHandle: DreamingWorkerHandle | null = null;
@@ -507,7 +509,10 @@ export function createRecallDbOwnerOptions(
 ): DbOwnerClientOptions {
 	return { dbPath: MEMORY_DB, sqlitePath, migrationControl };
 }
-const recallOwner = createDbOwnerClient(createRecallDbOwnerOptions(undefined, daemonMigrationControl));
+const recallOwner = createDbOwnerClient({
+	...createRecallDbOwnerOptions(undefined, daemonMigrationControl),
+	onRetire: () => stopMigrationVerifier("Migration verifier owner retired"),
+});
 recallDbOwner = recallOwner;
 
 registerGlobalMiddleware(app);
@@ -1938,7 +1943,7 @@ async function cleanup() {
 	transcriptCaptureWorkerHandle = null;
 	const captureWorkerStop = captureWorker?.stop() ?? Promise.resolve();
 	await stopHarnessInstall();
-	await Promise.all([stopHarnessHealth(), endProcessTrees()]);
+	await Promise.all([stopHarnessHealth(), endProcessTrees(), stopMigrationVerifier()]);
 	logger.info("daemon", "Shutting down");
 
 	if (localEndpoint) {
@@ -2184,6 +2189,7 @@ function requestShutdown(reason: string, exitCode: number, error?: unknown, runC
 		return;
 	}
 	setShuttingDown(true);
+	migrationVerifierShutdown.abort(new Error("Daemon is shutting down"));
 	cancelParkedMigrationReverify();
 	logger.info("daemon", `Received ${reason}; shutting down`, { exitCode });
 	if (!runCleanup) {
@@ -2997,6 +3003,11 @@ async function main() {
 				integritySweep.request();
 			};
 			let scheduledVerifyRuntimeGateReleased = false;
+			const releaseScheduledVerifyRuntimeGate = (): void => {
+				if (scheduledVerifyRuntimeGateReleased) return;
+				scheduledVerifyRuntimeGateReleased = true;
+				deferredRuntimeGate.completeIntegrity();
+			};
 			registerManualMigrationVerify(
 				() => {
 					globalVerifyInFlight = true;
@@ -3013,10 +3024,7 @@ async function main() {
 				repairGuidance?: string,
 			): void => {
 				publishDatabaseIntegrityStatus(state, messages, owner, repairGuidance ?? null);
-				if (state === "degraded" && !scheduledVerifyRuntimeGateReleased) {
-					scheduledVerifyRuntimeGateReleased = true;
-					deferredRuntimeGate.completeIntegrity();
-				}
+				if (state === "degraded") releaseScheduledVerifyRuntimeGate();
 			};
 			if (migrationBackupPending && migrationBackupPath !== null) {
 				migrationIntegrityGateActive = true;
@@ -3029,6 +3037,11 @@ async function main() {
 				const migrationVerifyGateOptions: Parameters<typeof runMigrationIntegrityVerifyGate>[0] = {
 					owner,
 					backupPath: migrationBackupPath,
+					supervisor: {
+						database: MEMORY_DB,
+						signal: migrationVerifierShutdown.signal,
+						onStart: releaseScheduledVerifyRuntimeGate,
+					},
 					databaseSizeBytes: currentDatabaseSizeBytes,
 					pruneBackup: () => releaseMigrationBackups(MEMORY_DB, migrationBackupPath),
 					publishStatus: publishMigrationVerifyStatus,

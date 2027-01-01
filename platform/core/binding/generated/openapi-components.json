@@ -12418,6 +12418,14 @@
         },
         "requestId": {
           "type": "string"
+        },
+        "verifierEpoch": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
       "required": [
@@ -12435,6 +12443,16 @@
       "properties": {
         "checkpoint": {
           "$ref": "#/components/schemas/IntegrityCheckpoint"
+        },
+        "verifier": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/MigrationVerifier"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -12588,6 +12606,16 @@
         },
         "status": {
           "$ref": "#/components/schemas/IntegrityCheckpointStatus"
+        },
+        "verification": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/MigrationVerifierResult"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -15444,6 +15472,58 @@
         "errors"
       ],
       "title": "MigrationResult",
+      "type": "object"
+    },
+    "MigrationVerifier": {
+      "additionalProperties": false,
+      "properties": {
+        "checkId": {
+          "type": "string"
+        },
+        "checkpointKey": {
+          "type": "string"
+        },
+        "ownerEpoch": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "schemaVersion": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "checkpointKey",
+        "checkId",
+        "schemaVersion",
+        "ownerEpoch"
+      ],
+      "title": "MigrationVerifier",
+      "type": "object"
+    },
+    "MigrationVerifierResult": {
+      "additionalProperties": false,
+      "properties": {
+        "check": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/IntegrityCheckResponse"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "verifier": {
+          "$ref": "#/components/schemas/MigrationVerifier"
+        }
+      },
+      "required": [
+        "verifier"
+      ],
+      "title": "MigrationVerifierResult",
       "type": "object"
     },
     "MigrationVerifyBody": {

@@ -679,6 +679,27 @@ impl Sqlite {
         })
     }
 
+    pub fn verify_migration_snapshot(
+        path: &str,
+        verifier: &signet_core::maintenance_contract::MigrationVerifier,
+        budget: &signet_core::maintenance_contract::MaintenanceBudget,
+    ) -> Result<signet_core::maintenance_contract::IntegrityCheckResponse> {
+        let mut conn = Self::open(path, false, true, false, false)?;
+        conn.db
+            .set_db_config(
+                rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+                true,
+            )
+            .map_err(sqlite_error)?;
+        conn.db
+            .pragma_update(None, "query_only", true)
+            .map_err(sqlite_error)?;
+        conn.register_search_functions()?;
+        signet_core::executor::run_read(&mut conn, |tx| {
+            signet_core::integrity_ops::migration_verify_scan(tx, verifier, budget)
+        })
+    }
+
     pub(crate) fn check_migration_compatibility(&mut self) -> Result<()> {
         let option = rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE;
         let previous = self.db.db_config(option).map_err(sqlite_error)?;

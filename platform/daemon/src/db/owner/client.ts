@@ -253,6 +253,7 @@ export interface DbOwnerClientOptions {
 	readonly sqlitePath?: string;
 	readonly startupTimeoutMs?: number;
 	readonly workerRole?: "generic" | "recall";
+	readonly onRetire?: () => Promise<void> | undefined;
 	readonly migrationControl?: MigrationControlBoundary;
 }
 
@@ -290,7 +291,7 @@ function resolveStartupTimeoutMs(options: DbOwnerClientOptions): number {
 	return timeoutMs;
 }
 
-function workerArguments(workerPath: string | undefined): readonly string[] {
+export function dbOwnerWorkerArguments(workerPath?: string): readonly string[] {
 	if (workerPath !== undefined) return [workerPath];
 	if (resolveEmbeddedWorkerPath("db-owner-worker") !== null) {
 		return [];
@@ -584,9 +585,11 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 		hardDeadlineTimers.clear();
 		const retired = child;
 		const retiredClose = activeChildClose;
+		const companionClose = options.onRetire?.();
 		child = null;
 		activeChildClose = null;
-		if (retiredClose !== null) retiredChildClose = retiredClose;
+		if (companionClose !== undefined) retiredChildClose = Promise.all([retiredClose, companionClose]).then(() => {});
+		else if (retiredClose !== null) retiredChildClose = retiredClose;
 		pid = null;
 		activeJobId = null;
 		input.reset();
@@ -782,6 +785,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 			return;
 		}
 		if (event.outcome === "failed" && event.error?.code === "STALE_EPOCH") {
+			if (!staleEpoch) void options.onRetire?.();
 			staleEpoch = true;
 			lastError = "another owner took over this workspace";
 		}
@@ -941,7 +945,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 				SIGNET_DB_OWNER_PARENT_PID: String(process.pid),
 			};
 			delete workerEnv.SIGNET_DAEMON_ENTRYPOINT;
-			const owner = spawn(process.execPath, workerArguments(options.workerPath), {
+			const owner = spawn(process.execPath, dbOwnerWorkerArguments(options.workerPath), {
 				env: workerEnv,
 				stdio: ["pipe", "pipe", "pipe"],
 			});
@@ -1390,6 +1394,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 		submit,
 		retireWrites() {
 			if (staleEpoch) return;
+			void options.onRetire?.();
 			staleEpoch = true;
 			lastError = "another owner took over this workspace";
 			if (child !== null) {

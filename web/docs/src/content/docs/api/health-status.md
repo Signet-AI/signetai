@@ -113,6 +113,7 @@ result:
 | `ownerState`, `ownerGeneration` | `dbOwner.state` and `dbOwner.generation`, or `null`. |
 | `ftsVerification` | `pending`, `complete`, or `unverifiable`. |
 | `incrementalProgress` | Incremental check progress, including `skippedObjects`, `scannedObjects`, and `unverifiedIndexes`, or `null`. |
+| `migrationVerification` | `running` while the automatic post-upgrade check is running outside the DB owner, otherwise omitted. It is not a passing verdict. |
 
 **`eventLoop`**
 

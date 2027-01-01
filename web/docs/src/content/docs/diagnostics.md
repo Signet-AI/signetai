@@ -78,7 +78,7 @@ When `databaseIntegrity.integrity` starts with `degraded:integrity-unverified`, 
 | `incrementalProgress.unverifiedIndexes` is not empty | Run [`POST /api/repair/integrity-check`](/api/operations/#post-apirepairintegrity-check) at a quiet time to check the whole database. |
 | Neither | The check is still running or stopped early. Look at `phase`, `incrementalProgress`, and the daemon log. |
 
-While the full check runs, other database work waits, up to 15 minutes on a large database. If the whole database passes, `clearedFindings` in the response names the tables it cleared.
+After an upgrade, the automatic check normally runs in a separate process so you can keep saving and recalling memories. Look for `databaseIntegrity.migrationVerification: "running"` in `/health`. The rollback backup stays until the check passes. If the first seven attempts cannot finish, the last attempt runs inside the database owner and can make other database work wait. This also applies to rollback-journal databases and full checks you start manually. For the manual check, `clearedFindings` names any findings a passing check cleared.
 
 If the check that runs after an upgrade finds corruption, the daemon blocks writes, and API requests that change data return 503. Restore the database from a verified backup.
 

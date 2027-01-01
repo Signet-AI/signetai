@@ -5,12 +5,13 @@ import { rm } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import {
-	incrementMigrationVerifyAttempt,
 	markMigrationVerifyTerminal,
 	MIGRATION_VERIFY_FAILED_STATUS,
 	MIGRATION_VERIFY_PARKED_STATUS,
 	readMigrationVerifyCheckpoint,
 	resolveParkedMigrationVerify,
+	settleMigrationVerifyAttempt,
+	startMigrationVerifyAttempt,
 	type MigrationVerifyCheckpoint,
 	type ParkedMigrationResolution,
 } from "./incremental";
@@ -23,6 +24,7 @@ import {
 	type IntegrityCheckStatus,
 } from "./integrity";
 import { MIGRATION_VERIFY_OPERATOR_COMMAND } from "./migration-verify-command";
+import { isCorruptionError, verifyWithHelper } from "./migration-verifier-process";
 import { runOwnerJob } from "../maintenance/maintenance";
 import { maintenanceOwnerRequest } from "../maintenance/core-operation";
 import { INTEGRITY_PRINCIPAL, committedFullIntegrityBudget, fullIntegrityBudget, integrityBudget } from "./incremental";
@@ -32,6 +34,7 @@ import {
 	type IntegrityCheckResponse,
 	type IntegrityFullCheckResponse,
 	type MaintenanceCommand,
+	type MigrationVerifier,
 	type OperationOutcome,
 } from "@signet/core-binding";
 
@@ -123,35 +126,6 @@ export function migrationVerifyAttemptDeadlineMs(databaseSizeBytes: number): num
 	);
 }
 
-type SqliteErrorCode = string | number;
-
-function sqliteErrorCode(error: unknown): SqliteErrorCode | undefined {
-	if (typeof error !== "object" || error === null) return undefined;
-	const record = error as Record<string, unknown>;
-	const value = record.sqliteCode ?? record.code;
-	return typeof value === "string" || typeof value === "number" ? value : undefined;
-}
-
-function isSqliteCorruptionCode(code: SqliteErrorCode): boolean {
-	if (typeof code === "number") return (code & 0xff) === 11 || (code & 0xff) === 26;
-	const normalized = code.toUpperCase();
-	return (
-		normalized === "11" ||
-		normalized === "26" ||
-		normalized.startsWith("SQLITE_CORRUPT") ||
-		normalized === "SQLITE_NOTADB"
-	);
-}
-
-function isCorruptionError(error: unknown): boolean {
-	const code = sqliteErrorCode(error);
-	if (code !== undefined) return isSqliteCorruptionCode(code);
-	const message = (error instanceof Error ? error.message : String(error)).toLowerCase();
-	return ["database disk image is malformed", "file is not a database", "database disk image malformed"].some(
-		(signature) => message.includes(signature),
-	);
-}
-
 async function integrityAttempt(
 	check: () => Promise<IntegrityCheckResponse>,
 ): Promise<Pick<MigrationVerifyResult, "phase" | "messages">> {
@@ -165,30 +139,35 @@ async function integrityAttempt(
 	}
 }
 
-export async function runMigrationIntegrityVerify(options: MigrationVerifyOptions): Promise<MigrationVerifyResult> {
+export async function runMigrationIntegrityVerify(
+	options: MigrationVerifyOptions,
+	scan?: () => Promise<IntegrityCheckResponse>,
+): Promise<MigrationVerifyResult> {
 	const attemptDeadlineMs = options.attemptDeadlineMs ?? MIGRATION_VERIFY_ATTEMPT_DEADLINE_MS;
 	const startedAt = Date.now();
 	let admitted = true;
-	const attempt = await integrityAttempt(() =>
-		runOwnerJob<IntegrityCheckResponse>(
-			options.owner,
-			maintenanceOwnerRequest({
-				op: "integrity.check",
-				payload: { principal: INTEGRITY_PRINCIPAL, mode: "full", budget: fullIntegrityBudget(attemptDeadlineMs) },
-			}),
-			"integrity.migration-verify.global",
-			"maintenance",
-			{
-				deadlineMs: attemptDeadlineMs,
-				estimatedWorkUnits: 64,
-				admission: "reject",
-				onOwnerJobSettled: options.onWorkerSettled,
-				onOwnerJobAdmissionFailure: (error): void => {
-					admitted = false;
-					options.onAdmissionFailure?.(error);
-				},
-			},
-		),
+	const attempt = await integrityAttempt(
+		scan ??
+			(() =>
+				runOwnerJob<IntegrityCheckResponse>(
+					options.owner,
+					maintenanceOwnerRequest({
+						op: "integrity.check",
+						payload: { principal: INTEGRITY_PRINCIPAL, mode: "full", budget: fullIntegrityBudget(attemptDeadlineMs) },
+					}),
+					"integrity.migration-verify.global",
+					"maintenance",
+					{
+						deadlineMs: attemptDeadlineMs,
+						estimatedWorkUnits: 64,
+						admission: "reject",
+						onOwnerJobSettled: options.onWorkerSettled,
+						onOwnerJobAdmissionFailure: (error): void => {
+							admitted = false;
+							options.onAdmissionFailure?.(error);
+						},
+					},
+				)),
 	);
 	const result: MigrationVerifyResult = {
 		...attempt,
@@ -211,6 +190,7 @@ export interface MigrationVerifyCheckpointStore {
 export interface MigrationVerifyGateOptions {
 	readonly owner: DbOwnerClient;
 	readonly backupPath: string;
+	readonly supervisor?: { readonly database: string; readonly signal: AbortSignal; readonly onStart: () => void };
 	readonly databaseSizeBytes?: number;
 	readonly checkpointStore?: MigrationVerifyCheckpointStore;
 	readonly runAttempt?: () => Promise<MigrationVerifyResult>;
@@ -251,8 +231,9 @@ function ownerCheckpointStore(owner: DbOwnerClient, backupPath: string): Migrati
 	const checkpointKey = migrationVerifyCheckpointKey(backupPath);
 	return {
 		read: () => readMigrationVerifyCheckpoint(owner, checkpointKey, MIGRATION_VERIFY_ATTEMPT_DEADLINE_MS),
-		incrementIncompleteAttempt: () =>
-			incrementMigrationVerifyAttempt(owner, checkpointKey, MIGRATION_VERIFY_ATTEMPT_DEADLINE_MS),
+		incrementIncompleteAttempt: async () =>
+			(await startMigrationVerifyAttempt(owner, checkpointKey, MIGRATION_VERIFY_ATTEMPT_DEADLINE_MS)).checkpoint
+				.attemptCount,
 		markTerminal: (status) =>
 			markMigrationVerifyTerminal(owner, status, checkpointKey, MIGRATION_VERIFY_ATTEMPT_DEADLINE_MS),
 	};
@@ -317,7 +298,7 @@ export async function runMigrationIntegrityVerifyGate(
 		return await verifyMigrationIntegrity(options);
 	} catch (error) {
 		if (!isCorruptionError(error)) throw error;
-		await recordMigrationVerifyFailure(options, async () => {}, {
+		await recordMigrationVerifyFailure(options, undefined, {
 			phase: "failed",
 			admitted: false,
 			messages: [error instanceof Error ? error.message : String(error)],
@@ -325,6 +306,49 @@ export async function runMigrationIntegrityVerifyGate(
 			attemptDeadlineMs: MIGRATION_VERIFY_ATTEMPT_DEADLINE_MS,
 		});
 		return { phase: "failed", attemptCount: 0, admitted: false, scheduled: false };
+	}
+}
+
+async function runSupervisedAttempt(
+	options: MigrationVerifyGateOptions,
+	supervisor: NonNullable<MigrationVerifyGateOptions["supervisor"]>,
+	verifier: MigrationVerifier,
+	attemptDeadlineMs: number,
+): Promise<{ result: MigrationVerifyResult; recordFailed?: () => Promise<void> }> {
+	let recordFailed: (() => Promise<void>) | undefined;
+	const settle = (
+		status: "running" | "complete" | typeof MIGRATION_VERIFY_FAILED_STATUS,
+		check?: IntegrityCheckResponse,
+	) =>
+		settleMigrationVerifyAttempt(
+			options.owner,
+			{ verifier, check },
+			status,
+			MIGRATION_VERIFY_ATTEMPT_DEADLINE_MS,
+			supervisor.signal,
+		);
+	try {
+		const result = await runMigrationIntegrityVerify({ owner: options.owner, attemptDeadlineMs }, async () => {
+			let check: IntegrityCheckResponse;
+			try {
+				check = await verifyWithHelper({
+					...supervisor,
+					owner: options.owner,
+					verifier,
+					budget: fullIntegrityBudget(attemptDeadlineMs),
+					log: options.log,
+				});
+			} catch (error) {
+				if (!isCorruptionError(error) && !supervisor.signal.aborted) await settle("running");
+				throw error;
+			}
+			if (check.ok) await settle("complete", check);
+			else recordFailed = () => settle(MIGRATION_VERIFY_FAILED_STATUS, check);
+			return check;
+		});
+		return { result, recordFailed };
+	} finally {
+		await options.onWorkerSettled?.();
 	}
 }
 
@@ -350,38 +374,74 @@ async function verifyMigrationIntegrity(options: MigrationVerifyGateOptions): Pr
 	if (checkpoint.status === "complete") {
 		await completeMigrationVerifyPass(
 			options,
-			async () => {},
+			undefined,
 			{ phase: "pass", admitted: false, messages: [], elapsedMs: 0, attemptDeadlineMs: 0 },
 			sweepBefore(checkpoint),
 		);
 		return { phase: "pass", attemptCount: checkpoint.attemptCount, admitted: false, scheduled: false };
 	}
 
-	options.publishStatus?.("degraded", ["degraded:integrity-unverified"]);
 	const attemptDeadlineMs = migrationVerifyAttemptDeadlineMs(options.databaseSizeBytes ?? 0);
-	const attemptCount = await store.incrementIncompleteAttempt();
+	const supervisor = options.supervisor;
+	const offOwner = supervisor !== undefined && checkpoint.attemptCount < MIGRATION_VERIFY_MAX_INCOMPLETE_ATTEMPTS - 1;
+	if (!offOwner) options.publishStatus?.("degraded", ["degraded:integrity-unverified"]);
+	supervisor?.signal.throwIfAborted();
+	const ownerEpoch = offOwner ? options.owner.health().coreEpoch : undefined;
+	if (offOwner && ownerEpoch === undefined) throw new Error("Migration verifier requires a live owner epoch");
+	const started =
+		ownerEpoch === undefined
+			? undefined
+			: await startMigrationVerifyAttempt(
+					options.owner,
+					migrationVerifyCheckpointKey(options.backupPath),
+					MIGRATION_VERIFY_ATTEMPT_DEADLINE_MS,
+					ownerEpoch,
+				);
+	const attemptCount = started?.checkpoint.attemptCount ?? (await store.incrementIncompleteAttempt());
+	const verifier = started?.verifier;
+	if (verifier == null && offOwner) options.publishStatus?.("degraded", ["degraded:integrity-unverified"]);
+	if (verifier != null) supervisor?.onStart();
 	const previousSweep = getDatabaseIntegrityStatus().incrementalProgress;
-	const result = await (
-		options.runAttempt ??
-		(() =>
-			runMigrationIntegrityVerify({
-				owner: options.owner,
-				attemptDeadlineMs,
-				onProgress: options.onProgress,
-				onWorkerSettled: options.onWorkerSettled,
-				onAdmissionFailure: options.onAdmissionFailure,
-			}))
-	)();
-	if (options.runAttempt !== undefined) await options.onProgress?.(result);
+	const supervised =
+		verifier != null && supervisor !== undefined
+			? await runSupervisedAttempt(options, supervisor, verifier, attemptDeadlineMs)
+			: undefined;
+	const result =
+		supervised?.result ??
+		(await (
+			options.runAttempt ??
+			(() =>
+				runMigrationIntegrityVerify({
+					owner: options.owner,
+					attemptDeadlineMs,
+					onWorkerSettled: options.onWorkerSettled,
+					onAdmissionFailure: options.onAdmissionFailure,
+				}))
+		)());
+	if (result.phase !== "failed") await options.onProgress?.(result);
 
 	if (result.phase === "pass") {
-		await completeMigrationVerifyPass(options, () => store.markTerminal("complete"), result, previousSweep);
+		await completeMigrationVerifyPass(
+			options,
+			supervised === undefined ? () => store.markTerminal("complete") : undefined,
+			result,
+			previousSweep,
+		);
 		return { phase: "pass", attemptCount, admitted: result.admitted, scheduled: false };
 	}
 	if (result.phase === "failed") {
-		await recordMigrationVerifyFailure(options, () => store.markTerminal(MIGRATION_VERIFY_FAILED_STATUS), result);
+		await recordMigrationVerifyFailure(
+			options,
+			supervised?.recordFailed ?? (() => store.markTerminal(MIGRATION_VERIFY_FAILED_STATUS)),
+			result,
+			supervisor !== undefined,
+		);
+		await options.onProgress?.(result);
 		return { phase: "failed", attemptCount, admitted: result.admitted, scheduled: false };
 	}
+	if (supervisor?.signal.aborted)
+		return { phase: "incomplete", attemptCount, admitted: result.admitted, scheduled: false };
+	if (verifier != null) options.publishStatus?.("degraded", ["degraded:integrity-unverified"]);
 
 	options.log?.("degraded:integrity-unverified", {
 		attemptCount,
@@ -439,12 +499,12 @@ const sweepBefore = ({ updatedAt }: MigrationVerifyCheckpoint): DatabaseIntegrit
 
 async function completeMigrationVerifyPass(
 	effects: MigrationVerifyOutcomeEffects,
-	recordComplete: () => Promise<unknown>,
+	recordComplete: (() => Promise<unknown>) | undefined,
 	result: MigrationVerifyResult,
 	previousSweep: DatabaseIntegrityProgress | null,
 ): Promise<void> {
 	await rm(migrationVerifyVerdictPath(effects.backupPath), { force: true });
-	await recordComplete();
+	await recordComplete?.();
 	try {
 		await effects.pruneBackup();
 	} catch (error) {
@@ -461,20 +521,21 @@ async function completeMigrationVerifyPass(
 
 async function recordMigrationVerifyFailure(
 	effects: MigrationVerifyOutcomeEffects,
-	recordFailed: () => Promise<unknown>,
+	recordFailed: (() => Promise<unknown>) | undefined,
 	result: MigrationVerifyResult,
+	retainFailureOnPersistenceError = false,
 ): Promise<boolean> {
 	effects.publishStatus?.("corrupt", result.messages);
+	effects.armWriteBlock?.();
 	const stored = writeMigrationVerifyTerminalVerdict(
 		effects.backupPath,
 		MIGRATION_VERIFY_FAILED_STATUS,
 		result.messages,
 		effects.log,
 	);
-	effects.armWriteBlock?.();
 	let persistenceError: unknown;
 	try {
-		await recordFailed();
+		await recordFailed?.();
 	} catch (error) {
 		persistenceError = error;
 		effects.log?.("Global integrity check failed; terminal checkpoint persistence rejected", {
@@ -482,7 +543,7 @@ async function recordMigrationVerifyFailure(
 			status: MIGRATION_VERIFY_FAILED_STATUS,
 		});
 	}
-	if (persistenceError !== undefined) throw persistenceError;
+	if (persistenceError !== undefined && !retainFailureOnPersistenceError) throw persistenceError;
 	effects.log?.("Global integrity check FAILED; rollback backup retained", {
 		messages: result.messages,
 		elapsedMs: result.elapsedMs,
@@ -783,9 +844,9 @@ export async function verifyParkedMigration(
 		attemptDeadlineMs,
 	};
 	let resultStored = true;
-	if (result.phase === "pass") await completeMigrationVerifyPass(effects, async () => {}, result, previousSweep);
+	if (result.phase === "pass") await completeMigrationVerifyPass(effects, undefined, result, previousSweep);
 	else if (result.phase === "failed")
-		resultStored = (await recordMigrationVerifyFailure(effects, async () => {}, result)) || !checksPending;
+		resultStored = (await recordMigrationVerifyFailure(effects, undefined, result)) || !checksPending;
 	else
 		runtime.log?.("Manual migration verification incomplete; checkpoint stays parked", {
 			messages,
