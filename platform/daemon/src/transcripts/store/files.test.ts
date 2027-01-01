@@ -18,6 +18,7 @@ import * as fs from "node:fs/promises";
 import { join } from "node:path";
 import { parse } from "yaml";
 import { redactTranscriptFileBatch, type TranscriptFileBatch, type TranscriptFileCheckpoint } from "./files";
+import { withTranscriptFileLock } from "./jsonl";
 
 const AGENT = "agent-a";
 const KEY = "target-session";
@@ -155,6 +156,25 @@ async function firstBatch(): Promise<{ readonly checkpoint: TranscriptFileCheckp
 	expect(result.checkpoint.ready).toBe(false);
 	return { checkpoint: result.checkpoint, expected: data.expected };
 }
+
+test("a partial rewrite reaches the disk without holding up captures", async () => {
+	writeFileSync(path, mixed().content);
+	const probe = await fs.open(path, "r");
+	const prototype: { sync(): Promise<void> } = Object.getPrototypeOf(probe);
+	await probe.close();
+	const sync = prototype.sync;
+	const captures: string[] = [];
+	const spy = spyOn(prototype, "sync").mockImplementation(async function (this: unknown) {
+		captures.push(await withTranscriptFileLock(path, () => "stored", { timeoutMs: 20 }).catch(() => "refused"));
+		await Reflect.apply(sync, this, []);
+	});
+	try {
+		expect((await step(null)).done).toBe(false);
+	} finally {
+		spy.mockRestore();
+	}
+	expect(captures).toEqual(["stored"]);
+});
 
 test("unrelated directory entries cannot exhaust the replacement budget", async () => {
 	writeFileSync(path, record(AGENT, KEY, 20, 1) + record(AGENT, "keep", 20, 2));
