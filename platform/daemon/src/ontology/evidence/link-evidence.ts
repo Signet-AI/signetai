@@ -1,5 +1,5 @@
 import { knowledgeReadDb } from "../graph/hygiene";
-import { localAllReadScope, type ReadScope } from "../../recall/scope/read-scope";
+import type { ReadScope } from "../../recall/scope/read-scope";
 import type { EntityDependency } from "@signet/core";
 import { graphRead } from "../graph/graph-read";
 import {
@@ -86,9 +86,9 @@ function linkEvidenceRefs(dependency: EntityDependency): OntologyEvidenceRef[] {
 
 export async function getOntologyLinkEvidence(
 	params: GetOntologyLinkEvidenceParams,
-	readScope?: ReadScope,
+	readScope: ReadScope,
 ): Promise<OntologyLinkEvidenceResult> {
-	const dependency = await graphRead(readScope ?? localAllReadScope({ kind: "own", agentId: params.agentId }), {
+	const dependency = await graphRead(readScope, {
 		op: "link",
 		id: params.id,
 	});

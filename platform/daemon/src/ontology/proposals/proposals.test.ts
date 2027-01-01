@@ -1,3 +1,4 @@
+import { localAllReadScope } from "@signet/core";
 import { rebuildCompartments } from "../../memory/classifications/classifications";
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { migrationAt } from "../../../../core/binding/test/migrations/fixture.ts";
@@ -81,6 +82,8 @@ function resolveTemporalRecall(
 ): ReturnType<typeof scopedResolveTemporalRecall> {
 	return scopedResolveTemporalRecall(withLocalReadScope(params), ...rest);
 }
+
+const own = (agentId: string) => localAllReadScope({ kind: "own", agentId });
 
 describe("ontology proposals", () => {
 	let dir = "";
@@ -2232,7 +2235,7 @@ describe("ontology proposals", () => {
 		).rejects.toThrow("Extraction produces proposals only; apply them explicitly");
 
 		expect((await listOntologyProposals(getDbAccessor(), { agentId: "ant" })).items).toHaveLength(0);
-		expect((await listEpistemicAssertions({ agentId: "ant", status: "all" })).items).toHaveLength(0);
+		expect((await listEpistemicAssertions({ agentId: "ant", status: "all" }, own("ant"))).items).toHaveLength(0);
 	});
 
 	it("mechanically extracts conservative proposals from plain transcript text", async () => {
@@ -2832,10 +2835,13 @@ describe("ontology proposals", () => {
 		const dependencyId = applied.result?.dependencyId;
 		expect(typeof dependencyId).toBe("string");
 
-		const evidence = await getOntologyLinkEvidence({
-			agentId: "ant",
-			id: dependencyId as string,
-		});
+		const evidence = await getOntologyLinkEvidence(
+			{
+				agentId: "ant",
+				id: dependencyId as string,
+			},
+			own("ant"),
+		);
 
 		expect(evidence.dependency.sourceKind).toBe("transcript");
 		expect(evidence.dependency.proposalId).toBe(proposal.id);

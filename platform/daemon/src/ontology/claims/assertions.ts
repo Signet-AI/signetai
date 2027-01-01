@@ -430,7 +430,7 @@ export function createEpistemicAssertionsInTx(
 
 export async function listEpistemicAssertions(
 	params: ListEpistemicAssertionsParams,
-	readScope?: ReadScope,
+	readScope: ReadScope,
 ): Promise<ListEpistemicAssertionsResult> {
 	const limit = Math.min(Math.max(params.limit ?? 50, 1), 200);
 	const offset = Math.max(params.offset ?? 0, 0);
@@ -444,7 +444,7 @@ export async function listEpistemicAssertions(
 			where.push("a.subject_entity_id = ?");
 			args.push(entityId);
 		} else if (trim(params.entity) !== null) {
-			const resolved = await graphRead(readScope ?? localAllReadScope({ kind: "own", agentId: params.agentId }), {
+			const resolved = await graphRead(readScope, {
 				op: "resolveEntity",
 				name: params.entity ?? "",
 			});
