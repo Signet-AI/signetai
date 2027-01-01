@@ -290,15 +290,21 @@ async function runDaemon(
 		SIGNET_HOST: "127.0.0.1",
 		SIGNET_BIND: "127.0.0.1",
 		SIGNET_DAEMON_ENTRYPOINT: "1",
+		SIGNET_DAEMON_URL: `http://127.0.0.1:${port}`,
 		SIGNET_TELEMETRY_OPTOUT: "1",
 	};
 	for (const name of ["HERMES_HOME", "CODEX_HOME", "SIGNET_LOG_FILE", "SIGNET_LOG_DIR"]) delete env[name];
 	let output = "";
-	const child = spawn(process.execPath, [join(import.meta.dir, "..", "..", "daemon.ts")], {
-		env,
-		detached: true,
-		stdio: ["ignore", "pipe", "pipe"],
-	});
+	const preload = process.env.SIGNET_TEST_BUN_PRELOAD;
+	const child = spawn(
+		process.execPath,
+		[...(preload ? ["--preload", preload] : []), join(import.meta.dir, "..", "..", "daemon.ts")],
+		{
+			env,
+			detached: true,
+			stdio: ["ignore", "pipe", "pipe"],
+		},
+	);
 	for (const stream of [child.stdout, child.stderr])
 		stream.on("data", (chunk: Buffer) => {
 			output += chunk.toString();
@@ -320,7 +326,8 @@ const QUIET_CONFIG =
 
 interface Health {
 	readonly pid: number;
-	readonly databaseIntegrity: { readonly state: string };
+	readonly dbOwner?: { readonly activeJobId: string | null; readonly activeWorkloadClass: string | null };
+	readonly databaseIntegrity: { readonly state: string; readonly migrationVerification?: string };
 }
 
 async function waitUntilReady(port: number, output: () => string): Promise<Health> {
@@ -353,6 +360,46 @@ test("one daemon start finishes the second update and takes writes at once (#278
 	expect(health.pid).toBe(daemon.pid);
 	expect(boundaries(database)).toEqual(["202", "203"]);
 }, 60_000);
+
+test("the owner answers requests during post-migration verification (#2732)", async () => {
+	const { workspace, database } = workspaceAt(203);
+	writeFileSync(join(workspace, "agent.yaml"), `configVersion: 11\n${QUIET_CONFIG}`);
+	expect(await start(database)).toBeNull();
+	change(
+		database,
+		`
+		CREATE TABLE verify_load(id INTEGER PRIMARY KEY, value TEXT NOT NULL);
+		WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n<1250000)
+		INSERT INTO verify_load SELECT n, printf('%0200x', n*15485863%32452843) FROM ids;
+		CREATE INDEX verify_load_value ON verify_load(value);
+	`,
+	);
+	const backup = pendingMigrationBackupPath(database);
+	if (backup === null) throw new Error("The update made no rollback copy");
+	const port = await reservePort();
+	const daemon = await runDaemon(workspace, port);
+	const url = `http://127.0.0.1:${port}`;
+	expect((await waitUntilReady(port, daemon.output)).pid).toBe(daemon.pid);
+	const deadline = Date.now() + 40_000;
+	let previous: string | null = null;
+	let running = false;
+	while (Date.now() < deadline && existsSync(backup)) {
+		const health: Health = await (await fetch(`${url}/health`, { signal: AbortSignal.timeout(2_000) })).json();
+		const active = health.dbOwner?.activeWorkloadClass === "maintenance" ? health.dbOwner.activeJobId : null;
+		if (health.databaseIntegrity.migrationVerification === "running" || (active !== null && active === previous)) {
+			running = true;
+			break;
+		}
+		previous = active;
+		await Bun.sleep(50);
+	}
+	if (!running) throw new Error(`Did not observe post-migration verification:\n${daemon.output()}`);
+	const response = await fetch(`${url}/api/agents`, { signal: AbortSignal.timeout(500) }).catch((error: unknown) => {
+		throw new Error("The owner did not answer during the full check", { cause: error });
+	});
+	expect(response.status).toBe(200);
+	expect(existsSync(backup)).toBe(true);
+}, 90_000);
 
 test("a daemon that cannot read the stored check state starts and reports it as unverified", async () => {
 	const { workspace, database } = workspaceAt(203);
