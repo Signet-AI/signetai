@@ -844,7 +844,7 @@ async function attributeReferences(
 		const rows = (await db
 			.prepare(
 				`SELECT source_kind, source_id, source_path FROM derived_memory_sources
-				 WHERE derived_memory_id = ? AND agent_id = ? ORDER BY created_at ASC LIMIT ?`,
+				 WHERE derived_memory_id = ? AND agent_id = ? ORDER BY created_at ASC LIMIT +?`,
 			)
 			.all(attribute.memoryId, attribute.agentId, MAX_PREMISE_LIMIT + 1)) as Array<{
 			readonly source_kind: string;
@@ -958,7 +958,7 @@ async function readAssertions(
 			 JOIN entities e ON e.id = a.subject_entity_id AND e.agent_id = a.agent_id
 			 WHERE a.agent_id = ? AND a.claim_attribute_id IN (${placeholders})
 			 ORDER BY a.asserted_at DESC, a.created_at DESC
-			 LIMIT ?`,
+			 LIMIT +?`,
 		)
 		.all(agentId, ...attributeIds, MAX_PREMISE_LIMIT)) as RawAssertionRow[];
 	return rows.map((row) => {
@@ -1044,7 +1044,7 @@ async function readReverse(
 				   AND COALESCE(m.is_deleted, 0) = 0 AND m.visibility != 'archived' AND m.scope IS NULL
 				   AND (? IS NULL OR m.project = ?)
 				 ORDER BY m.updated_at DESC, m.id ASC
-				 LIMIT ?`,
+				 LIMIT +?`,
 			)
 			.all(
 				params.agentId,
