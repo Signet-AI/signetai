@@ -32,7 +32,14 @@ import {
 	settleMigrationVerifyAttempt,
 	startMigrationVerifyAttempt,
 } from "./incremental";
-import { migrationVerifyCheckpointKey, runMigrationIntegrityVerifyGate } from "./migration-verify";
+import {
+	MIGRATION_VERIFY_ATTEMPT_DEADLINE_MS,
+	MIGRATION_VERIFY_FAILED_STATUS,
+	MIGRATION_VERIFY_MAX_INCOMPLETE_ATTEMPTS,
+	migrationVerifyCheckpointKey,
+	readMigrationVerifySidecarStatus,
+	runMigrationIntegrityVerifyGate,
+} from "./migration-verify";
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
@@ -293,6 +300,7 @@ describe("an earlier rollback copy that was not checked (#2783)", () => {
 async function runDaemon(
 	workspace: string,
 	port: number,
+	preload?: string,
 ): Promise<{ readonly output: () => string; readonly exited: Promise<number | null>; readonly pid: number }> {
 	const env: NodeJS.ProcessEnv = {
 		...process.env,
@@ -307,6 +315,7 @@ async function runDaemon(
 		SIGNET_TELEMETRY_OPTOUT: "1",
 	};
 	for (const name of ["HERMES_HOME", "CODEX_HOME", "SIGNET_LOG_FILE", "SIGNET_LOG_DIR"]) delete env[name];
+	if (preload !== undefined) env.BUN_OPTIONS = `${env.BUN_OPTIONS ?? ""} --preload=${preload}`.trim();
 	let output = "";
 	const child = spawn(process.execPath, [join(import.meta.dir, "..", "..", "daemon.ts")], {
 		env,
@@ -426,6 +435,162 @@ async function waitForCondition<Value>(get: () => Value | undefined, message: ()
 	}
 	throw new Error(message());
 }
+
+const seedViolation = (database: string): void =>
+	change(
+		database,
+		"CREATE TABLE verifier_check(value INTEGER CHECK (value > 0)); PRAGMA ignore_check_constraints=ON; INSERT INTO verifier_check VALUES(-1)",
+	);
+
+function schemaCookie(database: string): unknown {
+	const db = openConnection(database, { networkFilesystem: false, now: new Date().toISOString(), readonly: true });
+	try {
+		return db.prepare("PRAGMA schema_version").get();
+	} finally {
+		db.close();
+	}
+}
+
+test.each([false, true])(
+	"a save during verification preserves the verdict (damaged: %s)",
+	async (damaged) => {
+		const { workspace, database } = workspaceAt(203);
+		writeFileSync(join(workspace, "agent.yaml"), `configVersion: 11\n${QUIET_CONFIG}`);
+		expect(await start(database)).toBeNull();
+		const backup = pendingMigrationBackupPath(database);
+		if (backup === null) throw new Error("The update made no rollback copy");
+		if (damaged) seedViolation(database);
+		const entered = join(workspace, "verifier-entered");
+		const proceed = join(workspace, "verifier-proceed");
+		const preload = join(workspace, "wait-for-save.ts");
+		writeFileSync(
+			preload,
+			`import { existsSync, writeFileSync } from "node:fs";
+if (process.env.SIGNET_MIGRATION_VERIFIER_DB) {
+	writeFileSync(${JSON.stringify(entered)}, "");
+	while (!existsSync(${JSON.stringify(proceed)})) await Bun.sleep(10);
+}`,
+		);
+		const port = await reservePort();
+		const daemon = await runDaemon(workspace, port, preload);
+		expect((await waitUntilReady(port, daemon.output)).pid).toBe(daemon.pid);
+		await waitForCondition(() => (existsSync(entered) ? true : undefined), daemon.output);
+		const before = schemaCookie(database);
+		const url = `http://127.0.0.1:${port}`;
+		const remember = (content: string) =>
+			fetch(`${url}/api/memory/remember`, {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ content, project: join(workspace, "new-project") }),
+				signal: AbortSignal.timeout(5_000),
+			});
+		expect((await remember("New project notes during upgrade verification")).status).toBe(200);
+		expect(schemaCookie(database)).not.toEqual(before);
+		writeFileSync(proceed, "");
+		const verdict = await waitForCondition(
+			() =>
+				/Global integrity check (passed;|FAILED;)|Migration integrity verify incomplete;/.exec(daemon.output())?.[0],
+			daemon.output,
+		);
+		if (damaged) {
+			const health: Health = await (await fetch(`${url}/health`)).json();
+			expect(health.databaseIntegrity.state).toBe("corrupt");
+			expect((await remember("Do not save after an integrity failure")).status).toBe(503);
+			expect(existsSync(backup)).toBe(true);
+		} else {
+			expect(verdict).toBe("Global integrity check passed;");
+			expect(existsSync(backup)).toBe(false);
+		}
+		expect(checkpoint(database, migrationVerifyCheckpointKey(backup))).toEqual({
+			status: damaged ? MIGRATION_VERIFY_FAILED_STATUS : "complete",
+			attempt_count: 1,
+		});
+	},
+	90_000,
+);
+
+test("a failed commit of a damaged verdict leaves writes blocked", async () => {
+	const { database, copy } = workspaceAt(LATEST_SCHEMA_VERSION);
+	seedViolation(database);
+	change(
+		database,
+		`CREATE TRIGGER reject_failed_verdict BEFORE UPDATE ON db_integrity_checkpoints
+WHEN NEW.status = '${MIGRATION_VERIFY_FAILED_STATUS}' BEGIN SELECT RAISE(ABORT, 'verdict commit refused'); END`,
+	);
+	let blocked = false;
+	const published: string[] = [];
+	let failure: unknown;
+	expect(
+		await start(database, async (owner) => {
+			try {
+				const result = await runMigrationIntegrityVerifyGate({
+					owner,
+					backupPath: copy,
+					supervisor: { database, signal: new AbortController().signal, onStart: () => {} },
+					pruneBackup: () => {
+						throw new Error("Must retain the rollback copy");
+					},
+					publishStatus: (status) => published.push(status),
+					armWriteBlock: () => {
+						blocked = true;
+						owner.setWriteBlocked(true);
+					},
+				});
+				failure = result.phase;
+			} catch (error) {
+				failure = error instanceof Error ? error.message : String(error);
+			}
+		}),
+	).toBeNull();
+	expect(published.at(-1)).toBe("corrupt");
+	expect(blocked).toBe(true);
+	expect(failure).toMatch(/failed|verdict commit refused/);
+	expect(readMigrationVerifySidecarStatus(copy)).toBe(MIGRATION_VERIFY_FAILED_STATUS);
+	expect(checkpoint(database, migrationVerifyCheckpointKey(copy))).toEqual({ status: "running", attempt_count: 1 });
+}, 60_000);
+
+test("the eighth migration check runs inside the owner", async () => {
+	const { database, copy } = workspaceAt(LATEST_SCHEMA_VERSION);
+	const key = migrationVerifyCheckpointKey(copy);
+	const before = MIGRATION_VERIFY_MAX_INCOMPLETE_ATTEMPTS - 2;
+	change(
+		database,
+		`INSERT INTO db_integrity_checkpoints(checkpoint_key, status, attempt_count, updated_at)
+VALUES('${key}', 'running', ${before}, '2026-01-01')`,
+	);
+	let launchedHelper = false;
+	let pruned = false;
+	expect(
+		await start(database, async (owner) => {
+			const epoch = owner.health().coreEpoch;
+			if (epoch === undefined) throw new Error("Missing owner epoch");
+			const previous = await startMigrationVerifyAttempt(owner, key, MIGRATION_VERIFY_ATTEMPT_DEADLINE_MS, epoch);
+			expect(previous.verifier).toBeDefined();
+			await expect(
+				runMigrationIntegrityVerifyGate({
+					owner,
+					backupPath: copy,
+					supervisor: {
+						database,
+						signal: new AbortController().signal,
+						onStart: () => {
+							launchedHelper = true;
+						},
+					},
+					pruneBackup: () => {
+						pruned = true;
+					},
+				}),
+			).resolves.toMatchObject({ phase: "pass", attemptCount: MIGRATION_VERIFY_MAX_INCOMPLETE_ATTEMPTS });
+		}),
+	).toBeNull();
+	expect(launchedHelper).toBe(false);
+	expect(pruned).toBe(true);
+	expect(checkpoint(database, key)).toEqual({
+		status: "complete",
+		attempt_count: MIGRATION_VERIFY_MAX_INCOMPLETE_ATTEMPTS,
+	});
+}, 60_000);
 
 function processStopped(pid: number): boolean {
 	try {
