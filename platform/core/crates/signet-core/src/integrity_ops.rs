@@ -252,7 +252,6 @@ fn require_live_verifier(
         || !matches!(cp.status, IntegrityCheckpointStatus::Running)
         || cp.cursor != verifier_cursor(verifier.owner_epoch, &verifier.check_id)
         || cp.schema_version != i64::from(verifier.schema_version)
-        || tx.schema_version()? != cp.schema_version
         || number(&epoch, "epoch")? != verifier.owner_epoch
     {
         return Err(Error::Conflict(
@@ -291,10 +290,7 @@ pub fn checkpoint_terminal(
     if let Some(verification) = &request.verification {
         require_live_verifier(tx, &verification.verifier, &cp)?;
         let verdict = match &verification.check {
-            Some(check)
-                if matches!(check.phase, IntegrityPhase::Complete)
-                    && check.schema_version == verification.verifier.schema_version =>
-            {
+            Some(check) if matches!(check.phase, IntegrityPhase::Complete) => {
                 if check.ok {
                     IntegrityCheckpointStatus::Complete
                 } else {

@@ -25,36 +25,42 @@ export function stopMigrationVerifier(reason = "Daemon is shutting down"): Promi
 }
 
 function checkedResponse(value: unknown, ticket: MigrationVerifier): IntegrityCheckResponse {
+	if (typeof value !== "object" || value === null || !("verifier" in value) || !("check" in value))
+		throw new Error("Invalid migration verifier output");
+	const { verifier, check } = value;
 	if (
-		typeof value !== "object" ||
-		value === null ||
-		!("checkId" in value) ||
-		value.checkId !== ticket.checkId ||
-		!("checkpointKey" in value) ||
-		value.checkpointKey !== ticket.checkpointKey ||
-		!("ownerEpoch" in value) ||
-		value.ownerEpoch !== ticket.ownerEpoch ||
-		!("schemaVersion" in value) ||
-		value.schemaVersion !== ticket.schemaVersion ||
-		!("phase" in value) ||
-		value.phase !== "complete" ||
-		!("ok" in value) ||
-		typeof value.ok !== "boolean" ||
-		!("checked" in value) ||
-		typeof value.checked !== "number" ||
-		!Number.isSafeInteger(value.checked) ||
-		value.checked <= 0 ||
-		!("messages" in value) ||
-		!Array.isArray(value.messages) ||
-		!value.messages.every((item: unknown) => typeof item === "string")
+		typeof verifier !== "object" ||
+		verifier === null ||
+		Object.entries(ticket).some(([key, expected]) => Reflect.get(verifier, key) !== expected)
+	)
+		throw new Error("Invalid migration verifier ticket");
+	if (
+		typeof check !== "object" ||
+		check === null ||
+		!("phase" in check) ||
+		check.phase !== "complete" ||
+		!("ok" in check) ||
+		typeof check.ok !== "boolean" ||
+		!("checked" in check) ||
+		typeof check.checked !== "number" ||
+		!Number.isSafeInteger(check.checked) ||
+		check.checked <= 0 ||
+		!("schemaVersion" in check) ||
+		typeof check.schemaVersion !== "number" ||
+		!Number.isInteger(check.schemaVersion) ||
+		check.schemaVersion < 0 ||
+		check.schemaVersion > 0xffffffff ||
+		!("messages" in check) ||
+		!Array.isArray(check.messages) ||
+		!check.messages.every((item: unknown) => typeof item === "string")
 	)
 		throw new Error("Invalid or incomplete migration verifier output");
 	return {
-		schemaVersion: ticket.schemaVersion,
-		phase: value.phase,
-		ok: value.ok,
-		checked: value.checked,
-		messages: value.messages,
+		schemaVersion: check.schemaVersion,
+		phase: check.phase,
+		ok: check.ok,
+		checked: check.checked,
+		messages: check.messages,
 	};
 }
 
@@ -65,9 +71,9 @@ export async function runMigrationVerifierWorker(): Promise<void> {
 	try {
 		const path = process.env.SIGNET_MIGRATION_VERIFIER_DB;
 		if (path === undefined) throw new Error("Migration verifier database is missing");
-		const { verifier, check } = await verifyMigrationSnapshot(path, process.env.SIGNET_MIGRATION_VERIFIER ?? "");
+		const result = await verifyMigrationSnapshot(path, process.env.SIGNET_MIGRATION_VERIFIER ?? "");
 		await new Promise<void>((resolve, reject) => {
-			process.stdout.write(JSON.stringify({ ...verifier, ...check }), (error) => (error ? reject(error) : resolve()));
+			process.stdout.write(JSON.stringify(result), (error) => (error ? reject(error) : resolve()));
 		});
 		process.exit(0);
 	} catch (error) {
