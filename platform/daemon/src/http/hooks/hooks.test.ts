@@ -984,6 +984,7 @@ describe("handleSessionStart", () => {
 		await handleSessionStart({ author: { userId: null, credential: "local" }, harness: "codex", sessionKey });
 		await handleSessionEnd(
 			{
+				principal: localPrincipal(),
 				author: { userId: null, credential: "local" },
 				harness: "codex",
 				sessionKey,
@@ -1606,6 +1607,7 @@ memory:
 		]);
 		await handleSessionEnd(
 			{
+				principal: localPrincipal(),
 				author: { userId: null, credential: "local" },
 				harness: "test",
 				agentId: "agent-a",
@@ -1615,6 +1617,7 @@ memory:
 		);
 		await handleSessionEnd(
 			{
+				principal: localPrincipal(),
 				author: { userId: null, credential: "local" },
 				harness: "test",
 				agentId: "agent-b",
@@ -2676,6 +2679,7 @@ describe("handleSessionEnd", () => {
 	test.serial("skips on reason=clear", async () => {
 		const result = await handleSessionEnd(
 			{
+				principal: localPrincipal(),
 				author: { userId: null, credential: "local" },
 				harness: "test",
 				reason: "clear",
@@ -3578,6 +3582,7 @@ memory:
 		try {
 			await handleSessionEnd(
 				{
+					principal: localPrincipal(),
 					author: { userId: null, credential: "local" },
 					harness: "test",
 					sessionKey: "sess-clear-a",
@@ -3587,6 +3592,7 @@ memory:
 			);
 			await handleSessionEnd(
 				{
+					principal: localPrincipal(),
 					author: { userId: null, credential: "local" },
 					harness: "test",
 					sessionKey: "sess-clear-a",
@@ -3612,6 +3618,7 @@ memory:
 
 			await handleSessionEnd(
 				{
+					principal: localPrincipal(),
 					author: { userId: null, credential: "local" },
 					harness: "test",
 					sessionKey: "sess-clear-a",

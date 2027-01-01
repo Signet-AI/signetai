@@ -997,7 +997,6 @@ inference:
 			const app = await makeApp();
 			const state = await import("./http/routes/state.js");
 			const { createAuthMiddleware, createToken } = await import("./auth");
-			const { getDbAccessor } = await import("./db/owner/accessor");
 			const { recordMemorySearchTelemetry } = await import("./telemetry/search/memory-search");
 			const { registerTelemetryRoutes } = await import("./http/routes/telemetry-routes");
 			const secret = state.authSecret;
@@ -1014,7 +1013,8 @@ inference:
 					timings: { totalMs: 1, stages: [] },
 				},
 			};
-			await recordMemorySearchTelemetry(getDbAccessor(), {
+			await recordMemorySearchTelemetry({
+				principal: { kind: "local" },
 				route: "GET /api/memory/search",
 				agentId: "telemetry-agent-a",
 				sessionKey: "telemetry-session-a",
@@ -1027,7 +1027,8 @@ inference:
 				response,
 				retentionDays: 90,
 			});
-			await recordMemorySearchTelemetry(getDbAccessor(), {
+			await recordMemorySearchTelemetry({
+				principal: { kind: "local" },
 				route: "GET /api/memory/search",
 				agentId: "telemetry-agent-b",
 				sessionKey: "telemetry-session-b",

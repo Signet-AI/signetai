@@ -73,6 +73,48 @@ export function memoryFixtures({ handle, now }: Context): Fixtures {
 			payload({ op: "lineage.trackFts", input: { memoryIds: [lineageMemory] } }, local, sessionTarget),
 		"lineage.sessionFeedback": () =>
 			payload({ op: "lineage.sessionFeedback", input: { feedback: { [lineageMemory]: 0.5 } } }, local, sessionTarget),
+		"recall.claim": () =>
+			payload({
+				op: "recall.claim",
+				input: {
+					reader: {
+						principal: local.principal,
+						now,
+						requestedReach: { kind: "own", agentId: scope.agentId },
+						projects: null,
+					},
+					sessionKey: "ordering-recall",
+					items: [{ id: lineageMemory }],
+					surface: "test",
+					mode: "direct",
+					includeRecalled: false,
+				},
+			}),
+		"recall.advanceEpoch": () =>
+			payload({
+				op: "recall.advanceEpoch",
+				input: { sessionKey: "ordering-recall", reason: "test", sourceRef: null },
+			}),
+		"recall.recordSearchObservation": () =>
+			payload({
+				op: "recall.recordSearchObservation",
+				input: {
+					route: "test",
+					sessionKey: null,
+					project: null,
+					query: "ordering",
+					keywordQuery: null,
+					filtersJson: "{}",
+					method: "hybrid",
+					topScore: 0.5,
+					noHits: false,
+					durationMs: 1,
+					timingsJson: "{}",
+					resultsJson: "[]",
+					results: [{ id: lineageMemory }],
+					cutoff: "2000-01-01T00:00:00.000Z",
+				},
+			}),
 		"memory.commitCompaction": () =>
 			payload(
 				{

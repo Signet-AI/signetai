@@ -93,7 +93,8 @@ describe("memory search telemetry", () => {
 	}
 
 	it("stores query text, filters, timings, and result snapshots for QA", async () => {
-		await recordMemorySearchTelemetry(getDbAccessor(), {
+		await recordMemorySearchTelemetry({
+			principal: { kind: "local" },
 			route: "POST /api/memory/recall",
 			agentId: "ant",
 			sessionKey: "sess-1",
@@ -130,7 +131,8 @@ describe("memory search telemetry", () => {
 			const compartment = compartmentForWrite(db, { agentId: "ant", memoryId: "mem-1" });
 			db.prepare("UPDATE memories SET compartment_id=? WHERE id='mem-1'").run(compartment);
 		});
-		await recordMemorySearchTelemetry(getDbAccessor(), {
+		await recordMemorySearchTelemetry({
+			principal: { kind: "local" },
 			route: "test",
 			agentId: "ant",
 			sessionKey: null,
@@ -154,7 +156,8 @@ describe("memory search telemetry", () => {
 			const source = response();
 			const result = source.results[0];
 			if (!result) throw new Error("missing test result");
-			await recordMemorySearchTelemetry(getDbAccessor(), {
+			await recordMemorySearchTelemetry({
+				principal: { kind: "local" },
 				route: "test",
 				agentId: "ant",
 				sessionKey: null,
@@ -187,7 +190,8 @@ describe("memory search telemetry", () => {
 			},
 		};
 
-		await recordMemorySearchTelemetry(getDbAccessor(), {
+		await recordMemorySearchTelemetry({
+			principal: { kind: "local" },
 			route: "GET /api/memory/search",
 			agentId: "ant",
 			sessionKey: null,
@@ -229,7 +233,8 @@ describe("memory search telemetry", () => {
 		}
 		async function record(ids: readonly string[], sessionKey: string | null = "sess-1"): Promise<void> {
 			const base = response();
-			await recordMemorySearchTelemetry(getDbAccessor(), {
+			await recordMemorySearchTelemetry({
+				principal: { kind: "local" },
 				route: "POST /api/memory/recall",
 				agentId: "ant",
 				sessionKey,
@@ -263,7 +268,8 @@ describe("memory search telemetry", () => {
 				).run(hr);
 			});
 			const base = response();
-			await recordMemorySearchTelemetry(getDbAccessor(), {
+			await recordMemorySearchTelemetry({
+				principal: { kind: "local" },
 				route: "constructed-probe",
 				agentId: "ant",
 				sessionKey: null,
@@ -289,7 +295,8 @@ describe("memory search telemetry", () => {
 		it("retains the labels of summary inputs trimmed from the returned results", async () => {
 			const { hr } = seed();
 			const base = response();
-			await recordMemorySearchTelemetry(getDbAccessor(), {
+			await recordMemorySearchTelemetry({
+				principal: { kind: "local" },
 				route: "summary-probe",
 				agentId: "ant",
 				sessionKey: null,
