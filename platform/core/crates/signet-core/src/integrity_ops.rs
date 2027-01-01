@@ -217,7 +217,7 @@ pub fn checkpoint_attempt(
         if text(&mode, "journal_mode")? == "wal" {
             let schema_version = u32::try_from(tx.schema_version()?)
                 .map_err(|_| Error::Invalid("Invalid schema version".into()))?;
-            cp.cursor = format!("verifier:{}", request.request_id);
+            cp.cursor = verifier_cursor(owner_epoch, &request.request_id);
             cp.schema_version = schema_version.into();
             Some(MigrationVerifier {
                 checkpoint_key: request.checkpoint_key.clone(),
@@ -238,6 +238,10 @@ pub fn checkpoint_attempt(
     })
 }
 
+fn verifier_cursor(owner_epoch: u64, check_id: &str) -> String {
+    format!("verifier:{owner_epoch}:{check_id}")
+}
+
 fn require_live_verifier(
     tx: &mut Tx<'_>,
     verifier: &MigrationVerifier,
@@ -246,7 +250,7 @@ fn require_live_verifier(
     let epoch = tx.query("SELECT epoch FROM core_owner WHERE id=1", Params::None)?;
     if cp.checkpoint_key != verifier.checkpoint_key
         || !matches!(cp.status, IntegrityCheckpointStatus::Running)
-        || cp.cursor.strip_prefix("verifier:") != Some(verifier.check_id.as_str())
+        || cp.cursor != verifier_cursor(verifier.owner_epoch, &verifier.check_id)
         || cp.schema_version != i64::from(verifier.schema_version)
         || tx.schema_version()? != cp.schema_version
         || number(&epoch, "epoch")? != verifier.owner_epoch
