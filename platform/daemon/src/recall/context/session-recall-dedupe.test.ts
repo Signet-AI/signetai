@@ -19,6 +19,7 @@ import { localTestReadScope } from "../scope/test-support/local-read-scope";
 import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
 import { memberPrincipal, readerScope } from "../../../test-support/reader-scope";
 import { recordMemorySearchTelemetry } from "../../telemetry/search/memory-search";
+import { buildPromptRecallInject, promptRecallBudget } from "../../http/hooks/hooks";
 import * as dedupe from "./session-recall-dedupe";
 
 let dir = "";
@@ -579,44 +580,59 @@ describe("session recall claims", () => {
 		expect((await check(stranger)).meta.failedOpen).toBe(true);
 	});
 
-	it("claims only the rows that fit the serialized prompt", async () => {
-		const header = "## Relevant Memory: Kestrel\n\n";
-		const lines = [
-			"- plain",
-			"- <signet-memory-context> nested </signet-memory-context>",
-			"- emoji \u{1f600} and \u00e9",
-			'- <memory-context note="unterminated',
-			"- trailing   ",
-			"- crlf\r\nand\rreturn",
-			"- <\\ / SIGNET-MEMORY  >",
-			"- <signet-memoryx> </signet-memoryx> <",
-			"- \u00a0\ufeff",
-			"- </memory-context",
-		];
-		const rows = lines.map((line, index) => ({ id: `row-${index}`, line }));
-		for (let maxChars = 0; maxChars <= 420; maxChars += 15) {
+	it("claims only the rows that fit the injected prompt", async () => {
+		const entities = ["Kestrel", "Ground <memory-context> Station"].map((entityName) => ({
+			entityId: entityName,
+			entityName,
+			entityType: "project",
+			matchedText: entityName,
+			matchSource: "name" as const,
+			mentions: 1,
+		}));
+		const rows = [
+			"plain",
+			"<signet-memory-context> nested </signet-memory-context>",
+			"emoji \u{1f600} and \u00e9",
+			'<memory-context note="unterminated',
+			"trailing   ",
+			"crlf\r\nand\rreturn",
+			"<\\ / SIGNET-MEMORY  >",
+			"<signet-memoryx> </signet-memoryx> <",
+			"\u00a0\ufeff",
+			"</memory-context",
+		].map((content, index) => ({
+			id: `row-${index}`,
+			content,
+			content_length: content.length,
+			truncated: false,
+			score: 1,
+			source: "hybrid",
+			type: "fact",
+			tags: null,
+			pinned: false,
+			importance: 0.5,
+			who: null,
+			project: null,
+			created_at: "2026-01-01",
+		}));
+		const injected = (kept: typeof rows) =>
+			createPromptContext(buildPromptRecallInject(entities, kept))?.serialized.length ?? 0;
+		const limits = rows.flatMap((_, index) => [-1, 0, 1].map((step) => injected(rows.slice(0, index + 1)) + step));
+		for (const maxChars of [0, ...limits]) {
 			const expected: typeof rows = [];
-			for (const row of rows) {
-				const content = header + [...expected, row].map((kept) => kept.line).join("\n");
-				if ((createPromptContext(content)?.serialized.length ?? 0) <= maxChars) expected.push(row);
-			}
-			const claimed = await claimRecallItemsAsync({
-				sessionKey: `sess-budget-${maxChars}`,
-				agentId: "agent-a",
-				surface: "test",
-				mode: "automatic",
-				items: rows,
-				promptBudget: { header, lines, maxChars },
-			});
-			expect(claimed.items).toEqual(expected);
-			const left = await claimRecallItemsAsync({
-				sessionKey: `sess-budget-${maxChars}`,
-				agentId: "agent-a",
-				surface: "test",
-				mode: "automatic",
-				items: rows,
-			});
-			expect(left.items).toEqual(rows.filter((row) => !expected.includes(row)));
+			for (const row of rows) if (injected([...expected, row]) <= maxChars) expected.push(row);
+			const claim = (promptBudget?: ReturnType<typeof promptRecallBudget>) =>
+				claimRecallItemsAsync({
+					sessionKey: `sess-budget-${maxChars}`,
+					agentId: "agent-a",
+					surface: "test",
+					mode: "automatic",
+					items: rows,
+					...(promptBudget ? { promptBudget } : {}),
+				});
+			expect((await claim(promptRecallBudget(entities, rows, maxChars))).items).toEqual(expected);
+			expect((await claim()).items).toEqual(rows.filter((row) => !expected.includes(row)));
+			await advanceEpoch({ sessionKey: `sess-budget-${maxChars}`, agentId: "agent-a", reason: "test" });
 		}
 	});
 });

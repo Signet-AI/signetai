@@ -1,4 +1,4 @@
-import type { IsolationPrincipal } from "@signet/core-binding";
+import type { IsolationPrincipal, RecallPromptBudget } from "@signet/core-binding";
 import { isolationPrincipal, type Principal } from "../../auth/principal";
 import { isCredentialRefusal } from "../../auth/write-destination";
 import {
@@ -1907,11 +1907,7 @@ async function submitUserPrompt(
 						surface: PROMPT_RECALL_SURFACE,
 						mode: "automatic",
 						items: recall.results,
-						promptBudget: {
-							header: promptRecallHeader(recall.entities),
-							lines: recall.results.map(promptRecallLine),
-							maxChars: submitCfg.maxInjectChars,
-						},
+						promptBudget: promptRecallBudget(recall.entities, recall.results, submitCfg.maxInjectChars),
 						signal: controller.signal,
 						deadlineAt,
 					})
@@ -2103,7 +2099,15 @@ function promptRecallLine(row: RecallResult): string {
 	return `- ${redactCredentials(row.content)} (${row.id})`;
 }
 
-function buildPromptRecallInject(entities: readonly PromptEntityMatch[], rows: readonly RecallResult[]): string {
+export function promptRecallBudget(
+	entities: readonly PromptEntityMatch[],
+	rows: readonly RecallResult[],
+	maxChars: number,
+): RecallPromptBudget {
+	return { header: promptRecallHeader(entities), lines: rows.map(promptRecallLine), maxChars };
+}
+
+export function buildPromptRecallInject(entities: readonly PromptEntityMatch[], rows: readonly RecallResult[]): string {
 	return `${promptRecallHeader(entities)}${rows.map(promptRecallLine).join("\n")}\n`;
 }
 
