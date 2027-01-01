@@ -6,12 +6,15 @@ use crate::domain_types::{
 use crate::executor::{Tx, WriteResult};
 use crate::isolation_admission::{CompartmentWriteScope, classifications_for_write_in_tx};
 use crate::isolation_authorization::{
-    Authority, require_agent_in_tx, require_permission, require_principal_in_tx, require_project,
+    Authority, owns_archived_agent_in_tx, require_agent_in_tx, require_permission,
+    require_principal_in_tx, require_project,
 };
 use crate::isolation_contract::{
     IsolationErrorCode, IsolationPermission, IsolationPrincipal, RequestedReach,
 };
-use crate::isolation_scope::{Compartments, ReadScope, require_reach, resolve_scope_in_tx};
+use crate::isolation_scope::{
+    Compartments, ReadScope, reached_scope_in_tx, require_reach, resolve_scope_in_tx,
+};
 use crate::{Error, Params, Result, Rows, Value};
 use std::cell::RefCell;
 
@@ -980,13 +983,18 @@ fn authorize_write(
                         | DomainOperation::FailAgentPurge
                         | DomainOperation::PurgeAuthoredMemoryPage
                 ) {
-                    if policy == DomainPolicy::Delivery {
-                        let agent_id = scope.agent_id.clone();
-                        require_reach(tx, &authority, &RequestedReach::Own { agent_id })?;
-                    } else {
+                    if op == DomainOperation::AdvanceRecallEpoch {
+                        require_writable_agent_in_tx(tx, scope)?;
                         require_agent_in_tx(tx, &authority, &scope.agent_id)?;
+                    } else {
+                        if policy == DomainPolicy::Delivery {
+                            let agent_id = scope.agent_id.clone();
+                            require_reach(tx, &authority, &RequestedReach::Own { agent_id })?;
+                        } else {
+                            require_agent_in_tx(tx, &authority, &scope.agent_id)?;
+                        }
+                        require_writable_agent_in_tx(tx, scope)?;
                     }
-                    require_writable_agent_in_tx(tx, scope)?;
                     require_audience_in_tx(tx, &authority, scope)?;
                 } else if op != DomainOperation::PurgeAuthoredMemoryPage
                     && (authority.bound_agent_id().is_some()
@@ -1450,7 +1458,15 @@ pub fn authorize_read_in_tx(
         }
         _ => {}
     }
-    let scope = resolve_scope_in_tx(tx, &authority, &header.reader)?;
+    let scope = match resolve_scope_in_tx(tx, &authority, &header.reader) {
+        Err(Error::Isolation(IsolationErrorCode::NotFound))
+            if op == DomainOperation::CheckRecall
+                && owns_archived_agent_in_tx(tx, &authority, &header.target.agent_id)? =>
+        {
+            reached_scope_in_tx(tx, &authority, &header.reader)?
+        }
+        resolved => resolved?,
+    };
     if let Some(compartment) = header.target.compartment_id {
         if matches!(scope.compartments(), Compartments::Only(ids) if !ids.contains(&compartment)) {
             return Err(Error::Isolation(IsolationErrorCode::CompartmentMismatch));

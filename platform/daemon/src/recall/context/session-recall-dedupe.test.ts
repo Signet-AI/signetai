@@ -548,6 +548,37 @@ describe("session recall claims", () => {
 		expect(await observed()).toEqual([{ session_key: "sess-plain" }]);
 	});
 
+	it("fences an archived organization agent and still answers its owner", async () => {
+		const owner = memberPrincipal("u1");
+		const stranger = memberPrincipal("u2");
+		await accessor.withWriteTxAsync((db) =>
+			db.exec(
+				"INSERT INTO agents(id,name,kind,owner_user_id,created_at,updated_at,archived_at) VALUES('agent-a','A','personal','u1','now','now','now')",
+			),
+		);
+		const epoch = (principal: Parameters<typeof dedupe.advanceRecallContextEpochAsync>[0]["principal"]) =>
+			dedupe.advanceRecallContextEpochAsync({
+				sessionKey: "sess-archived",
+				agentId: "agent-a",
+				principal,
+				reason: "test",
+			});
+		await expect(epoch({ kind: "local" })).rejects.toThrow("agent_write_fenced");
+		await expect(epoch(owner)).rejects.toThrow("agent_write_fenced");
+		const check = (principal: typeof owner) =>
+			applyRecallDedupeAsync({
+				sessionKey: "sess-archived",
+				agentId: "agent-a",
+				surface: "test",
+				mode: "direct",
+				claim: false,
+				items,
+				readScope: readerScope({ ...localTestReadScope("agent-a"), compartments: [] }, principal),
+			});
+		expect(await check(owner)).toMatchObject({ items, meta: { enabled: true, suppressed: 0 } });
+		expect((await check(stranger)).meta.failedOpen).toBe(true);
+	});
+
 	it("claims only the rows that fit the serialized prompt", async () => {
 		const header = "## Relevant Memory: Kestrel\n\n";
 		const lines = [
