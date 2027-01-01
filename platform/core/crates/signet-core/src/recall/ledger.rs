@@ -282,15 +282,15 @@ pub(super) fn read(
         input.session_key.as_str().into(),
         agent_id.into(),
         epoch.into(),
-        before.into(),
         i64::from(input.limit).into(),
+        before.into(),
     ];
     args.extend(visible.params);
     let rows = tx.query(
         &format!(
             "SELECT e.rowid AS cursor,e.item_id FROM session_recall_events e
-             WHERE e.session_key=?1 AND e.agent_id=?2 AND e.context_epoch=?3 AND e.rowid<?4{}
-             ORDER BY e.rowid DESC LIMIT ?5",
+             WHERE e.session_key=?1 AND e.agent_id=?2 AND e.context_epoch=?3 AND e.rowid<?5{}
+             ORDER BY e.rowid DESC LIMIT ?4",
             visible.sql
         ),
         Params::Positional(&args),
