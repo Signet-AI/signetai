@@ -283,6 +283,7 @@ describe("startEmbeddingTracker admission", () => {
 			const deadline = Date.now() + 3_000;
 			while (embedded.length < 2 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
 			await new Promise((resolve) => setTimeout(resolve, 200));
+			await tracker.stop();
 			expect([...embedded].sort()).toEqual([
 				"A fresh derived memory.",
 				"Another fresh derived memory.",

@@ -55,6 +55,7 @@ interface Addon {
 	migrationCatalog(): Uint8Array;
 	detectSchemaType(columns: readonly string[]): Uint8Array;
 	migrate(request: Uint8Array): Uint8Array;
+	verifyMigrationSnapshot(path: string, request: string): Promise<Uint8Array>;
 	pure(request: Uint8Array): Uint8Array;
 	openRelativeDescriptor?(parent: number, name: string, flags: number, mode: number): number;
 	acquireStartupLock(directories: readonly string[], create: string | null): StartupLock | null;

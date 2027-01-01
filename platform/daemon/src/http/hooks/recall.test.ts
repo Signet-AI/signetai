@@ -1228,6 +1228,7 @@ memory:
 			}
 			expect(failed).toBe(true);
 			await captureWorker?.stop();
+			await (await import("./hooks")).flushDeferredSessionEndWorkForTests();
 			contentScan.mockRestore();
 			await accessor.withWriteTxAsync((db) => {
 				db.prepare(

@@ -2,7 +2,7 @@ import { sessionKeyForms } from "../../sessions/end-state";
 import { attempt } from "@signet/core";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { mkdir } from "node:fs/promises";
+import { mkdir, type FileHandle } from "node:fs/promises";
 import { dirname, resolve, relative, isAbsolute } from "node:path";
 import { parse } from "yaml";
 import {
@@ -353,9 +353,10 @@ export async function redactTranscriptFileBatch(input: {
 		input.sessionKey === null ? null : input.exactSessionKey ? [input.sessionKey] : sessionKeyForms(input.sessionKey);
 	const tmp = deletionTemp({ ...input, path });
 	await mkdir(dirname(path), { recursive: true });
-	return withTranscriptFileLock(
+	const unsynced = new Set<FileHandle>();
+	const batch = withTranscriptFileLock(
 		path,
-		async () => {
+		async (): Promise<TranscriptFileBatch> => {
 			const source = await openContainedTranscriptFile(
 				input.basePath,
 				path,
@@ -411,8 +412,10 @@ export async function redactTranscriptFileBatch(input: {
 						output.size >= resumable.bytes &&
 						(resumable.line === null || carried !== null);
 					if (intact && resumable.ready && resumable.offset === stat.size) {
-						if (output.size > resumable.bytes) await target.truncate(resumable.bytes);
-						await target.sync();
+						if (output.size > resumable.bytes) {
+							await target.truncate(resumable.bytes);
+							await target.sync();
+						}
 						await input.onReplace?.();
 						await replaceContainedTranscriptFile(input.basePath, tmp, path);
 						return { done: true, checkpoint: resumable };
@@ -501,7 +504,7 @@ export async function redactTranscriptFileBatch(input: {
 						if (result.bytesWritten === 0) throw new Error("Transcript cleanup write made no progress");
 						written += result.bytesWritten;
 					}
-					await target.sync();
+					unsynced.add(target);
 					if (input.onPrefix) {
 						await input.onPrefix([], !intact);
 						for (let i = 0; i < positions.length; i += 512) {
@@ -525,7 +528,7 @@ export async function redactTranscriptFileBatch(input: {
 						},
 					};
 				} finally {
-					await target.close();
+					if (!unsynced.has(target)) await target.close();
 					if (unchanged) await removeContainedTranscriptPath(input.basePath, tmp, { force: true });
 				}
 			} finally {
@@ -534,4 +537,11 @@ export async function redactTranscriptFileBatch(input: {
 		},
 		{ timeoutMs: 250, signal: input.signal },
 	);
+	try {
+		const result = await batch;
+		for (const file of unsynced) await file.sync();
+		return result;
+	} finally {
+		for (const file of unsynced) await file.close();
+	}
 }

@@ -67,6 +67,49 @@ pub fn migration_catalog() -> Uint8Array {
     }).collect();
     Uint8Array::new(dispatch::encode(Ok(rows)))
 }
+#[napi]
+pub fn verify_migration_snapshot(path: String, request: String) -> AsyncTask<MigrationSnapshot> {
+    AsyncTask::new(MigrationSnapshot { path, request })
+}
+
+pub struct MigrationSnapshot {
+    path: String,
+    request: String,
+}
+
+impl Task for MigrationSnapshot {
+    type Output = Vec<u8>;
+    type JsValue = Uint8Array;
+
+    fn compute(&mut self) -> napi::Result<Self::Output> {
+        use signet_core::maintenance_contract::{
+            MAX_MAINTENANCE_ENVELOPE_BYTES, MigrationVerifierResult,
+        };
+        let result = if self.request.len() > MAX_MAINTENANCE_ENVELOPE_BYTES {
+            Err(signet_core::Error::Invalid(
+                "Migration verifier request exceeds byte limit".into(),
+            ))
+        } else {
+            serde_json::from_str(&self.request)
+                .map_err(|error| signet_core::Error::Invalid(error.to_string()))
+                .and_then(|(verifier, budget)| {
+                    signet_core_sqlite::Sqlite::verify_migration_snapshot(
+                        &self.path, &verifier, &budget,
+                    )
+                    .map(|check| MigrationVerifierResult {
+                        verifier,
+                        check: Some(check),
+                    })
+                })
+        };
+        Ok(dispatch::encode(result))
+    }
+
+    fn resolve(&mut self, _: Env, output: Self::Output) -> napi::Result<Self::JsValue> {
+        Ok(Uint8Array::new(output))
+    }
+}
+
 type Shared = Arc<Mutex<Option<Instance>>>;
 fn lock(shared: &Shared) -> napi::Result<MutexGuard<'_, Option<Instance>>> {
     shared
