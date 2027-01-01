@@ -66,7 +66,7 @@ Why: the check takes several times as long as the copy. Waiting for it, or servi
 
 Traps:
 
-- A pinned WAL snapshot delays checkpoint reuse. The supervisor ends the check when it observes 64 MiB of additional WAL and reports the sampled peak. A commit between samples can overshoot the allowance. Once the reader exits, ordinary checkpoints can reclaim its frames again.
+- A pinned WAL snapshot delays checkpoint reuse. The supervisor ends the check when the WAL has grown by an eighth of the database size, or 256 MiB if that is more, and reports the sampled peak. The allowance follows the database because a larger one takes longer to check; a fixed 64 MiB ended every attempt on a busy 5 GB workspace. A commit between samples can overshoot the allowance. Once the reader exits, ordinary checkpoints can reclaim its frames again.
 - Loss of the helper or its output is an incomplete attempt, not a passing verdict. EOF on the daemon's private pipe stops an orphaned helper even inside native work. Owner retirement waits for the helper to exit before opening a replacement owner.
 - The offline check needs a writable connection, for the reason given under the sweep above. A read-only host would pass a damaged database and delete its copies.
 

@@ -8,7 +8,8 @@ import {
 } from "@signet/core-binding";
 import { dbOwnerWorkerArguments, type DbOwnerClient } from "../owner/client";
 
-const WAL_ALLOWANCE = 64 * 1024 * 1024;
+const MIN_WAL_ALLOWANCE = 256 * 1024 * 1024;
+const WAL_ALLOWANCE_DIVISOR = 8;
 const SAMPLE_MS = 100;
 const MAX_OUTPUT_BYTES = 256 * 1024;
 let active: { stop: (reason: string) => void; settled: Promise<void> } | null = null;
@@ -97,6 +98,7 @@ export async function verifyWithHelper(options: MigrationVerifierOptions): Promi
 	const generation = owner.health().generation;
 	const database = await realpath(options.database);
 	const baseline = await walBytes(database);
+	const allowance = Math.max(MIN_WAL_ALLOWANCE, Math.floor((await stat(database)).size / WAL_ALLOWANCE_DIVISOR));
 	if (active !== null) throw new Error("A migration verifier is already running");
 	signal?.throwIfAborted();
 	const current = (): boolean => {
@@ -133,7 +135,7 @@ export async function verifyWithHelper(options: MigrationVerifierOptions): Promi
 		try {
 			if (!current()) stop("Migration verifier owner was replaced");
 			peak = Math.max(peak, await walBytes(database));
-			if (peak - baseline >= WAL_ALLOWANCE) stop("Migration verifier exceeded its WAL growth allowance");
+			if (peak - baseline >= allowance) stop("Migration verifier exceeded its WAL growth allowance");
 		} catch (error) {
 			stop(error instanceof Error ? error.message : String(error));
 		} finally {
@@ -176,7 +178,7 @@ export async function verifyWithHelper(options: MigrationVerifierOptions): Promi
 		log?.("Migration integrity verifier stopped", {
 			walBaselineBytes: baseline,
 			walPeakBytes: peak,
-			walGrowthAllowanceBytes: WAL_ALLOWANCE,
+			walGrowthAllowanceBytes: allowance,
 			reason,
 		});
 	}
