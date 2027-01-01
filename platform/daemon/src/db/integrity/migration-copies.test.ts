@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { spawn } from "node:child_process";
 import {
 	copyFileSync,
@@ -12,6 +12,7 @@ import {
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
+import * as filesystem from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import {
@@ -40,6 +41,7 @@ import {
 	readMigrationVerifySidecarStatus,
 	runMigrationIntegrityVerifyGate,
 } from "./migration-verify";
+import { verifyWithHelper } from "./migration-verifier-process";
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
@@ -603,6 +605,43 @@ VALUES('${key}', 'running', ${before}, '2026-01-01')`,
 		attempt_count: MIGRATION_VERIFY_MAX_INCOMPLETE_ATTEMPTS,
 	});
 }, 60_000);
+
+test.each([false, true])(
+	"the helper stops when WAL has no disk allowance (after launch: %s)",
+	async (afterLaunch) => {
+		const { database, copy } = workspaceAt(LATEST_SCHEMA_VERSION);
+		const disk = await filesystem.statfs(dirname(database));
+		let launched = false;
+		expect(
+			await start(database, async (owner) => {
+				const epoch = owner.health().coreEpoch;
+				if (epoch === undefined) throw new Error("Missing owner epoch");
+				const { verifier } = await startMigrationVerifyAttempt(owner, migrationVerifyCheckpointKey(copy), 5_000, epoch);
+				if (verifier == null) throw new Error("The WAL database did not issue a verifier ticket");
+				const space = spyOn(filesystem, "statfs").mockResolvedValue({ ...disk, bavail: 0 });
+				if (afterLaunch) space.mockResolvedValueOnce(disk);
+				try {
+					await expect(
+						verifyWithHelper({
+							owner,
+							database,
+							verifier,
+							budget: fullIntegrityBudget(5_000),
+							log: (message) => {
+								if (message === "Migration integrity verifier started") launched = true;
+							},
+						}),
+					).rejects.toThrow(/WAL growth/);
+					expect(space).toHaveBeenCalledWith(dirname(database));
+				} finally {
+					space.mockRestore();
+				}
+			}),
+		).toBeNull();
+		expect(launched).toBe(afterLaunch);
+	},
+	60_000,
+);
 
 function processStopped(pid: number): boolean {
 	try {

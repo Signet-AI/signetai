@@ -1,4 +1,5 @@
-import { realpath, stat } from "node:fs/promises";
+import { realpath, stat, statfs } from "node:fs/promises";
+import { dirname } from "node:path";
 import { spawnHidden } from "@signet/core";
 import {
 	verifyMigrationSnapshot,
@@ -112,6 +113,14 @@ async function walBytes(path: string): Promise<number> {
 	}
 }
 
+async function diskWalAllowance(directory: string): Promise<number> {
+	const { bavail, bsize } = await statfs(directory);
+	const allowance = Math.floor((bavail * bsize) / 2);
+	if (!Number.isFinite(allowance) || allowance < 0 || bsize <= 0)
+		throw new Error("Could not measure free space for migration verifier WAL growth");
+	return allowance;
+}
+
 interface MigrationVerifierOptions {
 	readonly owner: DbOwnerClient;
 	readonly database: string;
@@ -125,8 +134,13 @@ export async function verifyWithHelper(options: MigrationVerifierOptions): Promi
 	const { owner, verifier, budget, signal, log } = options;
 	const generation = owner.health().generation;
 	const database = await realpath(options.database);
+	const directory = dirname(database);
 	const baseline = await walBytes(database);
-	const allowance = Math.max(MIN_WAL_ALLOWANCE, Math.floor((await stat(database)).size / WAL_ALLOWANCE_DIVISOR));
+	let allowance = Math.min(
+		Math.max(MIN_WAL_ALLOWANCE, Math.floor((await stat(database)).size / WAL_ALLOWANCE_DIVISOR)),
+		await diskWalAllowance(directory),
+	);
+	if (allowance === 0) throw new Error("No free space for migration verifier WAL growth");
 	if (active !== null) throw new Error("A migration verifier is already running");
 	signal?.throwIfAborted();
 	const current = (): boolean => {
@@ -156,20 +170,18 @@ export async function verifyWithHelper(options: MigrationVerifierOptions): Promi
 	const abort = (): void => stop("Migration verifier was cancelled");
 	const deadline = setTimeout(() => stop("Migration verifier exceeded its deadline"), budget.deadlineMs);
 	let peak = baseline;
-	let measuring = false;
-	const sample = async (): Promise<void> => {
-		if (measuring) return;
-		measuring = true;
-		try {
+	let sampling: Promise<void> | undefined;
+	const sample = (): Promise<void> =>
+		(sampling ??= (async () => {
 			if (!current()) stop("Migration verifier owner was replaced");
 			peak = Math.max(peak, await walBytes(database));
+			allowance = Math.min(allowance, await diskWalAllowance(directory));
 			if (peak - baseline >= allowance) stop("Migration verifier exceeded its WAL growth allowance");
-		} catch (error) {
-			stop(error instanceof Error ? error.message : String(error));
-		} finally {
-			measuring = false;
-		}
-	};
+		})()
+			.catch((error: unknown) => stop(error instanceof Error ? error.message : String(error)))
+			.finally(() => {
+				sampling = undefined;
+			}));
 	const sampleTimer = setInterval(() => {
 		void sample();
 	}, SAMPLE_MS);
