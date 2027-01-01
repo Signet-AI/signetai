@@ -188,7 +188,7 @@ test("Rust test guard rejects attributes and test modules without matching strin
 	]);
 	const { rustTestExceptions } = await import("./audit-rust-tests.ts");
 	expect([...rustTestExceptions].map(([path, { markers }]) => [path, markers])).toEqual([
-		["platform/core/crates/signet-core-sqlite/tests/vector_shard_plan.rs", 2],
+		["platform/core/crates/signet-core-sqlite/tests/vector_shard_plan.rs", 3],
 	]);
 });
 

@@ -1,5 +1,6 @@
 use signet_core::compartments::{EmbeddingProjection, sync_embedding_compartment};
 use signet_core::executor::on_connection;
+use signet_core::graph_read::{graph_read, types::GraphReadRequest};
 use signet_core::isolation_content::content_read;
 use signet_core::isolation_contract::{ContentReadRequest, SearchVectorRequest};
 use signet_core::isolation_search::search_vector;
@@ -17,6 +18,7 @@ struct Observed {
     inner: Sqlite,
     watched: &'static [&'static str],
     plans: Vec<(String, Vec<String>)>,
+    correlated: Vec<String>,
 }
 
 impl Observed {
@@ -25,6 +27,17 @@ impl Observed {
             let rows = self
                 .inner
                 .query(&format!("EXPLAIN QUERY PLAN {sql}"), params)?;
+            let mut nested = std::collections::HashSet::new();
+            for i in 0..rows.len() {
+                let number = |column| rows.value(i, column).and_then(Value::as_i64);
+                let detail = rows.value(i, "detail").and_then(Value::as_str);
+                let inside = nested.contains(&number("parent"));
+                if inside || detail.is_some_and(|d| d.starts_with("CORRELATED")) {
+                    nested.insert(number("id"));
+                }
+                self.correlated
+                    .extend(detail.filter(|_| inside).map(str::to_owned));
+            }
             let plan = (0..rows.len())
                 .filter_map(|i| rows.value(i, "detail").and_then(Value::as_str))
                 .map(str::to_owned)
@@ -201,6 +214,7 @@ fn admitted_partition_selection_uses_the_covering_admission_index() {
         inner,
         watched: &["FROM vector_shard_keys k WHERE"],
         plans: Vec::new(),
+        correlated: Vec::new(),
     };
     let response =
         on_connection(&mut observed, false, |tx| search_vector(tx, &request)).expect("search");
@@ -254,6 +268,7 @@ fn transcript_matches_are_checked_without_reading_turn_text() {
         inner,
         watched: &["session_transcript_turns", "memory_artifacts ma"],
         plans: Vec::new(),
+        correlated: Vec::new(),
     };
     for word in ["common", "rare"] {
         let request: ContentReadRequest = serde_json::from_value(serde_json::json!({
@@ -317,5 +332,82 @@ fn transcript_matches_are_checked_without_reading_turn_text() {
         "{matched:#?}"
     );
     drop(observed);
+    std::fs::remove_dir_all(&directory).expect("cleanup");
+}
+
+#[test]
+fn knowledge_tree_claims_are_searched_by_aspect() {
+    let directory = directory("knowledge-tree");
+    let path = directory.join("fixture.db");
+    let path = path.to_str().expect("path");
+    migrate(
+        path,
+        OpenOptions {
+            now: NOW.into(),
+            create: Some(true),
+            lock: Some(Lock::File),
+            ..OpenOptions::default()
+        },
+    )
+    .expect("migrate");
+    let mut inner = Sqlite::open(path, false, true, false, false).expect("open");
+    inner
+        .execute_batch(
+            "INSERT OR IGNORE INTO agents(id,created_at,updated_at) VALUES('alice','2020','2020');
+            INSERT INTO entities(id,name,canonical_name,entity_type,agent_id,created_at,updated_at) VALUES('entity','Node','node','project','alice','2020','2020');
+            INSERT INTO entity_aspects(id,entity_id,agent_id,name,canonical_name,weight,created_at,updated_at) VALUES('aspect','entity','alice','food','food',1,'2020','2020');
+            WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<4) INSERT INTO entity_attributes(id,aspect_id,agent_id,kind,content,normalized_content,group_key,claim_key,created_at,updated_at) SELECT 'attribute-'||i,'aspect','alice','attribute','c','c','group-'||i,'claim-'||i,'2020','2020' FROM n;",
+        )
+        .expect("seed");
+    for statistics in ["", "ANALYZE"] {
+        inner.execute_batch(statistics).expect("statistics");
+        let mut observed = Observed {
+            inner,
+            watched: &["claim_stats AS"],
+            plans: Vec::new(),
+            correlated: Vec::new(),
+        };
+        let request: GraphReadRequest = serde_json::from_value(serde_json::json!({
+            "reader": {
+                "principal": { "kind": "local" },
+                "requestedReach": { "kind": "own", "agentId": "alice" },
+                "projects": null,
+                "now": NOW
+            },
+            "read": {
+                "op": "tree",
+                "entity": "Node",
+                "limits": { "maxAspects": 20, "maxGroups": 20, "maxClaims": 50, "maxTotalClaims": 1000, "depth": 3 }
+            }
+        }))
+        .expect("tree request");
+        let response =
+            on_connection(&mut observed, false, |tx| graph_read(tx, &request)).expect("tree");
+        let response = serde_json::to_value(response).expect("response");
+        let groups = response["result"]["items"][0]["groups"].as_array();
+        assert_eq!(groups.map(Vec::len), Some(4));
+        assert_eq!(observed.plans.len(), 1);
+        let plan = &observed.plans[0].1;
+        let attributes = plan.iter().filter(|detail| {
+            detail.starts_with("SEARCH r USING INDEX idx_entity_attributes_")
+                && detail.contains("aspect_id=?")
+        });
+        assert_eq!(attributes.count(), 3, "{plan:#?}");
+        assert!(
+            !plan
+                .iter()
+                .any(|d| d.starts_with("SCAN r ") || d == "SCAN r")
+        );
+        assert!(!observed.correlated.is_empty());
+        assert!(
+            !observed
+                .correlated
+                .iter()
+                .any(|d| d.contains("aspect_id=?")),
+            "{plan:#?}"
+        );
+        inner = observed.inner;
+    }
+    drop(inner);
     std::fs::remove_dir_all(&directory).expect("cleanup");
 }
