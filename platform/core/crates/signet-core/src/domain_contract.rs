@@ -1171,10 +1171,10 @@ route_domain! {
     RecordSearchObservation => "recall.recordSearchObservation", Delivery;
     CheckRecall => "recall.check", Read;
     ReadRecallLedger => "recall.ledgerRead", Read;
-    CreateAssertion => "ontology.createAssertion", Modify;
-    LinkAssertion => "ontology.linkAssertion", Modify;
-    ArchiveAssertion => "ontology.archiveAssertion", Modify;
-    SupersedeAssertion => "ontology.supersedeAssertion", Modify;
+    CreateAssertion => "ontology.createAssertion", Assertion;
+    LinkAssertion => "ontology.linkAssertion", Assertion;
+    ArchiveAssertion => "ontology.archiveAssertion", Assertion;
+    SupersedeAssertion => "ontology.supersedeAssertion", Assertion;
     SaveAggregateMemory => "memory.saveAggregate", Remember;
     CommitMemoryCompaction => "memory.commitCompaction", Remember;
     PurgeAuthoredMemoryPage => "memory.purgeAuthoredPage", Admin;

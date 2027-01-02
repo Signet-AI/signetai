@@ -2,8 +2,7 @@ use super::{
     ArchiveAssertion, AssertionDraft, AssertionOutcome, AssertionRefusal, AssertionRefusalKind,
     CreateAssertion, LinkAssertion, SupersedeAssertion, json,
 };
-use crate::domain_authority::{Permit, require_audience_in_tx};
-use crate::domain_types::DomainScope;
+use crate::domain_authority::Permit;
 use crate::entity_quality::lowercase_words;
 use crate::executor::Tx;
 use crate::graph_read::named_entity;
@@ -623,18 +622,7 @@ pub(super) fn replay(
     permit: &Permit,
     id: &str,
 ) -> crate::Result<AssertionOutcome> {
-    let scope = permit.scope()?;
-    let rows = tx.query(
-        "SELECT compartment_id FROM epistemic_assertions WHERE id=? AND agent_id=?",
-        Params::Positional(&[id.into(), scope.agent_id.as_str().into()]),
-    )?;
-    let labeled = DomainScope {
-        compartment_id: rows.first("compartment_id").and_then(Value::as_i64),
-        ..scope.clone()
-    };
-    let authority = permit.principal().ok_or(Error::AuthorityChanged)?;
-    require_audience_in_tx(tx, authority, &labeled)?;
-    settled(match stored(tx, &scope.agent_id, id)? {
+    settled(match stored(tx, &permit.scope()?.agent_id, id)? {
         Some(assertion) => Ok(assertion),
         None => refuse(AssertionRefusalKind::NotFound, "assertion was not found"),
     })

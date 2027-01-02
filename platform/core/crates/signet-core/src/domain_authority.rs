@@ -24,6 +24,7 @@ pub(crate) enum DomainPolicy {
     Read,
     Remember,
     Modify,
+    Assertion,
     Forget,
     Recover,
     Recall,
@@ -699,7 +700,7 @@ pub fn record_domain_reply_in_tx(
         let receipt = serde_json::json!({"objects": objects, "reply": reply});
         return Ok(WriteResult::Separate { reply, receipt });
     }
-    if crate::ontology::writes_assertion(op) {
+    if op.policy() == DomainPolicy::Assertion {
         let receipt = crate::ontology::assertion_receipt(&reply);
         return Ok(WriteResult::Separate { reply, receipt });
     }
@@ -788,7 +789,7 @@ pub fn replay_domain_reply_in_tx(
         }
         return Ok(result.reply.into());
     }
-    if crate::ontology::writes_assertion(op) {
+    if op.policy() == DomainPolicy::Assertion {
         return crate::ontology::replay_assertion_in_tx(tx, permit, receipt);
     }
     if op == DomainOperation::SaveAggregateMemory {
@@ -940,7 +941,7 @@ fn authorize_write(
             let authority = principal_in_tx(tx, principal, &header.now)?;
             let permission = match policy {
                 DomainPolicy::Remember => IsolationPermission::Remember,
-                DomainPolicy::Modify => IsolationPermission::Modify,
+                DomainPolicy::Modify | DomainPolicy::Assertion => IsolationPermission::Modify,
                 DomainPolicy::Forget => IsolationPermission::Forget,
                 DomainPolicy::Recover => IsolationPermission::Recover,
                 DomainPolicy::Recall => IsolationPermission::Recall,
@@ -1022,7 +1023,9 @@ fn authorize_write(
                         }
                         require_writable_agent_in_tx(tx, scope)?;
                     }
-                    require_audience_in_tx(tx, &authority, scope)?;
+                    if policy != DomainPolicy::Assertion {
+                        require_audience_in_tx(tx, &authority, scope)?;
+                    }
                 } else if op != DomainOperation::PurgeAuthoredMemoryPage
                     && (authority.bound_agent_id().is_some()
                         || authority.allowed_projects().is_some())
@@ -1111,7 +1114,7 @@ fn require_compartment_in_tx(tx: &mut Tx<'_>, compartment: i64) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn require_audience_in_tx(
+fn require_audience_in_tx(
     tx: &mut Tx<'_>,
     authority: &Authority,
     scope: &DomainScope,

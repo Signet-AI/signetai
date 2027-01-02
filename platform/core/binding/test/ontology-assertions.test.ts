@@ -201,6 +201,48 @@ describe("assertion writes", () => {
 		handle.close();
 	});
 
+	describe("replay access", () => {
+		const evidence = '[{"source_ref":"memory:seen","quote":"port is open"}]';
+		const token: IsolationPrincipal = {
+			kind: "legacy",
+			credential: { kind: "token", id: "writer" },
+			role: "operator",
+			permissions: ["modify", "recall"],
+			boundAgentId: "writer",
+			allowedProjects: null,
+		};
+		const command: AssertionCommand = {
+			op: "ontology.createAssertion",
+			payload: { ...header("retry", "writer", now, token), input: { limits, assertion: { ...draft, evidence } } },
+		};
+
+		function restricted() {
+			const handle = open(workspace(), options);
+			const db = handle.connection();
+			db.exec(
+				`INSERT INTO classifications(id,name,created_at,updated_at) VALUES('cls_private','Private','${now}','${now}');
+				INSERT INTO compartments(id,key,created_at) VALUES(9,'cls_private','${now}');
+				INSERT INTO compartment_members VALUES(9,'cls_private');
+				INSERT INTO memories(id,content,agent_id,memory_kind,created_at,updated_at) VALUES('seen','The port is open.','writer','episodic','${now}','${now}')`,
+			);
+			return { handle, db };
+		}
+
+		test("a writer whose row was labeled beyond its reach still gets its own answer", () => {
+			const { handle, db } = restricted();
+			db.exec(
+				`INSERT INTO classification_assignments(classification_id,agent_id,target_kind,target_id,applied_at) VALUES('cls_private','writer','agent','*','${now}')`,
+			);
+			const first = run(handle, command);
+			expect(first.status).toBe("saved");
+			expect(
+				db.prepare("SELECT compartment_id FROM epistemic_assertions WHERE created_by='test' AND id!='stored'").get(),
+			).toEqual({ compartment_id: 9 });
+			expect(run(handle, command)).toEqual(first);
+			handle.close();
+		});
+	});
+
 	test("an organization credential bound to the organization agent can write under its all-agents reach", () => {
 		const handle = open(workspace(), options);
 		handle.connection().exec(
