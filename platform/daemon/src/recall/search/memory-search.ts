@@ -204,8 +204,8 @@ export interface RecallResult {
 	type: string;
 	tags: string | null;
 	pinned: boolean;
-	importance: number;
-	who: string;
+	importance: number | null;
+	who: string | null;
 	project: string | null;
 	created_at: string;
 	visibility?: string | null;

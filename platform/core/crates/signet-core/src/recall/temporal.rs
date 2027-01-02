@@ -124,8 +124,8 @@ pub struct TemporalRecallRow {
     pub r#type: String,
     pub tags: Option<String>,
     pub pinned: bool,
-    pub importance: f64,
-    pub who: String,
+    pub importance: Option<f64>,
+    pub who: Option<String>,
     pub project: Option<String>,
     pub created_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -19,12 +19,12 @@ export interface RecallRow extends RecallPartitionableRow {
 	readonly source?: string;
 	readonly source_id?: string;
 	readonly source_path?: string;
-	readonly who?: string;
+	readonly who?: string | null;
 	readonly type?: string;
 	readonly tags?: string | null;
 	readonly pinned?: boolean | number;
 	readonly project?: string | null;
-	readonly importance?: number;
+	readonly importance?: number | null;
 	readonly already_recalled?: boolean;
 	readonly temporal_facet?: TemporalFacet;
 	readonly temporal_start_at?: string;

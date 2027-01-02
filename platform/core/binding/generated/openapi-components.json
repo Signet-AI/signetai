@@ -25441,7 +25441,10 @@
         },
         "importance": {
           "format": "double",
-          "type": "number"
+          "type": [
+            "number",
+            "null"
+          ]
         },
         "pinned": {
           "type": "boolean"
@@ -25520,7 +25523,10 @@
           ]
         },
         "who": {
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -25532,8 +25538,6 @@
         "source",
         "type",
         "pinned",
-        "importance",
-        "who",
         "created_at",
         "temporal_facet",
         "temporal_start_at",

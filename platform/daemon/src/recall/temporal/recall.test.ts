@@ -147,6 +147,32 @@ describe("temporal recall", () => {
 		}
 	});
 
+	it("preserves NULL captured-memory fields but supplies edge defaults", async () => {
+		const at = "2026-08-01T12:00:00.000Z";
+		await getDbAccessor().withWriteTxAsync((db) => {
+			db.prepare(
+				"INSERT INTO memories(id, agent_id, content, who, importance, created_at, updated_at) VALUES ('nulls', 'default', 'note', NULL, NULL, ?, ?)",
+			).run(at, at);
+			db.prepare(
+				"INSERT INTO temporal_edges(id, agent_id, subject_type, subject_id, facet, start_at, end_at, created_at, updated_at) VALUES ('edge', 'default', 'memory', 'nulls', 'occurred', ?, ?, ?, ?)",
+			).run(at, at, at, at);
+		});
+		const { response } = await resolveTemporalRecall({
+			query: "",
+			time: { start: "2026-08-01T00:00:00.000Z", facets: ["captured", "occurred"] },
+			agentId: "default",
+			limit: 10,
+		});
+		expect(response?.results.find((row) => row.temporal_facet === "captured")).toMatchObject({
+			who: null,
+			importance: null,
+		});
+		expect(response?.results.find((row) => row.temporal_facet === "occurred")).toMatchObject({
+			who: "temporal",
+			importance: 0.65,
+		});
+	});
+
 	it("scopes non-memory temporal edges by the requesting agent policy", async () => {
 		const createdAt = "2026-05-24T18:00:00.000Z";
 		getDbAccessor().withWriteTx((db) => {

@@ -110,8 +110,8 @@ fn read_rows(
                 r#type: owned("type").unwrap_or_else(|| subject_type.clone()),
                 tags: owned("tags"),
                 pinned: value("pinned").and_then(Value::as_i64) == Some(1),
-                importance: number("importance").unwrap_or(0.65),
-                who: owned("who").unwrap_or_else(|| "temporal".into()),
+                importance: number("importance"),
+                who: owned("who"),
                 project: owned("project"),
                 created_at: owned("created_at").unwrap_or_else(|| start.clone()),
                 visibility: value("visibility").map(|_| owned("visibility")),
@@ -276,7 +276,7 @@ pub(super) fn select(
     args.push(cap);
     read_rows(tx, &format!(
         "SELECT te.subject_type,te.subject_id,te.facet,te.start_at,te.end_at,te.confidence AS rank,
-          m.content,m.source_id,m.type,m.tags,m.pinned,m.importance,m.who,m.project,m.created_at,m.visibility,m.scope
+          m.content,m.source_id,m.type,m.tags,m.pinned,COALESCE(m.importance,0.65) AS importance,COALESCE(m.who,'temporal') AS who,m.project,m.created_at,m.visibility,m.scope
          FROM temporal_edges te LEFT JOIN memories m ON te.subject_type='memory' AND m.id=te.subject_id {ACTIVE}
          WHERE te.facet IN ({placeholders}){} AND te.start_at < ? AND COALESCE(te.end_at,te.start_at) >= ?
           AND ((te.subject_type='memory' AND m.id IS NOT NULL{}){nonmemory_edges}) ORDER BY te.start_at DESC LIMIT {edge_limit}", edge.sql, memory.sql), &args, &mut rows)?;
