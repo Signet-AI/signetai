@@ -661,12 +661,6 @@ export async function startDbRecallOwner(
 	return await startDbOwnerWithRole(dbPath, "recall");
 }
 
-async function getCurrentProcessOwner(): Promise<DbOwnerClient> {
-	if (isolatedTestAccessor !== null) return inlineOwner(isolatedTestAccessor);
-	const { getDbAccessor } = await import("./accessor");
-	return inlineOwner(getDbAccessor());
-}
-
 function registeredOwnerError(): DbOwnerClosedError {
 	return new DbOwnerClosedError("DB owner maintenance is no longer registered");
 }
@@ -729,7 +723,7 @@ function registeredOwnerProxy(owner: DbOwnerClient): DbOwnerClient {
 	};
 }
 export async function getDbOwner(dbPath?: string): Promise<DbOwnerClient> {
-	if (process.env.SIGNET_DB_OWNER_WORKER === "1") return await getCurrentProcessOwner();
+	if (process.env.SIGNET_DB_OWNER_WORKER === "1") return inlineOwner(isolatedTestAccessor ?? getDbAccessor());
 	assertOwnerAdmissionOpen(dbPath);
 	if (isDbOwnerMaintenanceClosing()) throw new DbOwnerClosedError();
 	const registered = getDbOwnerMaintenance()?.owner;
