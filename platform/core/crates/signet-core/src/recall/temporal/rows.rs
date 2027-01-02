@@ -225,9 +225,18 @@ pub(super) fn select(
             if !facets.contains(&facet) {
                 continue;
             }
+            let (bounds, upper) = if facet == TemporalFacet::Source {
+                let exclusive_end_as_inclusive = format!("{}Y", intent.end.trim_end_matches('Z'));
+                (
+                    format!("{at} BETWEEN ? AND ?"),
+                    Value::from(exclusive_end_as_inclusive),
+                )
+            } else {
+                (format!("{at} >= ? AND {at} < ?"), end.clone())
+            };
             let mut args = copied.params.clone();
             args.extend(owner.params.iter().cloned());
-            args.extend([start.clone(), end.clone()]);
+            args.extend([start.clone(), upper]);
             args.extend(project.map(Value::from));
             args.push(cap.clone());
             let name = facet.name();
@@ -247,7 +256,7 @@ pub(super) fn select(
                   project,source_id,source_path, source_kind AS type, COALESCE(harness,'source') AS who,
                   {at} AS start_at,{at} AS created_at,{end_at} AS end_at,{rank} AS rank,{importance} AS importance,'temporal,source' AS tags
                  FROM memory_artifacts a WHERE 1=1{} AND COALESCE(is_deleted,0)=0{kinds}{has_source_at}
-                  AND {at} >= ? AND {at} < ?{project_sql} ORDER BY start_at DESC LIMIT +?", owner.sql), &args, &mut rows)?;
+                  AND {bounds}{project_sql} ORDER BY start_at DESC LIMIT +?", owner.sql), &args, &mut rows)?;
         }
     }
     let edge = derived("te", scope, false, false)?;

@@ -218,6 +218,34 @@ describe("temporal recall", () => {
 		expect(await kinds(false)).toEqual(["source_obsidian_markdown"]);
 	});
 
+	it("includes the source start millisecond and excludes the end millisecond", async () => {
+		const start = "2026-08-01T00:00:00.000Z";
+		const end = "2026-08-02T00:00:00.000Z";
+		await getDbAccessor().withWriteTxAsync((db) => {
+			const insert = db.prepare(
+				`INSERT INTO memory_artifacts
+				 (agent_id, source_path, source_sha256, source_kind, session_id, session_token,
+				  captured_at, content, updated_at, source_mtime_ms)
+				 VALUES ('default', ?, ?, 'source_obsidian_markdown', 'session', 'token', ?, 'note', ?, ?)`,
+			);
+			for (const [name, at] of [
+				["before", Date.parse(start) - 1],
+				["start", Date.parse(start)],
+				["last", Date.parse(end) - 1],
+				["end", Date.parse(end)],
+			] as const) {
+				insert.run(name, name, start, start, at);
+			}
+		});
+		const result = await resolveTemporalRecall({
+			query: "",
+			time: { start, end, facets: ["source"], mode: "timeline" },
+			agentId: "default",
+			limit: 10,
+		});
+		expect(result.response?.results.map((row) => row.source_path)).toEqual(["last", "start"]);
+	});
+
 	it("widens an empty day filter, then falls back to unfiltered ranking instead of returning nothing", async () => {
 		const createdAt = new Date(2026, 2, 19, 15, 0, 0).toISOString();
 		getDbAccessor().withWriteTx((db) => {
