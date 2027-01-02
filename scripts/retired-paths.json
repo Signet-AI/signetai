@@ -1301,7 +1301,7 @@
 	},
 	{
 		"path": "platform/daemon/src/recall/temporal/expand.ts",
-		"reason": "Temporal expansion runs in the native content.read operation summary_expand; the synchronous TypeScript copy had no production caller.",
+		"reason": "No production caller or package export; removed the unshipped implementation.",
 		"retiredIn": "2026-12-29"
 	},
 	{
@@ -1311,17 +1311,37 @@
 	},
 	{
 		"path": "platform/daemon/src/recall/temporal/fallback.ts",
-		"reason": "No production caller or package export; the legacy diagnostics are test-only fixtures.",
+		"reason": "No production caller or package export; removed the unshipped implementation.",
 		"retiredIn": "2027-01-01"
 	},
 	{
 		"path": "platform/daemon/src/recall/temporal/timeline.ts",
-		"reason": "No production caller or package export; the legacy diagnostics are test-only fixtures.",
+		"reason": "No production caller or package export; removed the unshipped implementation.",
 		"retiredIn": "2027-01-01"
 	},
 	{
 		"path": "platform/daemon/src/recall/temporal/memory-timeline.ts",
-		"reason": "No production caller or package export; the legacy diagnostics are test-only fixtures.",
+		"reason": "No production caller or package export; removed the unshipped implementation.",
 		"retiredIn": "2027-01-01"
+	},
+	{
+		"path": "platform/daemon/test-support/temporal/fallback.ts",
+		"reason": "Only tested a retired temporal implementation; no shipped caller.",
+		"retiredIn": "2027-01-02"
+	},
+	{
+		"path": "platform/daemon/test-support/temporal/timeline.ts",
+		"reason": "Only tested a retired temporal implementation; no shipped caller.",
+		"retiredIn": "2027-01-02"
+	},
+	{
+		"path": "platform/daemon/test-support/temporal/memory-timeline.ts",
+		"reason": "Only tested a retired temporal implementation; no shipped caller.",
+		"retiredIn": "2027-01-02"
+	},
+	{
+		"path": "platform/daemon/src/recall/temporal/memory-timeline.test.ts",
+		"reason": "Only tested a retired temporal implementation; no shipped caller.",
+		"retiredIn": "2027-01-02"
 	}
 ]

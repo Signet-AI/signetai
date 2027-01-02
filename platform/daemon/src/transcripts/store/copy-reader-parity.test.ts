@@ -26,7 +26,6 @@ import { contentRead } from "../../recall/scope/content-read";
 import { type ReadScope, scopeReader } from "../../recall/scope/read-scope";
 import { prefetchTranscriptEvidence } from "../../recall/search/memory-search";
 import { readCopiedNode } from "../../recall/temporal/copied-node";
-import { searchTemporalFallback } from "../../../test-support/temporal/fallback";
 import { resolveTemporalRecall } from "../../recall/temporal/recall";
 import { renderMemoryProjection } from "../../sources/lifecycle/memory-lineage";
 import { copyText } from "./transcript-copy";
@@ -197,8 +196,6 @@ const readers: Readonly<Record<string, Read>> = {
 	"temporal sources": temporal("source", () => ""),
 	"temporal session words": temporal("session", (key) => `${key}needle`),
 	"temporal artifact words": temporal("captured", (key) => `${key}needle`),
-	"temporal fallback": ({ agent, key, scope }) =>
-		scope.compartments === "all" ? null : searchTemporalFallback({ query: `${key}needle`, agentId: agent, limit: 5 }),
 	"summary list": async ({ agent, scope }) =>
 		(
 			await contentRead(scopeReader(scope), { op: "summaries", depth: 0, sessionKey: null, limit: 50, offset: 0 })

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { type ResolvedMemoryConfig, loadMemoryConfig } from "../../config/memory-config";
 import { hybridRecall as scopedHybridRecall } from "./memory-search";
-import { hasFreshnessIntent } from "../temporal/recall";
+import { pure, type RecallTemporalMeta } from "@signet/core-binding";
 import { type LocalScopeHint, withLocalReadScope } from "../scope/test-support/local-read-scope";
 import type { RecallParams } from "./memory-search";
 
@@ -22,6 +22,10 @@ const DAY_MS = 86_400_000;
 const TEST_NOW_MS = Date.now();
 const OLDER_CREATED = new Date(TEST_NOW_MS - 130 * DAY_MS).toISOString();
 const RECENT_CREATED = new Date(TEST_NOW_MS - 8 * DAY_MS).toISOString();
+
+function hasFreshnessIntent(query: string): boolean {
+	return pure<readonly [RecallTemporalMeta | null, boolean]>("recall.temporalIntent", { query, timezone: "UTC" })[1];
+}
 
 describe("hasFreshnessIntent", () => {
 	it("detects explicit freshness terms", async () => {

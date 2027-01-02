@@ -59,64 +59,72 @@ fn read_rows(
     params: &[Value],
     rows: &mut Vec<TemporalRecallRow>,
 ) -> Result<()> {
-    let found = tx.query(sql, crate::Params::Positional(params))?;
-    for i in 0..found.rows.len() {
-        let value = |key| found.value(i, key);
-        let text = |key| value(key).and_then(Value::as_str);
-        let owned = |key| text(key).map(str::to_owned);
-        let required =
-            |col| owned(col).ok_or_else(|| Error::Invalid(format!("Missing temporal {col}")));
-        let nonempty = |key| owned(key).filter(|s| !s.is_empty());
-        let number = |key| match value(key) {
-            Some(Value::Real(n)) => Some(*n),
-            Some(Value::Integer(n)) => Some(*n as f64),
-            _ => None,
-        };
-        let subject_type = required("subject_type")?;
-        let subject_id = required("subject_id")?;
-        let temporal_facet = facet(&required("facet")?)?;
-        let facet_name = temporal_facet.name();
-        let start = required("start_at")?;
-        let source_path = owned("source_path");
-        let mut content = owned("content")
-            .unwrap_or_else(|| format!("[Temporal {facet_name}: {subject_type} {subject_id}]"));
-        if value("copied").and_then(Value::as_i64) == Some(1) {
-            content = if subject_type == "session_summary" {
-                crate::memory_heads::sanitize_transcript(&content, false)?
-            } else {
-                crate::memory_heads::normalize_markdown_body(&content)
+    tx.query_each(
+        sql,
+        crate::Params::Positional(params),
+        &mut |columns, row| {
+            let value = |key| {
+                columns
+                    .iter()
+                    .position(|column| column == key)
+                    .and_then(|index| row.get(index))
             };
-        }
-        if let Some(path) = &source_path {
-            content = format!("[Source artifact: {path}]\n{content}");
-        }
-        rows.push(TemporalRecallRow {
-            id: format!("temporal:{subject_type}:{subject_id}:{facet_name}"),
-            content,
-            content_length: 0,
-            truncated: false,
-            score: number("rank").unwrap_or(0.1).clamp(0.1, 1.0),
-            source: format!("temporal_{facet_name}"),
-            source_id: nonempty("source_id"),
-            session_id: nonempty("session_id"),
-            source_path: source_path.filter(|s| !s.is_empty()),
-            r#type: owned("type").unwrap_or_else(|| subject_type.clone()),
-            tags: owned("tags"),
-            pinned: value("pinned").and_then(Value::as_i64) == Some(1),
-            importance: number("importance").unwrap_or(0.65),
-            who: owned("who").unwrap_or_else(|| "temporal".into()),
-            project: owned("project"),
-            created_at: owned("created_at").unwrap_or_else(|| start.clone()),
-            visibility: value("visibility").map(|_| owned("visibility")),
-            scope: value("scope").map(|_| owned("scope")),
-            temporal_facet,
-            temporal_start_at: start,
-            temporal_end_at: owned("end_at"),
-            subject_type,
-            subject_id,
-        });
-    }
-    Ok(())
+            let text = |key| value(key).and_then(Value::as_str);
+            let owned = |key| text(key).map(str::to_owned);
+            let required =
+                |col| owned(col).ok_or_else(|| Error::Invalid(format!("Missing temporal {col}")));
+            let nonempty = |key| owned(key).filter(|s| !s.is_empty());
+            let number = |key| match value(key) {
+                Some(Value::Real(n)) => Some(*n),
+                Some(Value::Integer(n)) => Some(*n as f64),
+                _ => None,
+            };
+            let subject_type = required("subject_type")?;
+            let subject_id = required("subject_id")?;
+            let temporal_facet = facet(&required("facet")?)?;
+            let facet_name = temporal_facet.name();
+            let start = required("start_at")?;
+            let source_path = owned("source_path");
+            let mut content = owned("content")
+                .unwrap_or_else(|| format!("[Temporal {facet_name}: {subject_type} {subject_id}]"));
+            if value("copied").and_then(Value::as_i64) == Some(1) {
+                content = if subject_type == "session_summary" {
+                    crate::memory_heads::sanitize_transcript(&content, false)?
+                } else {
+                    crate::memory_heads::normalize_markdown_body(&content)
+                };
+            }
+            if let Some(path) = &source_path {
+                content = format!("[Source artifact: {path}]\n{content}");
+            }
+            rows.push(TemporalRecallRow {
+                id: format!("temporal:{subject_type}:{subject_id}:{facet_name}"),
+                content,
+                content_length: 0,
+                truncated: false,
+                score: number("rank").unwrap_or(0.1).clamp(0.1, 1.0),
+                source: format!("temporal_{facet_name}"),
+                source_id: nonempty("source_id"),
+                session_id: nonempty("session_id"),
+                source_path: source_path.filter(|s| !s.is_empty()),
+                r#type: owned("type").unwrap_or_else(|| subject_type.clone()),
+                tags: owned("tags"),
+                pinned: value("pinned").and_then(Value::as_i64) == Some(1),
+                importance: number("importance").unwrap_or(0.65),
+                who: owned("who").unwrap_or_else(|| "temporal".into()),
+                project: owned("project"),
+                created_at: owned("created_at").unwrap_or_else(|| start.clone()),
+                visibility: value("visibility").map(|_| owned("visibility")),
+                scope: value("scope").map(|_| owned("scope")),
+                temporal_facet,
+                temporal_start_at: start,
+                temporal_end_at: owned("end_at"),
+                subject_type,
+                subject_id,
+            });
+            Ok(true)
+        },
+    )
 }
 
 pub(super) fn select(
