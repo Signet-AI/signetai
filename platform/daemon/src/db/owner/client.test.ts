@@ -92,6 +92,15 @@ async function waitFor(predicate: () => boolean, timeoutMs = 2_000): Promise<voi
 	}
 }
 
+function signalled(pid: number): boolean {
+	if (process.platform !== "linux") return true;
+	try {
+		return /^(?:State:\s+Z|CoreDumping:\s+1)/m.test(readFileSync(`/proc/${pid}/status`, "utf8"));
+	} catch {
+		return true;
+	}
+}
+
 async function rejected(promise: Promise<unknown>): Promise<unknown> {
 	try {
 		await promise;
@@ -2231,6 +2240,7 @@ describe("DB owner client", () => {
 			const pid = client.health().pid;
 			if (pid === null) throw new Error("owner did not publish a pid");
 			process.kill(pid, process.platform === "win32" ? "SIGKILL" : "SIGABRT");
+			await waitFor(() => signalled(pid));
 			const fast = client.submit<unknown[]>(
 				{ kind: "query", statement: { sql: "SELECT 1 AS value", result: "all" } },
 				{ operation: "recall.immediate-sigabrt-recovery", lane: "read", deadlineMs: 5_000 },
