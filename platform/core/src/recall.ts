@@ -19,12 +19,12 @@ export interface RecallRow extends RecallPartitionableRow {
 	readonly source?: string;
 	readonly source_id?: string;
 	readonly source_path?: string;
-	readonly who?: string;
+	readonly who?: string | null;
 	readonly type?: string;
 	readonly tags?: string | null;
 	readonly pinned?: boolean | number;
 	readonly project?: string | null;
-	readonly importance?: number;
+	readonly importance?: number | null;
 	readonly already_recalled?: boolean;
 	readonly temporal_facet?: TemporalFacet;
 	readonly temporal_start_at?: string;
@@ -48,7 +48,9 @@ export interface RecallMeta {
 
 export type AggregateRecallBudget = "small" | "medium" | "large";
 
-export type TemporalFacet = "captured" | "session" | "source" | "observed" | "occurred" | "valid";
+export type { TemporalFacet } from "@signet/core-binding";
+
+type TemporalFacet = import("@signet/core-binding").TemporalFacet;
 
 export interface RecallTimeOptions {
 	readonly start?: string;
@@ -57,16 +59,9 @@ export interface RecallTimeOptions {
 	readonly mode?: "auto" | "timeline" | "filter";
 }
 
-export interface RecallTemporalMeta {
-	readonly mode: "timeline" | "filter";
-	readonly source: "query" | "request";
-	readonly originalQuery: string;
-	readonly contentQuery: string;
-	readonly start: string;
-	readonly end: string;
+export type RecallTemporalMeta = Readonly<Omit<import("@signet/core-binding").RecallTemporalMeta, "facets">> & {
 	readonly facets: readonly TemporalFacet[];
-	readonly window?: "exact" | "widened" | "unfiltered";
-}
+};
 
 export interface AggregateRecallMeta {
 	readonly savedMemoryId: string | null;

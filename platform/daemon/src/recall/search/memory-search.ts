@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { recallAgentId } from "./filters";
+import { recallAgentId, searchFilters } from "./filters";
 import {
 	type AccountingProvenance,
 	type AccountingSummaryProvenance,
@@ -15,13 +15,7 @@ import {
 	redactCredentialsDeep,
 	requireReadScope,
 } from "@signet/core";
-import type {
-	FtsBase,
-	MemorySearchFilters,
-	RecallReadProvenance,
-	SearchCompleteness,
-	SearchDegradation,
-} from "@signet/core-binding";
+import type { FtsBase, RecallReadProvenance, SearchCompleteness, SearchDegradation } from "@signet/core-binding";
 import { expandScopeSlots, scopeSlotSql, type ScopeSlot } from "../../db/owner/statement-scope";
 import { normalizeAndHashContent } from "../text/content-normalization";
 import { getDbAccessor, getDbAccessorPath, withoutReadSnapshot } from "../../db/owner/accessor";
@@ -98,7 +92,7 @@ import { type RecallDedupeMeta, applyRecallDedupeAsync, readDeliveredItems } fro
 import { recordFirstSourceRecall } from "../../telemetry/search/source-lifecycle";
 import { escapeLike } from "../../db/owner/sql-utils";
 import { recordRecallPerformed } from "../../telemetry/search/recall";
-import { type TemporalTimeOptions, hasFreshnessIntent, resolveTemporalRecall } from "../temporal/recall";
+import { type TemporalTimeOptions, resolveTemporalRecall } from "../temporal/recall";
 
 export { activeMemoryStateSql };
 
@@ -210,8 +204,8 @@ export interface RecallResult {
 	type: string;
 	tags: string | null;
 	pinned: boolean;
-	importance: number;
-	who: string;
+	importance: number | null;
+	who: string | null;
 	project: string | null;
 	created_at: string;
 	visibility?: string | null;
@@ -568,21 +562,6 @@ async function mergeShardRows<Row>(
 	const rows: Row[] = [];
 	for (const table of tables) rows.push(...(await read(table)));
 	return rows.sort(compare).slice(0, limit);
-}
-
-function searchFilters(params: import("./filters").MemorySearchFilterFields): MemorySearchFilters {
-	return {
-		scope: params.scope ?? null,
-		type: params.type ?? null,
-		tags: params.tags ?? null,
-		who: params.who ?? null,
-		pinned: params.pinned ?? null,
-		importanceMin: params.importance_min ?? null,
-		since: params.since ?? null,
-		until: params.until ?? null,
-		project: params.project ?? null,
-		excludeAggregateRecall: params.aggregate === true || params.excludeAggregateRecallMemories === true,
-	};
 }
 
 function keywordRequest(
@@ -2465,13 +2444,11 @@ async function scopedHybridRecall(
 		};
 	};
 
-	const temporal = resolveTemporalRecall({
+	const temporal = await resolveTemporalRecall({
 		query,
 		time: params.time,
 		limit,
-		agentId: params.agentId,
-		readPolicy: params.readPolicy,
-		policyGroup: params.policyGroup,
+		agentId: actingAgentId,
 		project: params.project,
 		scope: params.scope,
 		type: params.type,
@@ -2483,19 +2460,12 @@ async function scopedHybridRecall(
 		until: params.until,
 		aggregate: params.aggregate === true,
 		excludeAggregateRecallMemories: params.excludeAggregateRecallMemories,
-		sessionKey: params.sessionKey,
 		transcriptEvidence: params.transcriptEvidence,
 		readScope: params.readScope,
-		...(delivered
-			? {
-					skip: (id: string) => {
-						if (!delivered.has(id)) return false;
-						selectionSuppressedIds.add(id);
-						return true;
-					},
-				}
-			: {}),
+		delivered: delivered ?? undefined,
+		signal: execution?.signal,
 	});
+	for (const id of temporal.suppressedIds) selectionSuppressedIds.add(id);
 	if (temporal.response) {
 		return await finish({ ...temporal.response, results: [...temporal.response.results] });
 	}
@@ -2543,8 +2513,7 @@ async function scopedHybridRecall(
 		[...temporalCandidateSet].map((id) => [id, Math.max(minScore, 0.05)]),
 	);
 	const temporalNowMs = Date.now();
-	const freshnessIntent =
-		cfg.search.temporal_prior_enabled && !params.since && !params.until && hasFreshnessIntent(params.query);
+	const freshnessIntent = cfg.search.temporal_prior_enabled && !params.since && !params.until && temporal.freshness;
 
 	const keywordQuery = sanitizeFtsQuery((params.keywordQuery ?? query).trim());
 	let queryVecSettled = false;

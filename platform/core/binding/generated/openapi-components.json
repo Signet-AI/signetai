@@ -8088,6 +8088,7 @@
         "recall.recordSearchObservation",
         "recall.check",
         "recall.ledgerRead",
+        "recall.temporal",
         "memory.saveAggregate",
         "memory.commitCompaction",
         "memory.purgeAuthoredPage",
@@ -9006,6 +9007,23 @@
             },
             "op": {
               "const": "recall.ledgerRead",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/TemporalRecallPayload"
+            },
+            "op": {
+              "const": "recall.temporal",
               "type": "string"
             }
           },
@@ -21387,6 +21405,55 @@
       "title": "RecallSelection",
       "type": "object"
     },
+    "RecallTemporalMeta": {
+      "properties": {
+        "contentQuery": {
+          "type": "string"
+        },
+        "end": {
+          "type": "string"
+        },
+        "facets": {
+          "items": {
+            "$ref": "#/components/schemas/TemporalFacet"
+          },
+          "type": "array"
+        },
+        "mode": {
+          "$ref": "#/components/schemas/TemporalIntentMode"
+        },
+        "originalQuery": {
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/components/schemas/TemporalSource"
+        },
+        "start": {
+          "type": "string"
+        },
+        "window": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/TemporalWindow"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "mode",
+        "source",
+        "originalQuery",
+        "contentQuery",
+        "start",
+        "end",
+        "facets"
+      ],
+      "title": "RecallTemporalMeta",
+      "type": "object"
+    },
     "RecordLivePromptPayload": {
       "additionalProperties": false,
       "properties": {
@@ -24973,6 +25040,57 @@
       "title": "TelemetryCliFinishResponse",
       "type": "object"
     },
+    "TemporalCalendarDay": {
+      "properties": {
+        "day": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "month": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "year": {
+          "format": "int32",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "year",
+        "month",
+        "day"
+      ],
+      "title": "TemporalCalendarDay",
+      "type": "object"
+    },
+    "TemporalCalendarQuery": {
+      "properties": {
+        "contentQuery": {
+          "type": "string"
+        },
+        "end": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/TemporalCalendarDay"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "start": {
+          "$ref": "#/components/schemas/TemporalCalendarDay"
+        }
+      },
+      "required": [
+        "start",
+        "contentQuery"
+      ],
+      "title": "TemporalCalendarQuery",
+      "type": "object"
+    },
     "TemporalExpandMemory": {
       "properties": {
         "content": {
@@ -25125,6 +25243,26 @@
       "title": "TemporalExpandTranscript",
       "type": "object"
     },
+    "TemporalFacet": {
+      "enum": [
+        "captured",
+        "session",
+        "source",
+        "observed",
+        "occurred",
+        "valid"
+      ],
+      "title": "TemporalFacet",
+      "type": "string"
+    },
+    "TemporalIntentMode": {
+      "enum": [
+        "timeline",
+        "filter"
+      ],
+      "title": "TemporalIntentMode",
+      "type": "string"
+    },
     "TemporalMemory": {
       "additionalProperties": false,
       "properties": {
@@ -25156,6 +25294,284 @@
       ],
       "title": "TemporalMemory",
       "type": "object"
+    },
+    "TemporalRecallPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "delivered": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "filters": {
+          "$ref": "#/components/schemas/MemorySearchFilters"
+        },
+        "intent": {
+          "$ref": "#/components/schemas/RecallTemporalMeta"
+        },
+        "limit": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "memoryOnly": {
+          "type": "boolean"
+        },
+        "transcriptEvidence": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "intent",
+        "filters",
+        "memoryOnly",
+        "transcriptEvidence",
+        "limit",
+        "delivered"
+      ],
+      "title": "TemporalRecallPayload",
+      "type": "object"
+    },
+    "TemporalRecallResponse": {
+      "properties": {
+        "meta": {
+          "$ref": "#/components/schemas/TemporalResponseMeta"
+        },
+        "query": {
+          "type": "string"
+        },
+        "results": {
+          "items": {
+            "$ref": "#/components/schemas/TemporalRecallRow"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "results",
+        "query",
+        "meta"
+      ],
+      "title": "TemporalRecallResponse",
+      "type": "object"
+    },
+    "TemporalRecallResult": {
+      "properties": {
+        "adjustedQuery": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "candidateIds": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "intent": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/RecallTemporalMeta"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "response": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/TemporalRecallResponse"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "suppressedIds": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "suppressedIds"
+      ],
+      "title": "TemporalRecallResult",
+      "type": "object"
+    },
+    "TemporalRecallRow": {
+      "properties": {
+        "content": {
+          "type": "string"
+        },
+        "content_length": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "created_at": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "importance": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "pinned": {
+          "type": "boolean"
+        },
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scope": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "score": {
+          "format": "double",
+          "type": "number"
+        },
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "type": "string"
+        },
+        "source_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "subject_id": {
+          "type": "string"
+        },
+        "subject_type": {
+          "type": "string"
+        },
+        "tags": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "temporal_end_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "temporal_facet": {
+          "$ref": "#/components/schemas/TemporalFacet"
+        },
+        "temporal_start_at": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "type": {
+          "type": "string"
+        },
+        "visibility": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "who": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "content",
+        "content_length",
+        "truncated",
+        "score",
+        "source",
+        "type",
+        "pinned",
+        "created_at",
+        "temporal_facet",
+        "temporal_start_at",
+        "subject_type",
+        "subject_id"
+      ],
+      "title": "TemporalRecallRow",
+      "type": "object"
+    },
+    "TemporalResponseMeta": {
+      "properties": {
+        "hasSupplementary": {
+          "type": "boolean"
+        },
+        "noHits": {
+          "type": "boolean"
+        },
+        "temporal": {
+          "$ref": "#/components/schemas/RecallTemporalMeta"
+        },
+        "totalReturned": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "totalReturned",
+        "hasSupplementary",
+        "noHits",
+        "temporal"
+      ],
+      "title": "TemporalResponseMeta",
+      "type": "object"
+    },
+    "TemporalSource": {
+      "enum": [
+        "query",
+        "request"
+      ],
+      "title": "TemporalSource",
+      "type": "string"
+    },
+    "TemporalWindow": {
+      "enum": [
+        "exact",
+        "widened",
+        "unfiltered"
+      ],
+      "title": "TemporalWindow",
+      "type": "string"
     },
     "ThreadHead": {
       "additionalProperties": false,

@@ -1308,5 +1308,25 @@
 		"path": "platform/daemon/src/runtime/service/single-instance-lock.ts",
 		"reason": "The startup lock is native (signet-core-sqlite startup_lock.rs, taken through platform/daemon/src/workspace/startup-lock.ts), so Node can take it and Windows holds no file open.",
 		"retiredIn": "2026-12-30"
+	},
+	{
+		"path": "platform/daemon/src/recall/temporal/fallback.ts",
+		"reason": "No production caller or package export; removed the unshipped implementation.",
+		"retiredIn": "2027-01-01"
+	},
+	{
+		"path": "platform/daemon/src/recall/temporal/timeline.ts",
+		"reason": "No production caller or package export; removed the unshipped implementation.",
+		"retiredIn": "2027-01-01"
+	},
+	{
+		"path": "platform/daemon/src/recall/temporal/memory-timeline.ts",
+		"reason": "No production caller or package export; removed the unshipped implementation.",
+		"retiredIn": "2027-01-01"
+	},
+	{
+		"path": "platform/daemon/src/recall/temporal/memory-timeline.test.ts",
+		"reason": "Only tested a retired temporal implementation; no shipped caller.",
+		"retiredIn": "2027-01-02"
 	}
 ]

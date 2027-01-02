@@ -85,7 +85,7 @@ fn source_ids(value: &str) -> Result<String> {
         .map_err(|err| Error::Invalid(err.to_string()))
 }
 
-fn normalize_body(text: &str) -> String {
+pub(crate) fn normalize_markdown_body(text: &str) -> String {
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
     let mut lines: Vec<&str> = text
         .split('\n')
@@ -186,9 +186,9 @@ fn read_source(
     let transcript = field("source_type") == Some("transcript");
     let mut text = if transcript {
         let copy;
-        sanitize(
+        sanitize_transcript(
             if kind == "artifact" {
-                copy = normalize_body(content);
+                copy = normalize_markdown_body(content);
                 &copy
             } else {
                 content
@@ -573,7 +573,7 @@ fn plain(text: &str) -> Result<String> {
     Ok(trim(&re[9].replace_all(&kept.join("\n"), "\n\n")).into())
 }
 
-fn sanitize(content: &str, preserve_authors: bool) -> Result<String> {
+pub(crate) fn sanitize_transcript(content: &str, preserve_authors: bool) -> Result<String> {
     let mut all_json = true;
     let mut json = Vec::new();
     let mut mixed = Vec::new();

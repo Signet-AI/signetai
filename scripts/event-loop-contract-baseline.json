@@ -2031,7 +2031,7 @@
     },
     {
       "path": "recall/search/memory-search.ts",
-      "line": 3130,
+      "line": 3099,
       "api": "withReadDbAsync",
       "source": ".withReadDbAsync(",
       "category": "hot-path",
@@ -2039,7 +2039,7 @@
     },
     {
       "path": "recall/search/memory-search.ts",
-      "line": 3210,
+      "line": 3179,
       "api": "withReadDbAsync",
       "source": ".withReadDbAsync(",
       "category": "hot-path",
@@ -2047,7 +2047,7 @@
     },
     {
       "path": "recall/search/memory-search.ts",
-      "line": 3257,
+      "line": 3226,
       "api": "withReadDbAsync",
       "source": ".withReadDbAsync(",
       "category": "hot-path",
@@ -2055,7 +2055,7 @@
     },
     {
       "path": "recall/search/memory-search.ts",
-      "line": 3355,
+      "line": 3324,
       "api": "withReadDbAsync",
       "source": ".withReadDbAsync(",
       "category": "hot-path",
@@ -2063,39 +2063,11 @@
     },
     {
       "path": "recall/search/memory-search.ts",
-      "line": 3702,
+      "line": 3671,
       "api": "withReadDbAsync",
       "source": ".withReadDbAsync(",
       "category": "hot-path",
       "siteToken": "db:recall.final-candidates.hydrate"
-    },
-    {
-      "path": "recall/temporal/fallback.ts",
-      "line": 39,
-      "api": "withReadDb",
-      "source": "return getDbAccessor().withReadDb(",
-      "category": "hot-path"
-    },
-    {
-      "path": "recall/temporal/fallback.ts",
-      "line": 156,
-      "api": "withReadDb",
-      "source": "const rows = getDbAccessor().withReadDb((db: import(\"../../db/owner/accessor\").ReadDb) => {",
-      "category": "hot-path"
-    },
-    {
-      "path": "recall/temporal/fallback.ts",
-      "line": 205,
-      "api": "withReadDb",
-      "source": "const rows = getDbAccessor().withReadDb((db: import(\"../../db/owner/accessor\").ReadDb) => {",
-      "category": "hot-path"
-    },
-    {
-      "path": "recall/temporal/recall.ts",
-      "line": 469,
-      "api": "withReadDb",
-      "source": "return getDbAccessor().withReadDb((db: import(\"../../db/owner/accessor\").ReadDb) => {",
-      "category": "hot-path"
     },
     {
       "path": "runtime/logging/logger.ts",

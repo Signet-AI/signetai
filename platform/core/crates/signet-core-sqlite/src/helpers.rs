@@ -299,6 +299,9 @@ pub fn call(conn: Option<&mut dyn Connection>, op: &str, p: &Value) -> Result<Va
             )
         }
         "maintenance.caps" => value(signet_core::maintenance_contract::caps()),
+        "recall.temporalIntent" => value(signet_core::recall::temporal::parse_intent(text(
+            p, "query",
+        )?)),
         "graph.normalizeEntityName" => value(signet_core::entity_quality::normalize_entity_name(
             text(p, "name")?,
         )),

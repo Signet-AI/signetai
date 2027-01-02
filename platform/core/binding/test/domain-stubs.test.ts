@@ -209,6 +209,28 @@ const cases = [
 	{ op: "recall.check", payload: { ...read, input: { sessionKey: "session", itemIds: [], includeRecalled: false } } },
 	{ op: "recall.ledgerRead", payload: { ...read, input: { sessionKey: "session", before: null, limit: 1 } } },
 	{
+		op: "recall.temporal",
+		payload: {
+			...read,
+			input: {
+				intent: {
+					mode: "timeline",
+					source: "query",
+					originalQuery: "2026-08-01",
+					contentQuery: "",
+					start: "2026-08-01T00:00:00.000Z",
+					end: "2026-08-02T00:00:00.000Z",
+					facets: ["captured"],
+				},
+				filters: {},
+				memoryOnly: false,
+				transcriptEvidence: true,
+				limit: 10,
+				delivered: [],
+			},
+		},
+	},
+	{
 		op: "memory.saveAggregate",
 		payload: {
 			...mutation,
