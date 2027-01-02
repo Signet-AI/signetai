@@ -31,6 +31,8 @@ import {
 	getEmbeddingGapStats,
 	pruneGenericEntities,
 	pruneTerminalJobs,
+	type RebuildIndexesResult,
+	rebuildDerivedIndexes,
 	reembedMissingMemories,
 	reembedModelMigration,
 	releaseStaleLeases,
@@ -1346,6 +1348,53 @@ describe("checkFtsConsistency", () => {
 		expect(results.filter((result) => /already in progress/i.test(result.message))).toHaveLength(1);
 		expect(asyncWriterUsed).toBe(true);
 		expect(repairAuditCount(db, "checkFtsConsistency")).toBe(1);
+	});
+});
+
+describe("rebuildDerivedIndexes", () => {
+	let db: Database;
+	let accessor: DbAccessor;
+	let embedded: string[];
+	const embed = async (content: string): Promise<number[]> => {
+		embedded.push(content);
+		return [0.1, 0.2, 0.3];
+	};
+	const rebuild = (integrity: RebuildIndexesResult["integrity"]) =>
+		rebuildDerivedIndexes(accessor, TEST_CFG, CTX_OPERATOR, createRateLimiter(), embed, TEST_EMBEDDING_CFG, integrity);
+
+	beforeEach(() => {
+		db = createMigrationDb(":memory:");
+		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
+		ensureVecTable(db);
+		accessor = asAccessor(db);
+		resetFtsRebuildConfirmation();
+		embedded = [];
+		insertMemory(db, "mem-indexed");
+		insertMemory(db, "mem-missing");
+		installMemoriesFtsWithTokenizer(db, "mem-indexed", "porter unicode61");
+	});
+
+	afterEach(() => {
+		db.close();
+	});
+
+	it("repairs the full-text index when the integrity check passes", async () => {
+		const result = await rebuild({ ok: true, messages: [] });
+		expect(result.integrity.ok).toBe(true);
+		expect(result.fts.repaired).toBe(true);
+		expect(result.summary).toStartWith("integrity: ok · FTS: repaired");
+		expect(embedded).not.toEqual([]);
+	});
+
+	it("writes nothing when the integrity check fails", async () => {
+		const integrity = { ok: false, messages: ["CHECK constraint failed in broken"] };
+		const result = await rebuild(integrity);
+		expect(result.integrity).toEqual(integrity);
+		expect(result.fts.repaired).toBe(false);
+		expect(result.summary).toStartWith("blocked: integrity check found 1 issue(s)");
+		expect(embedded).toEqual([]);
+		expect(db.prepare("SELECT COUNT(*) AS count FROM memories_fts_docsize").get()).toEqual({ count: 1 });
+		expect(repairAuditCount(db, "checkFtsConsistency")).toBe(0);
 	});
 });
 
