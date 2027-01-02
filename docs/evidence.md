@@ -54,11 +54,11 @@ Owner: `platform/daemon/src/ontology/claims/trace.ts`.
 
 Contradiction state records that two observations conflict. It is not a third truth value: both claims keep their status and lineage, and nothing picks a winner by source kind or confidence.
 
-The only persisted detector is a deterministic lexical guard (`detectProspectiveContradictionRisk`). It calls no inference provider and creates no edges or entities.
+The only persisted detector is a deterministic lexical guard (`contradiction_risk`). It calls no inference provider and creates no edges or entities.
 
 Why: graph noise and inference cost stay bounded, and nothing automatic resolves a conflict the evidence does not resolve.
 
-Owner: `platform/daemon/src/ontology/contradictions/state.ts`, `platform/daemon/src/ontology/contradictions/antonyms.ts`.
+Owner: `platform/core/crates/signet-core/src/ontology/contradictions.rs`.
 
 ## Attention is not evidence
 

@@ -45,31 +45,7 @@ pub(crate) fn record_access(
 ) -> Result<ChangedRows> {
     let scope = permit.scope()?;
     let (predicate, selection) = if let Some(recall) = &input.recall {
-        use crate::isolation_contract::RequestedReach;
-        let authority = permit.principal().ok_or(Error::AuthorityChanged)?;
-        let reader = crate::isolation_authorization::require_principal_in_tx(
-            tx,
-            &recall.reader.principal,
-            Some(permit.now()),
-        )?;
-        let same_agent = match &recall.reader.requested_reach {
-            RequestedReach::All => authority.bound_agent_id().is_none(),
-            RequestedReach::Own { agent_id }
-            | RequestedReach::Shared { agent_id }
-            | RequestedReach::Group { agent_id, .. } => *agent_id == scope.agent_id,
-        };
-        if !same_agent
-            || authority.kind() != reader.kind()
-            || authority.credential() != reader.credential()
-            || authority.user_id() != reader.user_id()
-            || scope.project.is_some()
-            || scope.compartment_id.is_some()
-            || scope.session_key.is_some()
-        {
-            return Err(Error::AuthorityChanged);
-        }
-        let read_scope =
-            crate::isolation_scope::resolve_scope_in_tx(tx, authority, &recall.reader)?;
+        let read_scope = permit.reader_scope(tx, &recall.reader)?;
         let filter = crate::isolation_search::memory_search_filter(&recall.filters, &read_scope)?;
         (filter.sql, filter.params)
     } else {

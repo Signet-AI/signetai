@@ -7,7 +7,7 @@ import { Hono } from "hono";
 import { closeDbAccessor, getDbAccessor, initDbAccessorLite } from "../platform/daemon/src/db/owner/accessor";
 import { createDbOwnerClient } from "../platform/daemon/src/db/owner/client";
 import { registerDbOwnerClient } from "../platform/daemon/src/db/owner/runtime";
-import { createEpistemicAssertion } from "../platform/daemon/src/ontology/claims/assertions";
+import { createAssertion } from "../platform/daemon/test-support/assertion-fixture";
 import { extractOntologyProposals } from "../platform/daemon/src/ontology/extraction/source-extraction";
 import { registerOntologyRoutes } from "../platform/daemon/src/http/routes/ontology-routes";
 
@@ -143,21 +143,37 @@ export async function runObserverBeliefEval(): Promise<ObserverBeliefEvalResult>
 			useProvider: true,
 			provider: providerForSpeaker("Bob"),
 		});
-		const assertionsA = extractedA.assertions.map((assertion) =>
-			createEpistemicAssertion(getDbAccessor(), {
-				...assertion,
-				agentId: AGENT_A,
-				sourceKind: "transcript",
-				sourceId: "conversation-a",
-			}),
+		const assertionsA = await Promise.all(
+			extractedA.assertions.map((assertion) =>
+				createAssertion({
+					entity: assertion.entity,
+					entityId: assertion.entity_id,
+					predicate: assertion.predicate,
+					content: assertion.content,
+					speaker: assertion.speaker,
+					confidence: assertion.confidence,
+					evidence: assertion.evidence,
+					agentId: AGENT_A,
+					sourceKind: "transcript",
+					sourceId: "conversation-a",
+				}),
+			),
 		);
-		const assertionsB = extractedB.assertions.map((assertion) =>
-			createEpistemicAssertion(getDbAccessor(), {
-				...assertion,
-				agentId: AGENT_B,
-				sourceKind: "transcript",
-				sourceId: "conversation-b",
-			}),
+		const assertionsB = await Promise.all(
+			extractedB.assertions.map((assertion) =>
+				createAssertion({
+					entity: assertion.entity,
+					entityId: assertion.entity_id,
+					predicate: assertion.predicate,
+					content: assertion.content,
+					speaker: assertion.speaker,
+					confidence: assertion.confidence,
+					evidence: assertion.evidence,
+					agentId: AGENT_B,
+					sourceKind: "transcript",
+					sourceId: "conversation-b",
+				}),
+			),
 		);
 		const contentA = messageForSpeaker(INTERLEAVED_CONVERSATION, "Alice");
 		const contentB = messageForSpeaker(INTERLEAVED_CONVERSATION, "Bob");

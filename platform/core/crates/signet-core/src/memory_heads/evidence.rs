@@ -7,6 +7,7 @@ use serde_json::Value as Json;
 use crate::domain_types::HeadQuote;
 use crate::executor::Tx;
 use crate::isolation_content::redact_credentials;
+use crate::isolation_contract::RequestedReach;
 use crate::isolation_scope::ReadScope;
 use crate::read_scope::{ScopeColumns, read_scope_sql};
 use crate::{Error, Params, Result, Value};
@@ -15,11 +16,11 @@ use super::ecmascript_space;
 use super::quotes::{contains_units, quote_units};
 use super::transcript_json::{self, Json as TranscriptJson};
 
-pub(super) fn trim(value: &str) -> &str {
+pub(crate) fn trim(value: &str) -> &str {
     value.trim_matches(ecmascript_space)
 }
 
-pub(super) struct EvidenceSource {
+pub(crate) struct EvidenceSource {
     pub kind: &'static str,
     pub id: String,
 }
@@ -35,6 +36,14 @@ struct Rendered {
 }
 
 impl Rendered {
+    fn includes(&self, text: &str) -> bool {
+        if !self.transcript || !self.text.contains(transcript_json::SURROGATE) {
+            return self.text.contains(text);
+        }
+        let quote: Vec<u16> = text.encode_utf16().collect();
+        quote.is_empty() || contains_units(transcript_json::units(&self.text, true), &quote)
+    }
+
     fn contains(&self, quote: &HeadQuote, units: &[u16]) -> bool {
         if let HeadQuote::Text(text) = quote
             && (!self.transcript || !self.text.contains(transcript_json::SURROGATE))
@@ -97,11 +106,18 @@ fn normalize_body(text: &str) -> String {
     lines.join("\n")
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Accept {
+    Finished,
+    Unfinished,
+}
+
 fn read_source(
     tx: &mut Tx<'_>,
     agent: &str,
     scope: &ReadScope,
     reference: &str,
+    accept: Accept,
 ) -> Result<Option<Evidence>> {
     let Some((kind, suffix)) = trim(reference).split_once(':') else {
         return Ok(None);
@@ -176,7 +192,8 @@ fn read_source(
     })?;
     args.push(ids.into());
     let rows = tx.query(&format!("SELECT s.{id} AS evidence_id,{body} AS content,{selected} FROM {table} s WHERE s.agent_id=?{} AND {condition} ORDER BY {order} LIMIT 1", predicate.sql), Params::Positional(&args))?;
-    if rows.first("complete").and_then(Value::as_i64) != Some(1) {
+    let finished = rows.first("complete").and_then(Value::as_i64) == Some(1);
+    if accept == Accept::Finished && !finished {
         return Ok(None);
     }
     let field = |name| rows.first(name).and_then(Value::as_str);
@@ -218,6 +235,69 @@ fn read_source(
     }))
 }
 
+pub(crate) fn cited_source(
+    tx: &mut Tx<'_>,
+    agent: &str,
+    scope: &ReadScope,
+    reference: &str,
+    quote: Option<&str>,
+) -> Result<Option<(EvidenceSource, bool)>> {
+    let scope = match scope.reach() {
+        RequestedReach::Shared { agent_id } if !reference.starts_with("memory:") => scope
+            .with_reach(RequestedReach::Own {
+                agent_id: agent_id.clone(),
+            }),
+        _ => scope.clone(),
+    };
+    Ok(
+        read_source(tx, agent, &scope, reference, Accept::Unfinished)?.map(|found| {
+            let quoted = quote.is_none_or(|quote| found.rendered.includes(quote));
+            (found.source, quoted)
+        }),
+    )
+}
+
+pub(crate) struct SourceOrigin {
+    pub path: Option<String>,
+    pub entry: String,
+}
+
+pub(crate) fn source_origin(
+    tx: &mut Tx<'_>,
+    agent: &str,
+    reference: &str,
+) -> Result<Option<SourceOrigin>> {
+    const MEMORY: &str = "SELECT COALESCE(NULLIF(trim(source_path),''),NULLIF(trim(runtime_path),'')) AS path,COALESCE(source_id,id) AS entry
+        FROM memories WHERE agent_id=?1 AND memory_kind='episodic' AND COALESCE(is_deleted,0)=0 AND visibility!='archived' AND scope IS NULL
+        AND id IN (SELECT value FROM json_each(?2)) AND ?3 IS NOT NULL ORDER BY created_at DESC LIMIT 1";
+    const ARTIFACT: &str = "SELECT source_path AS path,COALESCE(NULLIF(trim(source_id),''),source_node_id,session_key,session_id,session_token) AS entry
+        FROM memory_artifacts WHERE agent_id=?1 AND COALESCE(is_deleted,0)=0
+        AND (source_path=?3 OR EXISTS(SELECT 1 FROM json_each(?2) WHERE value IN (source_node_id,session_id,session_key,session_token))) ORDER BY captured_at DESC LIMIT 1";
+    const TRANSCRIPT: &str = "SELECT CASE WHEN json_valid(source_meta_json) THEN NULLIF(trim(json_extract(source_meta_json,'$.managedPath')),'') END AS path,COALESCE(source_id,source_record_id,session_key) AS entry
+        FROM session_transcripts WHERE agent_id=?1 AND turn_storage IN (0,1) AND session_key IN (SELECT value FROM json_each(?2)) AND ?3 IS NOT NULL
+        ORDER BY COALESCE(completed_at,updated_at,created_at) DESC,created_at DESC LIMIT 1";
+    let reference = trim(reference);
+    let (tables, id) = match reference.split_once(':') {
+        Some(("memory", id)) => (&[MEMORY][..], id),
+        Some(("artifact" | "source", id)) => (&[ARTIFACT][..], id),
+        Some(("transcript" | "session", _)) => (&[TRANSCRIPT][..], reference),
+        Some(("summary", _)) => return Ok(None),
+        _ => (&[MEMORY, ARTIFACT, TRANSCRIPT][..], reference),
+    };
+    for sql in tables {
+        let args = [agent.into(), source_ids(id)?.into(), id.into()];
+        let rows = tx.query(sql, Params::Positional(&args))?;
+        let text = |name| rows.first(name).and_then(Value::as_str).map(str::to_owned);
+        if let Some(entry) = text("entry") {
+            return Ok(Some(SourceOrigin {
+                path: text("path"),
+                entry,
+            }));
+        }
+    }
+    Ok(None)
+}
+
 pub(super) fn quote_valid(
     tx: &mut Tx<'_>,
     agent: &str,
@@ -242,7 +322,9 @@ pub(super) fn quote_valid(
     if cache.sources.get(reference).is_some_and(Option::is_none) {
         return Ok(Some(false));
     }
-    let Some(Evidence { source, rendered }) = read_source(tx, agent, scope, reference)? else {
+    let Some(Evidence { source, rendered }) =
+        read_source(tx, agent, scope, reference, Accept::Finished)?
+    else {
         cache.sources.insert(reference.into(), None);
         return Ok(Some(false));
     };

@@ -582,3 +582,4 @@ export class Connection {
 }
 
 export * from "./domain.ts";
+export * from "./ontology.ts";

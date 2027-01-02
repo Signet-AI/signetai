@@ -23,7 +23,7 @@ const ITEMS_PAGE: i64 = 100;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct Actor {
+pub(crate) struct Actor {
     pub user_id: Option<String>,
     pub group_ids: Vec<String>,
     pub local: bool,
@@ -51,7 +51,7 @@ impl Actor {
     }
 }
 
-pub(super) struct Caller<'p> {
+pub(crate) struct Caller<'p> {
     pub authority: &'p Authority,
     pub principal: &'p IsolationPrincipal,
     pub now: &'p str,

@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../platform/daemon/src/db/owner/accessor";
-import { createEpistemicAssertionsInTx } from "../platform/daemon/src/ontology/claims/assertions";
+import { createAssertion } from "../platform/daemon/test-support/assertion-fixture";
 import { linkDerivedMemorySourcesInTx } from "../platform/daemon/src/memory/derived-memory-provenance";
 import {
 	type ClaimTraceResult,
@@ -200,16 +200,6 @@ try {
 			});
 			link(db, memoryId, "memory", sourceId);
 		}
-		createEpistemicAssertionsInTx(getDbAccessor(), db, [
-			{
-				agentId,
-				entityId: "eval-entity",
-				claimAttributeId: "eval-comp-a",
-				predicate: "denies",
-				content: "The editor does not use tabs.",
-				evidence: [{ source_ref: "memory:eval-source-a", quote: "prefers tabs" }],
-			},
-		]);
 
 		db.prepare(
 			`INSERT INTO session_transcripts
@@ -290,6 +280,14 @@ try {
 			content: "Fabricated claim.",
 		});
 		link(db, "eval-fabricated-derived", "memory", "does-not-exist");
+	});
+	await createAssertion({
+		agentId,
+		entityId: "eval-entity",
+		claimAttributeId: "eval-comp-a",
+		predicate: "denies",
+		content: "The editor does not use tabs.",
+		evidence: [{ source_ref: "memory:eval-source-a", quote: "prefers tabs" }],
 	});
 
 	const run = (name: string, expected: string, fn: () => unknown, check: (value: unknown) => boolean): void => {

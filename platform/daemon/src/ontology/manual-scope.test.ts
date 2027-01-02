@@ -13,29 +13,20 @@ import { extractOntologyProposals } from "./extraction/source-extraction";
 import { applyOntologyProposal, createOntologyProposal } from "./proposals/proposals";
 import { applyDreamingOperations } from "../dreaming/operations/operations";
 import {
-	createEpistemicAssertion,
-	archiveEpistemicAssertion,
-	linkEpistemicAssertionClaim,
-	supersedeEpistemicAssertion,
-} from "./claims/assertions";
+	archiveAssertion,
+	createAssertion,
+	linkAssertion,
+	restrictedScope,
+	supersedeAssertion,
+} from "../../test-support/assertion-fixture";
 import { Hono } from "hono";
 import { localPrincipal } from "../auth/principal";
 import { bindPrincipalAccess } from "../auth/agent-access";
 import { registerOntologyRoutes } from "../http/routes/ontology-routes";
-import type { ReadScope } from "../recall/scope/read-scope";
 
 const author = { userId: null, credential: "system" };
-const hiddenScope: ReadScope = {
-	reach: { kind: "own", agentId: "team" },
-	compartments: [],
-	projects: null,
-	source: { dreaming: { agentId: "team", compartmentId: null } },
-};
-const readableScope: ReadScope = {
-	...hiddenScope,
-	compartments: [91],
-	source: { dreaming: { agentId: "team", compartmentId: 91 } },
-};
+const hiddenScope = restrictedScope("team");
+const readableScope = restrictedScope("team", [91]);
 
 describe("manual ontology compartment boundaries", () => {
 	let dir = "";
@@ -136,15 +127,15 @@ describe("manual ontology compartment boundaries", () => {
 		expect(JSON.stringify(hiddenBody)).not.toContain("Hidden");
 	});
 
-	it("hides classified assertion subjects by name and id", () => {
+	it("hides classified assertion subjects by name and id", async () => {
 		getDbAccessor().withWriteTx((db) =>
 			db.exec(
 				`INSERT INTO entities (id,name,canonical_name,entity_type,agent_id,compartment_id,created_at,updated_at) VALUES ('e-hr','Layoff plan','layoff plan','project','team',91,datetime('now'),datetime('now'));`,
 			),
 		);
 		for (const selector of [{ entity: "Layoff plan" }, { entityId: "e-hr" }]) {
-			expect(() =>
-				createEpistemicAssertion(getDbAccessor(), {
+			await expect(
+				createAssertion({
 					agentId: "team",
 					readScope: hiddenScope,
 					...selector,
@@ -152,20 +143,20 @@ describe("manual ontology compartment boundaries", () => {
 					content: "confidential",
 					evidence: [{ source_kind: "memory", source_id: "m-hr", quote: "Alice Smith" }],
 				}),
-			).toThrow(selector.entityId ? "entity_id was not found" : "entity was not found");
+			).rejects.toThrow(selector.entityId ? "entity_id was not found" : "entity was not found");
 		}
 		expect(
 			getDbAccessor().withReadDb((db) => db.prepare("SELECT COUNT(*) AS n FROM epistemic_assertions").get()),
 		).toEqual({ n: 0 });
 	});
 
-	it("inherits assertion target and evidence labels and citations", () => {
+	it("inherits assertion target and evidence labels and citations", async () => {
 		getDbAccessor().withWriteTx((db) =>
 			db.exec(
 				`INSERT INTO entities (id,name,canonical_name,entity_type,agent_id,compartment_id,created_at,updated_at) VALUES ('e-hr','Layoff plan','layoff plan','project','team',91,datetime('now'),datetime('now'));`,
 			),
 		);
-		const assertion = createEpistemicAssertion(getDbAccessor(), {
+		const assertion = await createAssertion({
 			agentId: "team",
 			readScope: readableScope,
 			entityId: "e-hr",
@@ -194,7 +185,7 @@ describe("manual ontology compartment boundaries", () => {
 		INSERT INTO evidence_citations(derived_kind,derived_id,agent_id,evidence_kind,evidence_id) VALUES('entity','e-hr','team','memory','m-hr');
 		INSERT INTO memories(id,content,memory_kind,visibility,agent_id,created_at,updated_at) VALUES('m-public','Public observation.','episodic','normal','team','now','now');`),
 		);
-		const assertion = createEpistemicAssertion(getDbAccessor(), {
+		const assertion = await createAssertion({
 			agentId: "team",
 			readScope: readableScope,
 			entityId: "e-hr",
@@ -228,19 +219,19 @@ describe("manual ontology compartment boundaries", () => {
 		).toEqual([{ evidence_id: "m-hr" }, { evidence_id: "m-public" }]);
 	});
 
-	it("refuses a NULL-label assertion mutation pointing at a classified subject", () => {
+	it("refuses a NULL-label assertion mutation pointing at a classified subject", async () => {
 		getDbAccessor().withWriteTx((db) =>
 			db.exec(`INSERT INTO entities(id,name,entity_type,agent_id,compartment_id,created_at,updated_at) VALUES ('e-hr','HR','project','team',91,'now','now');
 		INSERT INTO epistemic_assertions(id,agent_id,subject_entity_id,predicate,content,normalized_content,asserted_at,created_by,created_at,updated_at) VALUES ('malformed','team','e-hr','believes','bad label','bad label','now','test','now','now')`),
 		);
-		expect(() =>
-			archiveEpistemicAssertion(getDbAccessor(), {
+		await expect(
+			archiveAssertion({
 				agentId: "team",
 				id: "malformed",
 				actor: "test",
 				readScope: readableScope,
 			}),
-		).toThrow("compartment_mismatch");
+		).rejects.toThrow("compartment_mismatch");
 		expect(
 			getDbAccessor().withReadDb((db) =>
 				db.prepare("SELECT status FROM epistemic_assertions WHERE id='malformed'").get(),
@@ -248,28 +239,25 @@ describe("manual ontology compartment boundaries", () => {
 		).toEqual({ status: "active" });
 	});
 
-	it("hides classified assertions across link archive and supersede", () => {
+	it("hides classified assertions across link archive and supersede", async () => {
 		getDbAccessor().withWriteTx((db) =>
 			db.exec(`INSERT INTO entities (id,name,canonical_name,entity_type,agent_id,created_at,updated_at) VALUES ('e-public','Public','public','project','team',datetime('now'),datetime('now'));
 		INSERT INTO epistemic_assertions (id,agent_id,subject_entity_id,predicate,content,normalized_content,asserted_at,created_by,created_at,updated_at,compartment_id) VALUES ('a-hr','team','e-public','believes','secret','secret',datetime('now'),'test',datetime('now'),datetime('now'),91);`),
 		);
 		for (const id of ["a-hr", "absent"]) {
 			const base = { agentId: "team", readScope: hiddenScope, id };
-			expect(() => archiveEpistemicAssertion(getDbAccessor(), { ...base, actor: "test" })).toThrow(
-				"assertion was not found",
-			);
-			expect(() => linkEpistemicAssertionClaim(getDbAccessor(), { ...base, attributeId: "absent" })).toThrow(
-				"assertion was not found",
-			);
-			expect(() =>
-				supersedeEpistemicAssertion(getDbAccessor(), {
-					...base,
+			await expect(archiveAssertion({ ...base, actor: "test" })).rejects.toThrow("assertion was not found");
+			await expect(linkAssertion({ ...base, attributeId: "absent" })).rejects.toThrow("assertion was not found");
+			await expect(
+				supersedeAssertion({
+					agentId: base.agentId,
+					readScope: base.readScope,
 					oldAssertionId: id,
 					predicate: "believes",
 					content: "new",
 					evidence: [{ quote: "new" }],
 				}),
-			).toThrow("assertion was not found");
+			).rejects.toThrow("assertion was not found");
 		}
 		expect(getDbAccessor().withReadDb((db) => db.prepare("SELECT status FROM epistemic_assertions").all())).toEqual([
 			{ status: "active" },

@@ -6,7 +6,7 @@ use types::*;
 use crate::entity_quality::lowercase_words;
 use crate::executor::Tx;
 use crate::isolation_authorization::{Authority, AuthorityKind, require_principal_in_tx};
-use crate::isolation_content::{decode, decode_one};
+use crate::isolation_content::{count as counted, decode, decode_one};
 use crate::isolation_contract::{
     IsolationCredentialKind, IsolationErrorCode, IsolationPrincipal, IsolationRole, ReaderInput,
 };
@@ -21,6 +21,9 @@ const ASPECT: &[View] = &[Memories, Entities, Aspects];
 const ATTRIBUTE: &[View] = &[Memories, Entities, Aspects, Attributes];
 const LINK: &[View] = &[Memories, Entities, Dependencies];
 const GRAPH: &[View] = &[Memories, Entities, Aspects, Attributes, Dependencies];
+const ASSERTION: &[View] = &[Memories, Entities, Aspects, Attributes, Assertions];
+const CONTRADICTION: &[View] = &[Memories, Entities, Aspects, Attributes, Contradictions];
+const ASSERTION_ROWS: &str = "FROM epistemic_assertions a JOIN entities e ON e.id=a.subject_entity_id AND e.agent_id=a.agent_id";
 const STATS: &[View] = &[
     Memories,
     Entities,
@@ -221,6 +224,22 @@ pub fn graph_read(tx: &mut Tx<'_>, request: &GraphReadRequest) -> Result<GraphRe
             )?,
             &[],
         )?),
+        R::Assertions(filter) => O::Assertions(graph.assertions(filter)?),
+        R::Assertion { agent_id, id } => O::Assertion(
+            graph
+                .assertion_rows("a.id=? AND a.agent_id=?", vec![id.as_str().into(), agent_id.as_str().into()])?
+                .pop(),
+        ),
+        R::Contradictions(filter) => O::Contradictions(graph.contradictions(filter)?),
+        R::Contradiction { agent_id, id } => O::Contradiction(decode_one(
+            &graph.rows(
+                CONTRADICTION,
+                None,
+                " SELECT c.* FROM ontology_contradictions c WHERE c.id=? AND c.agent_id=?",
+                vec![id.as_str().into(), agent_id.as_str().into()],
+            )?,
+            &[],
+        )?),
         R::Stats => {
             let views = views::scoped(&graph.scope, STATS, None)?;
             O::Stats(graph.stats(views, &request.reader.now)?)
@@ -251,6 +270,33 @@ fn escape_like(text: &str) -> String {
         .replace('_', "\\_")
 }
 
+struct Matching {
+    sql: String,
+    args: Vec<Value>,
+}
+
+impl Matching {
+    fn new(test: &str, value: &str) -> Self {
+        Self {
+            sql: test.into(),
+            args: vec![value.into()],
+        }
+    }
+
+    fn add(&mut self, (clause, value): Filter) {
+        self.sql.push_str(&clause);
+        self.args.extend(value);
+    }
+
+    fn page(mut self, order: &str, limit: u32, offset: i64) -> (String, Vec<Value>) {
+        self.args.extend([i64::from(limit).into(), offset.into()]);
+        (
+            format!("{} ORDER BY {order} LIMIT +? OFFSET ?", self.sql),
+            self.args,
+        )
+    }
+}
+
 type Filter = (String, Option<Value>);
 
 fn filter<T: serde::Serialize>(column: &str, value: Option<T>) -> Result<Filter> {
@@ -264,7 +310,7 @@ fn filter<T: serde::Serialize>(column: &str, value: Option<T>) -> Result<Filter>
     ))
 }
 
-fn named_entity(name: &str) -> Option<(String, Vec<Value>)> {
+pub(crate) fn named_entity(name: &str) -> Option<(String, Vec<Value>)> {
     const CANONICAL: &str = "COALESCE(canonical_name,LOWER(name))";
     let exact = lowercase_words(name);
     if exact.is_empty() {
@@ -716,6 +762,125 @@ impl Graph<'_, '_> {
             args,
         )?;
         decode(&rows, &[])
+    }
+
+    fn assertion_rows(
+        &mut self,
+        matching: &str,
+        args: Vec<Value>,
+    ) -> Result<Vec<EpistemicAssertion>> {
+        let sql = format!(
+            " SELECT a.*,a.agent_id AS observer_id,e.name AS subject_entity_name {ASSERTION_ROWS} WHERE {matching}"
+        );
+        decode(&self.rows(ASSERTION, None, &sql, args)?, &[])
+    }
+
+    fn assertions(&mut self, wanted: &AssertionFilter) -> Result<EpistemicAssertions> {
+        let given = |text: &Option<String>| text.clone().filter(|text| !text.is_empty());
+        let trimmed = |text: &Option<String>| {
+            given(
+                &text
+                    .as_deref()
+                    .map(|text| text.trim_matches(ecmascript_space).to_owned()),
+            )
+        };
+        let entity_id = match (trimmed(&wanted.entity_id), trimmed(&wanted.entity)) {
+            (None, Some(entity)) => match self.resolve(&entity)? {
+                Some(entity) => Some(entity.id),
+                None => {
+                    return Ok(EpistemicAssertions {
+                        items: Vec::new(),
+                        count: 0,
+                    });
+                }
+            },
+            (entity_id, _) => entity_id,
+        };
+        let mut matching = Matching::new("a.agent_id=?", &wanted.agent_id);
+        for clause in [
+            filter("a.subject_entity_id", entity_id)?,
+            filter("a.status", wanted.status)?,
+            filter("a.predicate", wanted.predicate)?,
+            filter("a.speaker", given(&wanted.speaker))?,
+            filter("a.source_kind", given(&wanted.source_kind))?,
+            filter("a.source_id", given(&wanted.source_id))?,
+        ] {
+            matching.add(clause);
+        }
+        if let Some(query) = given(&wanted.query) {
+            matching.add((
+                " AND a.normalized_content LIKE ?".into(),
+                Some(format!("%{}%", lowercase_words(&query)).into()),
+            ));
+        }
+        let count = self.rows(
+            ASSERTION,
+            None,
+            &format!(
+                " SELECT COUNT(*) AS count {ASSERTION_ROWS} WHERE {}",
+                matching.sql
+            ),
+            matching.args.clone(),
+        )?;
+        let (sql, args) = matching.page(
+            "a.asserted_at DESC,a.created_at DESC",
+            wanted.limit,
+            wanted.offset,
+        );
+        Ok(EpistemicAssertions {
+            items: self.assertion_rows(&sql, args)?,
+            count: counted(&count, "count"),
+        })
+    }
+
+    fn contradictions(&mut self, wanted: &ContradictionFilter) -> Result<OntologyContradictions> {
+        let mut matching = Matching::new("c.agent_id=?", &wanted.agent_id);
+        for clause in [
+            filter("c.status", wanted.status)?,
+            filter("c.entity_id", wanted.entity_id.as_deref())?,
+            filter("c.aspect_id", wanted.aspect_id.as_deref())?,
+            filter("c.group_key", wanted.group_key.as_deref())?,
+            filter("c.claim_key", wanted.claim_key.as_deref())?,
+        ] {
+            matching.add(clause);
+        }
+        for (clause, value) in [
+            (" AND LOWER(c.entity_name)=LOWER(?)", &wanted.entity),
+            (
+                " AND ? IN (c.left_source_id,c.right_source_id)",
+                &wanted.source_id,
+            ),
+        ] {
+            if let Some(value) = value {
+                matching.add((clause.into(), Some(value.as_str().into())));
+            }
+        }
+        let count = self.rows(
+            CONTRADICTION,
+            None,
+            &format!(
+                " SELECT COUNT(*) AS count FROM ontology_contradictions c WHERE {}",
+                matching.sql
+            ),
+            matching.args.clone(),
+        )?;
+        let (sql, args) = matching.page(
+            "CASE WHEN c.status='active' THEN 0 ELSE 1 END,c.updated_at DESC",
+            wanted.limit,
+            wanted.offset,
+        );
+        let rows = self.rows(
+            CONTRADICTION,
+            None,
+            &format!(" SELECT c.* FROM ontology_contradictions c WHERE {sql}"),
+            args,
+        )?;
+        Ok(OntologyContradictions {
+            items: decode(&rows, &[])?,
+            count: counted(&count, "count"),
+            limit: wanted.limit,
+            offset: wanted.offset,
+        })
     }
 
     fn stats(&mut self, views: ScopePredicate, now: &str) -> Result<KnowledgeStats> {

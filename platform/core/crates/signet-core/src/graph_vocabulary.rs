@@ -100,3 +100,33 @@ pub enum DependencyType {
     Produces,
     Consumes,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum EpistemicAssertionPredicate {
+    Claims,
+    Believes,
+    Observed,
+    Decided,
+    Prefers,
+    Denies,
+    Questions,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum EpistemicAssertionStatus {
+    Active,
+    Archived,
+    Superseded,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum OntologyContradictionStatus {
+    Active,
+    Resolved,
+}

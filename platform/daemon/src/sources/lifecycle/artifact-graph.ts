@@ -1,4 +1,4 @@
-import { compartmentForWrite } from "@signet/core-binding";
+import { compartmentForWrite, reconcileContradictionsInTx, reviewSourceClaimsInTx } from "@signet/core-binding";
 
 import { createHash } from "node:crypto";
 import type { WriteDb } from "../../db/owner/accessor";
@@ -10,12 +10,7 @@ import {
 	recordEvidenceCitationsInTx,
 } from "../../db/owner/helpers";
 import { requireDependencyReason } from "../../ontology/history/history";
-import { reconcileOntologyContradictionsInTx } from "../../ontology/contradictions/state";
 import { purgeAttributeMemoryProjectionsInTx } from "./semantic-memory-projection";
-import {
-	flagDreamingClaimsForRemovedSourcePathInTx,
-	flagDreamingClaimsForSourceRevisionInTx,
-} from "../../ontology/claims/source-claim-review";
 
 export interface IndexSourceArtifactStructureInput {
 	readonly agentId: string;
@@ -306,7 +301,11 @@ export function purgeSourceArtifactStructureInTx(
 	input: PurgeSourceArtifactStructureInput,
 ): PurgeSourceArtifactStructureResult {
 	const removed = removeSourceArtifactStructureInTx(db, input);
-	flagDreamingClaimsForRemovedSourcePathInTx(db, input);
+	reviewSourceClaimsInTx(db, {
+		agentId: input.agentId,
+		sourceId: input.sourceId,
+		change: { kind: "removed", path: input.sourcePath },
+	});
 	return removed;
 }
 
@@ -365,10 +364,7 @@ function removeSourceArtifactStructureInTx(
 			)
 			.run(input.agentId, input.sourceId, input.sourcePath),
 	);
-	reconcileOntologyContradictionsInTx(db, {
-		agentId: input.agentId,
-		sourceId: input.sourceId,
-	});
+	reconcileContradictionsInTx(db, { agentId: input.agentId, affected: { kind: "source", id: input.sourceId } });
 
 	return { entities, aspects, attributes, dependencies };
 }
@@ -426,11 +422,10 @@ export function indexSourceArtifactStructureInTx(
 	now = new Date().toISOString(),
 ): IndexSourceArtifactStructureResult {
 	removeSourceArtifactStructureInTx(db, input);
-	flagDreamingClaimsForSourceRevisionInTx(db, {
+	reviewSourceClaimsInTx(db, {
 		agentId: input.agentId,
 		sourceId: input.sourceId,
-		sourcePath: input.sourcePath,
-		content: input.content,
+		change: { kind: "revised", path: input.sourcePath, content: input.content },
 	});
 
 	const evidence = sourceStructureEvidenceInTx(db, input.agentId, input.sourceId, input.sourcePath);

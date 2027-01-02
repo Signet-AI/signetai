@@ -97,13 +97,13 @@ pub(super) fn restore_job_id(job_id: &str) -> String {
     format!("job_supersede_restore_{job_id}")
 }
 
-pub(super) enum Turn {
+pub(crate) enum Turn {
     Complete,
     Running,
 }
 
 impl Store<'_, '_> {
-    fn uuid(&mut self) -> String {
+    pub fn uuid(&mut self) -> String {
         let hex = self.id("x");
         let hex = &hex[2..];
         let variant = ["8", "9", "a", "b"][usize::from(hex.as_bytes()[16] % 4)];

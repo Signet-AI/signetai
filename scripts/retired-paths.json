@@ -1308,5 +1308,20 @@
 		"path": "platform/daemon/src/runtime/service/single-instance-lock.ts",
 		"reason": "The startup lock is native (signet-core-sqlite startup_lock.rs, taken through platform/daemon/src/workspace/startup-lock.ts), so Node can take it and Windows holds no file open.",
 		"retiredIn": "2026-12-30"
+	},
+	{
+		"path": "platform/daemon/src/ontology/contradictions/state.ts",
+		"reason": "Contradiction reads, recording and reconciliation belong to signet-core graph_read and ontology::contradictions; callers inside a transaction use recordContradictionsInTx and reconcileContradictionsInTx from @signet/core-binding.",
+		"retiredIn": "2027-01-02"
+	},
+	{
+		"path": "platform/daemon/src/ontology/contradictions/antonyms.ts",
+		"reason": "The lexical contradiction guard is signet-core ontology::contradiction_risk.",
+		"retiredIn": "2027-01-02"
+	},
+	{
+		"path": "platform/daemon/src/ontology/claims/source-claim-review.ts",
+		"reason": "Claims are reviewed after a source change by signet-core ontology::source_review, called through reviewSourceClaimsInTx in the transaction that changes the source.",
+		"retiredIn": "2027-01-02"
 	}
 ]

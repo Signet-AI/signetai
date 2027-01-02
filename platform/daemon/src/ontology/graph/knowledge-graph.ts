@@ -1,3 +1,4 @@
+import { reconcileContradictionsInTx } from "@signet/core-binding";
 import { isAgentWriteFencedInTx } from "../../agents/identity/removal";
 import { knowledgeReadDb, type KnowledgeReadDb } from "./hygiene";
 import { readScopeSql, type ReadScope } from "../../recall/scope/read-scope";
@@ -7,7 +8,6 @@ import type { DbAccessor, ReadDb } from "../../db/owner/accessor";
 import { DbOwnerError } from "../../db/owner/errors";
 import { runWriteTxAsync } from "../../db/owner/accessor";
 import { utcTimestampMs } from "../../dreaming/evidence/episodic-sources";
-import { reconcileOntologyContradictionsInTx } from "../contradictions/state";
 import type { DreamingEpisodicBacklogProbe } from "../../dreaming/passes/dreaming";
 import { getDreamingEpisodicTokenBacklogCachedOrNull } from "../../dreaming/passes/token-cache";
 
@@ -117,7 +117,7 @@ export async function propagateMemoryStatus(accessor: DbAccessor, agentId: strin
 			 SET status = 'superseded', updated_at = ?
 			 WHERE id IN (${placeholders}) AND agent_id = ?`,
 		).run(now(), ...ids, agentId);
-		reconcileOntologyContradictionsInTx(db, { agentId });
+		reconcileContradictionsInTx(db, { agentId, affected: { kind: "agent" } });
 		return ids.length;
 	});
 }

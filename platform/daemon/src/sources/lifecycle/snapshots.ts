@@ -1,3 +1,4 @@
+import { reconcileContradictionsInTx, reviewSourceClaimsInTx } from "@signet/core-binding";
 import type { Database } from "bun:sqlite";
 import { SOURCE_CHUNK_SOURCE_TYPE, type SignetSourceEntry } from "@signet/core";
 import { dbOwnerSourceSnapshotImport } from "../../db/owner/runtime";
@@ -6,9 +7,7 @@ import type { DbOwnerSourceSnapshotImport } from "../../db/owner/protocol";
 import { syncVecDeleteByEmbeddingIds } from "../../db/owner/helpers";
 import { hashNormalizedBody } from "./artifact-body";
 import { upsertMemoryArtifactInTx } from "./memory-lineage";
-import { reconcileOntologyContradictionsInTx } from "../../ontology/contradictions/state";
 import { indexSourceArtifactStructureInTx } from "./artifact-graph";
-import { flagDreamingClaimsForMissingSourcePathsInTx } from "../../ontology/claims/source-claim-review";
 
 export const SOURCE_SNAPSHOT_VERSION = 1;
 
@@ -181,7 +180,11 @@ export function applySourceSnapshotImportInTx(
 			);
 		}
 	}
-	flagDreamingClaimsForMissingSourcePathsInTx(db as WriteDb, { agentId: input.agentId, sourceId: input.sourceId });
+	reviewSourceClaimsInTx(db as WriteDb, {
+		agentId: input.agentId,
+		sourceId: input.sourceId,
+		change: { kind: "reimported" },
+	});
 	return { imported: artifacts.length };
 }
 
@@ -322,7 +325,7 @@ function purgeImportScopeGraph(
 		 AND NOT EXISTS (SELECT 1 FROM entity_aspects asp WHERE asp.entity_id = entities.id)`,
 	);
 	for (const entityId of entityIds) deleteEntity.run(agentId, entityId);
-	reconcileOntologyContradictionsInTx(db as WriteDb, { agentId, sourceId });
+	reconcileContradictionsInTx(db as WriteDb, { agentId, affected: { kind: "source", id: sourceId } });
 }
 
 function shouldPurgeImportedSourcePath(

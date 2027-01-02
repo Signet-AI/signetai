@@ -100,6 +100,15 @@ pub fn write(directory: &Path) -> Result<(), Box<dyn std::error::Error>> {
         ("CLAIM_TIME_PRECISIONS", "ClaimTimePrecision"),
         ("ONTOLOGY_ROW_STATUSES", "OntologyRowStatus"),
         ("DEPENDENCY_TYPES", "DependencyType"),
+        (
+            "EPISTEMIC_ASSERTION_PREDICATES",
+            "EpistemicAssertionPredicate",
+        ),
+        ("EPISTEMIC_ASSERTION_STATUSES", "EpistemicAssertionStatus"),
+        (
+            "ONTOLOGY_CONTRADICTION_STATUSES",
+            "OntologyContradictionStatus",
+        ),
     ]
     .map(|(name, kind)| {
         format!(

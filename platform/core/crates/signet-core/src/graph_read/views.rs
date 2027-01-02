@@ -12,6 +12,8 @@ pub(super) enum View {
     Aspects,
     Attributes,
     Dependencies,
+    Assertions,
+    Contradictions,
 }
 
 struct Table {
@@ -68,6 +70,17 @@ const ATTRIBUTES: Table = Table {
 const DEPENDENCIES: Table = Table {
     name: "entity_dependencies",
     kind: "dependency",
+    ..DERIVED
+};
+const ASSERTIONS: Table = Table {
+    name: "epistemic_assertions",
+    kind: "assertion",
+    ..DERIVED
+};
+const CONTRADICTIONS: Table = Table {
+    name: "ontology_contradictions",
+    kind: "contradiction",
+    source: None,
     ..DERIVED
 };
 const PROPOSALS: Table = Table {
@@ -243,10 +256,9 @@ fn source_pointer(scope: &ReadScope) -> Result<ScopePredicate> {
     ))
 }
 
-fn evidence(scope: &ReadScope) -> Result<ScopePredicate> {
+fn evidence(column: &str, scope: &ReadScope) -> Result<ScopePredicate> {
     const KEY: &str = "LOWER(REPLACE(CAST(field.key AS TEXT),'_',''))";
-    let origin =
-        |name: &str| format!("json_extract(r.proposal_evidence,field.parent_path||'.{name}')");
+    let origin = |name: &str| format!("json_extract(r.{column},field.parent_path||'.{name}')");
     let origins = ["source_kind", "sourceKind", "kind"].map(origin).join(",");
     let reference = format!("{KEY} IN ('sourceid','sourceref','reference','id')");
     let readable = [
@@ -302,20 +314,20 @@ fn evidence(scope: &ReadScope) -> Result<ScopePredicate> {
     .join(" OR ");
     Ok(wrap(
         &format!(
-            "CASE WHEN NOT json_valid(r.proposal_evidence) THEN r.proposal_evidence WHEN length(CAST(r.proposal_evidence AS BLOB))>65536 THEN 'null' ELSE (WITH RECURSIVE
-nodes AS (SELECT key,value,type,id,parent,fullkey,path FROM json_tree(r.proposal_evidence)),
+            "CASE WHEN NOT json_valid(r.{column}) THEN r.{column} WHEN length(CAST(r.{column} AS BLOB))>65536 THEN 'null' ELSE (WITH RECURSIVE
+nodes AS (SELECT key,value,type,id,parent,fullkey,path FROM json_tree(r.{column})),
 fields AS (SELECT ROW_NUMBER() OVER(ORDER BY node.fullkey) AS n,node.fullkey AS path,node.value,CASE WHEN parent.type='array' THEN parent.key ELSE node.key END AS key,CASE WHEN parent.type='array' THEN parent.path ELSE node.path END AS parent_path,CASE WHEN parent.type='array' THEN parent.parent ELSE node.parent END AS parent_order FROM nodes node LEFT JOIN nodes parent ON parent.id=node.parent WHERE node.type IN ('text','integer') AND (node.key IN ('id','reference','sourceRef','source_ref','parent','child','sourcePath','source_path','sessionKey','session_key') OR node.key GLOB '*_id' OR node.key GLOB '*Id' OR parent.key GLOB '*_ids' OR parent.key GLOB '*Ids' OR {prefixed})),
 checked AS MATERIALIZED (SELECT field.*,("
         ),
         join(readable, " OR "),
         &format!(
             ") AS readable,({KEY} IN ('memoryid','memoryids') OR field.value GLOB 'memory:*' OR ({reference} AND COALESCE({origins})='memory')) AS memory_field FROM fields field),
-safe(n,value,drops) AS (SELECT 0,r.proposal_evidence,'[]' WHERE (SELECT COUNT(*) FROM fields)<=128 UNION ALL SELECT safe.n+1,CASE WHEN field.readable THEN safe.value WHEN field.memory_field THEN json_set(safe.value,field.parent_path,NULL) ELSE json_set(safe.value,field.path,NULL) END,CASE WHEN NOT field.readable AND field.memory_field THEN json_insert(safe.drops,'$[#]',json_object('path',field.parent_path,'position',field.parent_order)) ELSE safe.drops END FROM safe JOIN checked field ON field.n=safe.n+1),
+safe(n,value,drops) AS (SELECT 0,r.{column},'[]' WHERE (SELECT COUNT(*) FROM fields)<=128 UNION ALL SELECT safe.n+1,CASE WHEN field.readable THEN safe.value WHEN field.memory_field THEN json_set(safe.value,field.parent_path,NULL) ELSE json_set(safe.value,field.path,NULL) END,CASE WHEN NOT field.readable AND field.memory_field THEN json_insert(safe.drops,'$[#]',json_object('path',field.parent_path,'position',field.parent_order)) ELSE safe.drops END FROM safe JOIN checked field ON field.n=safe.n+1),
 final AS (SELECT value,drops FROM safe ORDER BY n DESC LIMIT 1),
 removed AS (SELECT DISTINCT json_extract(item.value,'$.path') AS path,json_extract(item.value,'$.position') AS position FROM final,json_each(final.drops) item),
 paths AS (SELECT ROW_NUMBER() OVER(ORDER BY position DESC,path DESC) AS n,path FROM removed),
 pruned(n,value) AS (SELECT 0,value FROM final UNION ALL SELECT pruned.n+1,COALESCE(json_remove(pruned.value,paths.path),'null') FROM pruned JOIN paths ON paths.n=pruned.n+1)
-SELECT CASE (SELECT COUNT(*)<=128 AND COUNT(*)=COUNT(CASE WHEN readable THEN 1 END) FROM checked) WHEN 1 THEN r.proposal_evidence ELSE (SELECT value FROM pruned ORDER BY n DESC LIMIT 1) END) END AS proposal_evidence"
+SELECT CASE (SELECT COUNT(*)<=128 AND COUNT(*)=COUNT(CASE WHEN readable THEN 1 END) FROM checked) WHEN 1 THEN r.{column} ELSE (SELECT value FROM pruned ORDER BY n DESC LIMIT 1) END) END AS {column}"
         ),
     ))
 }
@@ -323,7 +335,7 @@ SELECT CASE (SELECT COUNT(*)<=128 AND COUNT(*)=COUNT(CASE WHEN readable THEN 1 E
 fn projection(view: View, record: bool, scope: &ReadScope) -> Result<ScopePredicate> {
     let (facts, details) = match view {
         View::Memories => ("r.id,r.is_deleted", ""),
-        View::Mentions | View::Aliases => ("r.*", ""),
+        View::Mentions | View::Aliases | View::Contradictions => ("r.*", ""),
         View::Entities => (
             "r.id,r.name,r.canonical_name,r.entity_type,r.agent_id,r.description,r.pinned,r.pinned_at,r.status,r.updated_at,(SELECT COUNT(DISTINCT mention.memory_id) FROM main.memory_entity_mentions mention JOIN memories memory ON memory.id=mention.memory_id WHERE mention.entity_id=r.id AND COALESCE(memory.is_deleted,0)=0) AS mentions",
             "r.person_user_id,r.archived_at,r.archived_by,r.archive_reason,r.created_at",
@@ -335,6 +347,10 @@ fn projection(view: View, record: bool, scope: &ReadScope) -> Result<ScopePredic
         View::Attributes => (
             "r.id,r.aspect_id,r.agent_id,r.kind,r.content,r.importance,r.updated_at,r.claim_key,r.group_key",
             "r.normalized_content,r.confidence,r.source_kind,r.source_path,r.source_root,r.archived_at,r.archived_by,r.archive_reason,r.occurred_start,r.occurred_end,r.valid_from,r.valid_until,r.time_precision,r.created_at",
+        ),
+        View::Assertions => (
+            "r.id,r.agent_id,r.subject_entity_id,r.claim_attribute_id,r.predicate,r.content,r.normalized_content,r.speaker,r.asserted_at,r.confidence,r.source_kind,r.source_path,r.source_root,r.status,r.archived_at,r.archived_by,r.archive_reason,r.created_by,r.created_at,r.updated_at",
+            "",
         ),
         View::Dependencies => (
             "r.id,r.source_entity_id,r.target_entity_id,r.agent_id,r.dependency_type,r.strength,r.reason,r.status,r.created_at,r.updated_at",
@@ -352,6 +368,11 @@ fn projection(view: View, record: bool, scope: &ReadScope) -> Result<ScopePredic
             ),
         ]),
         View::Dependencies => parts.push(pointer("aspect_id", &ASPECTS, scope)?),
+        View::Assertions => parts.extend([
+            evidence("evidence", scope)?,
+            source_pointer(scope)?,
+            pointer("supersedes_assertion_id", &ASSERTIONS, scope)?,
+        ]),
         _ => {}
     }
     if !record {
@@ -360,7 +381,7 @@ fn projection(view: View, record: bool, scope: &ReadScope) -> Result<ScopePredic
     parts.extend([
         text(details),
         pointer("proposal_id", &PROPOSALS, scope)?,
-        evidence(scope)?,
+        evidence("proposal_evidence", scope)?,
     ]);
     if matches!(view, View::Attributes | View::Dependencies) {
         parts.push(source_pointer(scope)?);
@@ -419,6 +440,16 @@ fn view(view: View, record: bool, scope: &ReadScope) -> Result<ScopePredicate> {
             "entity_dependencies",
             &DEPENDENCIES,
             " AND EXISTS(SELECT 1 FROM entities p WHERE p.id=r.source_entity_id AND p.agent_id=r.agent_id) AND EXISTS(SELECT 1 FROM entities p WHERE p.id=r.target_entity_id AND p.agent_id=r.agent_id)",
+        ),
+        View::Assertions => (
+            "epistemic_assertions",
+            &ASSERTIONS,
+            " AND EXISTS(SELECT 1 FROM entities p WHERE p.id=r.subject_entity_id AND p.agent_id=r.agent_id) AND (r.claim_attribute_id IS NULL OR EXISTS(SELECT 1 FROM entity_attributes p WHERE p.id=r.claim_attribute_id AND p.agent_id=r.agent_id))",
+        ),
+        View::Contradictions => (
+            "ontology_contradictions",
+            &CONTRADICTIONS,
+            " AND EXISTS(SELECT 1 FROM entity_attributes p WHERE p.id=r.left_attribute_id AND p.agent_id=r.agent_id) AND EXISTS(SELECT 1 FROM entity_attributes p WHERE p.id=r.right_attribute_id AND p.agent_id=r.agent_id)",
         ),
     };
     let mut sql = wrap(

@@ -4,3 +4,6 @@ export const ATTRIBUTE_STATUSES = ["active","superseded","deleted"] as const;
 export const CLAIM_TIME_PRECISIONS = ["day","week","month","year","approximate"] as const;
 export const ONTOLOGY_ROW_STATUSES = ["active","archived"] as const;
 export const DEPENDENCY_TYPES = ["uses","requires","owned_by","owns","blocks","informs","maintains","implements","built","depends_on","related_to","learned_from","teaches","knows","assumes","supports_claim","authored_by","links_to","contains","contains_note","contradicts","supersedes","part_of","produced_artifact","precedes","follows","triggers","may_execute","requires_approval_from","impacts","produces","consumes"] as const;
+export const EPISTEMIC_ASSERTION_PREDICATES = ["claims","believes","observed","decided","prefers","denies","questions"] as const;
+export const EPISTEMIC_ASSERTION_STATUSES = ["active","archived","superseded"] as const;
+export const ONTOLOGY_CONTRADICTION_STATUSES = ["active","resolved"] as const;

@@ -1,8 +1,8 @@
-mod evidence;
+pub(crate) mod evidence;
 mod inspection;
 mod quotes;
 mod revisions;
-mod transcript_json;
+pub(crate) mod transcript_json;
 
 pub use inspection::{inspect_owner_projection, is_owner_projection};
 pub use revisions::{content_pass_revision, head_input_problem};

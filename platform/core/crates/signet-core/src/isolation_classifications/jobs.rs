@@ -30,7 +30,7 @@ const JOB_KINDS: &str = "('classify','unclassify','classify-preparing','classify
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct Enqueued {
+pub(crate) struct Enqueued {
     pub op: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_assignment: Option<bool>,

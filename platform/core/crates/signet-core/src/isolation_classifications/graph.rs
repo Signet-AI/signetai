@@ -524,7 +524,7 @@ impl Store<'_, '_> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(super) struct Cursor {
+pub(crate) struct Cursor {
     pub table: u32,
     pub rowid: i64,
     pub updated: u64,

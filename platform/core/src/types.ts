@@ -9,6 +9,11 @@ import type {
 	EntityAttribute,
 	EntityDependency,
 	EntityType,
+	EpistemicAssertion,
+	EpistemicAssertionPredicate,
+	EpistemicAssertionStatus,
+	OntologyContradiction,
+	OntologyContradictionStatus,
 	OntologyRowStatus,
 } from "@signet/core-binding";
 export {
@@ -17,6 +22,9 @@ export {
 	CLAIM_TIME_PRECISIONS,
 	DEPENDENCY_TYPES,
 	ENTITY_TYPES,
+	EPISTEMIC_ASSERTION_PREDICATES,
+	EPISTEMIC_ASSERTION_STATUSES,
+	ONTOLOGY_CONTRADICTION_STATUSES,
 	ONTOLOGY_ROW_STATUSES,
 } from "@signet/core-binding/vocabulary";
 export type {
@@ -30,6 +38,11 @@ export type {
 	EntityAttribute,
 	EntityDependency,
 	EntityType,
+	EpistemicAssertion,
+	EpistemicAssertionPredicate,
+	EpistemicAssertionStatus,
+	OntologyContradiction,
+	OntologyContradictionStatus,
 	OntologyRowStatus,
 };
 
@@ -690,23 +703,6 @@ export type TaskStatus = (typeof TASK_STATUSES)[number];
 export const ONTOLOGY_PROPOSAL_STATUSES = ["pending", "applied", "rejected", "failed"] as const;
 export type OntologyProposalStatus = (typeof ONTOLOGY_PROPOSAL_STATUSES)[number];
 
-export const EPISTEMIC_ASSERTION_PREDICATES = [
-	"claims",
-	"believes",
-	"observed",
-	"decided",
-	"prefers",
-	"denies",
-	"questions",
-] as const;
-export type EpistemicAssertionPredicate = (typeof EPISTEMIC_ASSERTION_PREDICATES)[number];
-
-export const EPISTEMIC_ASSERTION_STATUSES = ["active", "archived", "superseded"] as const;
-export type EpistemicAssertionStatus = (typeof EPISTEMIC_ASSERTION_STATUSES)[number];
-
-export const ONTOLOGY_CONTRADICTION_STATUSES = ["active", "resolved"] as const;
-export type OntologyContradictionStatus = (typeof ONTOLOGY_CONTRADICTION_STATUSES)[number];
-
 export const ONTOLOGY_PROPOSAL_OPERATIONS = [
 	"create_entity",
 	"add_claim_value",
@@ -753,74 +749,6 @@ export interface OntologyProposal {
 	readonly updatedAt: string;
 	readonly appliedAt: string | null;
 	readonly rejectedAt: string | null;
-}
-
-export interface EpistemicAssertion {
-	readonly id: string;
-	readonly agentId: string;
-	readonly observerId: string;
-	readonly subjectEntityId: string;
-	readonly subjectEntityName: string | null;
-	readonly claimAttributeId: string | null;
-	readonly predicate: EpistemicAssertionPredicate;
-	readonly content: string;
-	readonly normalizedContent: string;
-	readonly speaker: string | null;
-	readonly assertedAt: string;
-	readonly confidence: number;
-	readonly evidence: readonly unknown[];
-	readonly sourceKind: string | null;
-	readonly sourceId: string | null;
-	readonly sourcePath: string | null;
-	readonly sourceRoot: string | null;
-	readonly status: EpistemicAssertionStatus;
-	readonly supersedesAssertionId: string | null;
-	readonly archivedAt: string | null;
-	readonly archivedBy: string | null;
-	readonly archiveReason: string | null;
-	readonly createdBy: string;
-	readonly createdAt: string;
-	readonly updatedAt: string;
-}
-
-export interface OntologyContradiction {
-	readonly id: string;
-	readonly agentId: string;
-	readonly entityId: string | null;
-	readonly entityName: string;
-	readonly aspectId: string | null;
-	readonly aspectName: string;
-	readonly groupKey: string;
-	readonly claimKey: string;
-	readonly leftAttributeId: string | null;
-	readonly rightAttributeId: string | null;
-	readonly leftContent: string;
-	readonly rightContent: string;
-	readonly leftConfidence: number;
-	readonly rightConfidence: number;
-	readonly leftScope: string | null;
-	readonly rightScope: string | null;
-	readonly leftVisibility: string | null;
-	readonly rightVisibility: string | null;
-	readonly leftSourceKind: string | null;
-	readonly leftSourceId: string | null;
-	readonly leftSourcePath: string | null;
-	readonly leftSourceRoot: string | null;
-	readonly rightSourceKind: string | null;
-	readonly rightSourceId: string | null;
-	readonly rightSourcePath: string | null;
-	readonly rightSourceRoot: string | null;
-	readonly leftEvidence: readonly unknown[];
-	readonly rightEvidence: readonly unknown[];
-	readonly detector: "lexical" | "semantic" | "manual";
-	readonly reason: string;
-	readonly confidence: number;
-	readonly status: OntologyContradictionStatus;
-	readonly detectedAt: string;
-	readonly resolvedAt: string | null;
-	readonly resolutionReason: string | null;
-	readonly createdAt: string;
-	readonly updatedAt: string;
 }
 
 export interface TaskMeta {
