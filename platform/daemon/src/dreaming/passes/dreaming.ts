@@ -1,4 +1,4 @@
-import { dreamingPassPartition } from "@signet/core-binding";
+import { domainParentCall, dreamingPassPartition } from "@signet/core-binding";
 import { compartmentForWrite } from "@signet/core-binding";
 import { z } from "zod";
 import { attempt as attemptRunbookJson } from "@signet/core";
@@ -269,7 +269,6 @@ export async function readDreamingHistoryLinePage(
 	);
 }
 
-import type { Database } from "bun:sqlite";
 import { watchAgentRelabel, readScopeSql, scopeReader } from "../../recall/scope/read-scope";
 import { evidenceLeasedByOtherPassesInScopes, releaseDreamingEvidenceLeasesInTx } from "../evidence/leases";
 import { createHash, randomUUID } from "node:crypto";
@@ -324,8 +323,14 @@ import {
 import { type GraphHygieneCaps, getDreamingHygieneCandidatesInDb } from "../../ontology/graph/hygiene";
 import { logger } from "../../runtime/logging/logger";
 import { detectLocalTimeZone } from "../../config/memory-config";
-import { type MemoryHeadCommitInput, type MemoryHeadCommitter, readCuratedMemoryHead } from "../head/head";
-import { commitCuratedMemoryHeadInDb, memoryHeadInputError, withContentPassWrites } from "../head/owner";
+import {
+	type MemoryHeadCommitInput,
+	type MemoryHeadCommitter,
+	nativeHeadInput,
+	readCuratedMemoryHead,
+	requestMemoryHead,
+} from "../head/head";
+import { type MemoryHeadInputProblem, withContentPassWrites } from "../head/owner";
 import type { GraphWriteCaps } from "../../ontology/proposals/proposals";
 import { isPipelineTimeout, recordPipelineError } from "../../runtime/logging/pipeline-error";
 import { normalizePipelineCause, recordPipelineOperation } from "../../runtime/logging/pipeline-operation";
@@ -1420,7 +1425,10 @@ export interface DreamingPassLiveOptions {
 	readonly compartmentId?: number | null;
 	readonly sharedScope?: { readonly evidenceLeaseMs: number; readonly attentionScopes: readonly string[] };
 	readonly userRequest?: { readonly sourceRef: string; readonly content: string };
-	readonly memoryHeadReader?: (agentId: string, passId?: string) => Promise<Record<string, unknown>>;
+	readonly memoryHead?: {
+		readonly read: typeof readCuratedMemoryHead;
+		readonly validate: (input: MemoryHeadCommitInput) => Promise<MemoryHeadInputProblem | null>;
+	};
 }
 export function recordDreamingPassTelemetry(input: {
 	readonly mode: string;
@@ -2037,9 +2045,11 @@ ${JSON.stringify(liveOptions.userRequest)}
 
 		let applyCallbackReported = false;
 		let memoryHeadCommitInput: MemoryHeadCommitInput | null = null;
+		let validatingHead = false;
+		let invalidatedHead = false;
 		let memoryHeadCommitRejection = null as { readonly code: string; readonly error: string } | null;
 		const memoryHeadCommitter: MemoryHeadCommitter = {
-			read: (scopeId) => (liveOptions?.memoryHeadReader ?? readCuratedMemoryHead)(scopeId, passId),
+			read: (scopeId) => (liveOptions?.memoryHead?.read ?? readCuratedMemoryHead)(scopeId, passId),
 			async commit(input) {
 				if (mode !== "incremental-content" || input.agentId !== agentId || input.passId !== passId) {
 					memoryHeadCommitRejection = {
@@ -2048,7 +2058,8 @@ ${JSON.stringify(liveOptions.userRequest)}
 					};
 					return { ok: false, ...memoryHeadCommitRejection };
 				}
-				if (memoryHeadCommitInput !== null) {
+				if (validatingHead || invalidatedHead || memoryHeadCommitInput !== null) {
+					invalidatedHead = true;
 					memoryHeadCommitInput = null;
 					memoryHeadCommitRejection = {
 						code: "MULTIPLE_COMMIT_ATTEMPTS",
@@ -2056,7 +2067,16 @@ ${JSON.stringify(liveOptions.userRequest)}
 					};
 					return { ok: false, ...memoryHeadCommitRejection };
 				}
-				const invalid = memoryHeadInputError(input);
+				validatingHead = true;
+				let invalid: MemoryHeadInputProblem | null;
+				try {
+					invalid = liveOptions?.memoryHead
+						? await liveOptions.memoryHead.validate(input)
+						: await requestMemoryHead<MemoryHeadInputProblem | null>({ action: "validate", input });
+				} finally {
+					validatingHead = false;
+				}
+				if (invalidatedHead) return { ok: false, ...memoryHeadCommitRejection };
 				if (invalid !== null) {
 					memoryHeadCommitRejection = invalid;
 					return { ok: false, ...invalid };
@@ -2277,7 +2297,7 @@ ${JSON.stringify(liveOptions.userRequest)}
 				});
 				if (mode === "incremental-content" && compartmentId === null) {
 					try {
-						const projection = await (liveOptions?.memoryHeadReader ?? readCuratedMemoryHead)(agentId);
+						const projection = await (liveOptions?.memoryHead?.read ?? readCuratedMemoryHead)(agentId);
 						if (projection.publication === "pending") {
 							logger.warn("dreaming", "Content pass completed with a pending MEMORY.md projection", {
 								passId,
@@ -2465,7 +2485,7 @@ function writeDreamingTranscriptManifestInTx(
 			session?.speaker_user_id ?? null,
 		);
 		if (compartmentId !== null) continue;
-		upsertThreadHead(db as unknown as Database, {
+		upsertThreadHead(db, {
 			agentId: entry.scope,
 			nodeId,
 			content,
@@ -2480,19 +2500,22 @@ function writeDreamingTranscriptManifestInTx(
 }
 export function finalizeDreamingPassInDb(db: WriteDb, input: DbOwnerDreamingPassFinalize): void {
 	const partition = dreamingPassPartition(db, input.passId, input.agentId);
-	for (const scope of input.scopes) dreamingPassPartition(db, input.passId, scope);
+	for (const scope of input.scopes) {
+		if (scope !== input.agentId) dreamingPassPartition(db, input.passId, scope);
+	}
 	const peerHeldEvidence = evidenceLeasedByOtherPassesInScopes(db, input.passId, input.scopes);
-	let memoryHeadResult: Record<string, unknown> | null = null;
-	withContentPassWrites(db, input.passId, () =>
-		writeDreamingTranscriptManifestInTx(db, {
-			passId: input.passId,
-			entries: input.transcriptManifestEntries as Array<{
-				scope: string;
-				source: EpisodicSourceRecord;
-				content: string;
-			}>,
-		}),
-	);
+	if (input.transcriptManifestEntries.length > 0) {
+		withContentPassWrites(db, input.passId, () =>
+			writeDreamingTranscriptManifestInTx(db, {
+				passId: input.passId,
+				entries: input.transcriptManifestEntries as Array<{
+					scope: string;
+					source: EpisodicSourceRecord;
+					content: string;
+				}>,
+			}),
+		);
+	}
 	if (input.mode === "incremental-content") {
 		const commitInput = input.memoryHeadCommitInput;
 		if (commitInput === null)
@@ -2502,30 +2525,25 @@ export function finalizeDreamingPassInDb(db: WriteDb, input: DbOwnerDreamingPass
 		if (commitInput.agentId !== input.agentId || commitInput.passId !== input.passId) {
 			throw new Error("Content pass memory-head commit does not match its finalizing pass");
 		}
-		memoryHeadResult = commitCuratedMemoryHeadInDb(db, commitInput);
-		if (memoryHeadResult.ok !== true) {
-			const code = typeof memoryHeadResult.code === "string" ? memoryHeadResult.code : "unknown";
-			const error = typeof memoryHeadResult.error === "string" ? memoryHeadResult.error : "commit was rejected";
-			throw new Error(`Content pass finalization requires a successful memory-head commit (${code}): ${error}`);
-		}
+		domainParentCall(
+			db,
+			"head.finalizeDreaming",
+			{
+				requestId: input.passId,
+				now: new Date().toISOString(),
+				deadlineMs: 60_000,
+				actor: { kind: "principal", principal: { kind: "local" } },
+				target: {
+					kind: "agent",
+					scope: { ...partition, project: null, sessionKey: null },
+				},
+			},
+			{ head: nativeHeadInput(commitInput), threads: [] },
+		);
 	} else if (input.memoryHeadCommitInput !== null) {
 		throw new Error("Only an incremental-content pass may commit the memory head");
 	}
 	recordRejectedDreamingEvidenceInTx(db, input.passId, input.rejectedEvidence as RejectedDreamingEvidence[]);
-	if (memoryHeadResult !== null) {
-		const row = db.prepare("SELECT runbook_json AS runbookJson FROM dreaming_passes WHERE id = ?").get(input.passId) as
-			| { runbookJson: string | null }
-			| undefined;
-		let manifest: Record<string, unknown> = {};
-		try {
-			const parsed = JSON.parse(row?.runbookJson ?? "{}");
-			if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) manifest = parsed as Record<string, unknown>;
-		} catch {
-			manifest = {};
-		}
-		manifest.memoryHead = memoryHeadResult;
-		db.prepare("UPDATE dreaming_passes SET runbook_json = ? WHERE id = ?").run(JSON.stringify(manifest), input.passId);
-	}
 	if (input.mode !== "incremental-hygiene") {
 		const runbook = db
 			.prepare("SELECT runbook_json AS runbookJson FROM dreaming_passes WHERE id = ?")

@@ -3,8 +3,12 @@ import { describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
+import { DbOwnerError } from "../../db/owner/errors";
+import { getDbOwnerForAccessor } from "../../db/owner/runtime";
 import { acquireEmbeddingRepairLease, finishEmbeddingRepairLease } from "./repair-state";
+import { ensureEmbeddingIndexState } from "./state";
 import { computeEmbeddingRetryBackoffMs, processEmbeddingCycle, startEmbeddingTracker } from "./tracker";
 
 const cfg = {
@@ -98,10 +102,115 @@ describe("processEmbeddingCycle", () => {
 });
 
 describe("startEmbeddingTracker admission", () => {
+	it("retries healthy rows after transient owner refusals without durable backoff", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "embedding-owner-retry-"));
+		await initTestDbAccessor(join(dir, "memory", "memories.db"), { agentsDir: dir });
+		const accessor = getDbAccessor();
+		const owner = await getDbOwnerForAccessor(accessor);
+		const submit = owner.submit;
+		const embedding = { provider: "native", model: "nomic-embed-text-v1.5", dimensions: 768, base_url: "" } as const;
+		const failures = ["DB_OWNER_DEADLINE", "DB_OWNER_REPLACING", "SQLITE_BUSY"];
+		await accessor.withWriteTxAsync((db) => {
+			ensureEmbeddingIndexState(db, embedding);
+			db.exec(
+				"INSERT INTO memories(id,content,content_hash,agent_id,created_at,updated_at,version) VALUES('retry','hello','hash','default','now','now',1)",
+			);
+		});
+		owner.submit = <T>(request: Parameters<typeof submit>[0], options: Parameters<typeof submit>[1]) => {
+			if (request.kind === "domain" && request.command.op === "memory.applyEmbedding") {
+				const code = failures.shift();
+				if (code) throw new DbOwnerError(code, "transient test refusal");
+			}
+			return submit<T>(request, options);
+		};
+		const tracker = startEmbeddingTracker(
+			accessor,
+			embedding,
+			{ enabled: true, pollMs: 20, batchSize: 8 },
+			{
+				reembedCooldownMs: 0,
+				reembedHourlyBudget: 1,
+				requeueCooldownMs: 0,
+				requeueHourlyBudget: 1,
+				dedupCooldownMs: 0,
+				dedupHourlyBudget: 1,
+				dedupSemanticThreshold: 0.9,
+				dedupBatchSize: 1,
+			},
+			async () => Array.from({ length: embedding.dimensions }, () => 0.01),
+			async () => ({ available: true }),
+			"default",
+		);
+		try {
+			const until = Date.now() + 2_000;
+			while (tracker.getStats().processed === 0 && Date.now() < until) await Bun.sleep(20);
+			await tracker.stop();
+			await accessor.withReadDbAsync((db) => {
+				expect(db.prepare("SELECT memory_id FROM embedding_repair_backoff").all()).toEqual([]);
+				expect(db.prepare("SELECT source_id FROM embeddings").all()).toEqual([{ source_id: "retry" }]);
+			});
+			expect(failures).toEqual([]);
+		} finally {
+			await tracker.stop();
+			owner.submit = submit;
+			await closeDbAccessor();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}, 10_000);
+	it("does not write a vector when its source changes during the provider call", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "signet-embedding-tracker-witness-"));
+		await initTestDbAccessor(join(dir, "memory", "memories.db"), { agentsDir: dir });
+		const accessor = getDbAccessor();
+		const embedding = { provider: "native", model: "nomic-embed-text-v1.5", dimensions: 768, base_url: "" } as const;
+		const limits = {
+			reembedCooldownMs: 3_600_000,
+			reembedHourlyBudget: 1,
+			requeueCooldownMs: 0,
+			requeueHourlyBudget: 1,
+			dedupCooldownMs: 0,
+			dedupHourlyBudget: 1,
+			dedupSemanticThreshold: 0.9,
+			dedupBatchSize: 1,
+		};
+		await accessor.withWriteTxAsync((db) => {
+			ensureEmbeddingIndexState(db, embedding);
+			db.exec(
+				"INSERT INTO memories(id,content,content_hash,agent_id,created_at,updated_at,version) VALUES('edit','old text','old-hash','default','now','now',1)",
+			);
+		});
+		const provider = Promise.withResolvers<void>();
+		const tracker = startEmbeddingTracker(
+			accessor,
+			embedding,
+			{ enabled: true, pollMs: 20, batchSize: 8 },
+			limits,
+			async () => {
+				await accessor.withWriteTxAsync((db) =>
+					db.exec("UPDATE memories SET content='new text',content_hash='new-hash',version=2 WHERE id='edit'"),
+				);
+				provider.resolve();
+				return Array.from({ length: embedding.dimensions }, () => 0.01);
+			},
+			async () => ({ available: true }),
+			"default",
+		);
+		try {
+			await provider.promise;
+			await tracker.stop();
+			expect(
+				await accessor.withReadDbAsync((db) => db.prepare("SELECT id FROM embeddings WHERE source_id='edit'").all()),
+			).toEqual([]);
+			expect(tracker.getStats().processed).toBe(0);
+		} finally {
+			await tracker.stop();
+			await closeDbAccessor();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}, 10_000);
 	it("embeds never-embedded memories while the re-embed repair budget is spent", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "signet-embedding-tracker-"));
 		mkdirSync(join(dir, "memory"), { recursive: true });
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await initTestDbAccessor(join(dir, "memory", "memories.db"), { agentsDir: dir });
 		const accessor = getDbAccessor();
 		const trackerCfg = { enabled: true, pollMs: 20, batchSize: 8 };
 		const repairCfg = {
@@ -115,19 +224,30 @@ describe("startEmbeddingTracker admission", () => {
 			dedupBatchSize: 1,
 		};
 		const now = new Date().toISOString();
-		accessor.withWriteTx((db) => {
+		await accessor.withWriteTxAsync((db) => {
 			const insert = db.prepare(
 				`INSERT INTO memories (id, content, content_hash, type, agent_id, created_at, updated_at, embedding_model)
-				 VALUES (?, ?, ?, 'fact', 'default', ?, ?, ?)`,
+				 VALUES (?, ?, ?, 'fact', ?, ?, ?, ?)`,
 			);
-			insert.run("fresh-a", "A fresh derived memory.", "hash-fresh-a", now, now, null);
-			insert.run("fresh-b", "Another fresh derived memory.", "hash-fresh-b", now, now, null);
+			insert.run("fresh-a", "A fresh derived memory.", "hash-fresh-a", "default", now, now, null);
+			insert.run("fresh-b", "Another fresh derived memory.", "hash-fresh-b", "other-agent", now, now, null);
 			db.prepare(
 				"INSERT INTO classifications(id,name,created_at,updated_at) VALUES ('cls_tracker','Tracker','now','now')",
 			).run();
 			const compartment = compartmentFor(db, ["cls_tracker"]);
-			db.prepare("UPDATE memories SET compartment_id = ? WHERE id = 'fresh-a'").run(compartment);
-			insert.run("stale-model", "A memory embedded by an older model.", "hash-stale", now, now, "older-model");
+			db.prepare("UPDATE memories SET compartment_id = ?, project = '' WHERE id = 'fresh-a'").run(compartment);
+			insert.run("refused", "Rejected by storage.", "hash-refused", "default", now, "2099-01-01", null);
+			db.exec(`CREATE TRIGGER reject_test_embedding BEFORE INSERT ON embeddings
+			 WHEN NEW.source_id = 'refused' BEGIN SELECT RAISE(ABORT, 'test embedding refusal'); END`);
+			insert.run(
+				"stale-model",
+				"A memory embedded by an older model.",
+				"hash-stale",
+				"default",
+				now,
+				now,
+				"older-model",
+			);
 		});
 		const spent = await acquireEmbeddingRepairLease(accessor, 0, 1);
 		if (!spent.allowed || spent.lease === undefined) throw new Error("expected a repair lease");
@@ -143,7 +263,11 @@ describe("startEmbeddingTracker admission", () => {
 			provider: "native",
 			model: "nomic-embed-text-v1.5",
 			dimensions: 768,
+			base_url: "",
 		} as const;
+		await accessor.withWriteTxAsync((db) => {
+			ensureEmbeddingIndexState(db, activeCfg);
+		});
 		const tracker = startEmbeddingTracker(
 			accessor,
 			activeCfg,
@@ -154,14 +278,24 @@ describe("startEmbeddingTracker admission", () => {
 				return Array.from({ length: activeCfg.dimensions }, () => 0.01);
 			},
 			async () => ({ available: true }),
-			"default",
 		);
 		try {
-			const deadline = Date.now() + 5_000;
+			const deadline = Date.now() + 3_000;
 			while (embedded.length < 2 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
 			await new Promise((resolve) => setTimeout(resolve, 200));
-			expect([...embedded].sort()).toEqual(["A fresh derived memory.", "Another fresh derived memory."]);
-			accessor.withReadDb((db) => {
+			await tracker.stop();
+			expect([...embedded].sort()).toEqual([
+				"A fresh derived memory.",
+				"Another fresh derived memory.",
+				"Rejected by storage.",
+			]);
+			await accessor.withReadDbAsync((db) => {
+				expect(db.prepare("SELECT id FROM embeddings WHERE source_id = 'refused'").get()).toBeNull();
+				const backoff = db
+					.prepare("SELECT attempts, retry_at FROM embedding_repair_backoff WHERE memory_id = 'refused'")
+					.get();
+				expect(backoff?.attempts).toBe(1);
+				expect(String(backoff?.retry_at) > new Date().toISOString()).toBe(true);
 				const compartment = db
 					.prepare("SELECT compartment_id FROM memories WHERE id = 'fresh-a'")
 					.get()?.compartment_id;
@@ -170,25 +304,29 @@ describe("startEmbeddingTracker admission", () => {
 					agent_id: "default",
 					compartment_id: compartment,
 				});
+				expect(db.prepare("SELECT agent_id,compartment_id FROM embeddings WHERE source_id = 'fresh-b'").get()).toEqual({
+					agent_id: "other-agent",
+					compartment_id: null,
+				});
 				expect(db.prepare("SELECT count(*) n FROM vec_embeddings").get()).toEqual({ n: 1 });
 				expect(db.prepare(`SELECT count(*) n FROM vec_embeddings__c${compartment}`).get()).toEqual({ n: 1 });
 			});
 			expect(
-				accessor.withReadDb(
+				await accessor.withReadDbAsync(
 					(db) =>
 						db.prepare("SELECT batches_started AS n FROM embedding_repair_budget WHERE id = 1").get() as { n: number },
 				),
 			).toEqual({ n: 1 });
 		} finally {
 			await tracker.stop();
-			closeDbAccessor();
+			await closeDbAccessor();
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
 	it("drains a backlog of first-time embeddings without waiting a poll interval between full batches", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "signet-embedding-tracker-drain-"));
 		mkdirSync(join(dir, "memory"), { recursive: true });
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await initTestDbAccessor(join(dir, "memory", "memories.db"), { agentsDir: dir });
 		const accessor = getDbAccessor();
 		const trackerCfg = { enabled: true, pollMs: 2_000, batchSize: 2 };
 		const repairCfg = {
@@ -202,7 +340,7 @@ describe("startEmbeddingTracker admission", () => {
 			dedupBatchSize: 1,
 		};
 		const now = new Date().toISOString();
-		accessor.withWriteTx((db) => {
+		await accessor.withWriteTxAsync((db) => {
 			const insert = db.prepare(
 				`INSERT INTO memories (id, content, content_hash, type, agent_id, created_at, updated_at, embedding_model)
 				 VALUES (?, ?, ?, 'fact', 'default', ?, ?, NULL)`,
@@ -214,7 +352,11 @@ describe("startEmbeddingTracker admission", () => {
 			provider: "native",
 			model: "nomic-embed-text-v1.5",
 			dimensions: 768,
+			base_url: "",
 		} as const;
+		await accessor.withWriteTxAsync((db) => {
+			ensureEmbeddingIndexState(db, activeCfg);
+		});
 		const embedded: string[] = [];
 		const startedAt = Date.now();
 		const tracker = startEmbeddingTracker(
@@ -236,7 +378,7 @@ describe("startEmbeddingTracker admission", () => {
 			expect(Date.now() - startedAt).toBeLessThan(3_500);
 		} finally {
 			await tracker.stop();
-			closeDbAccessor();
+			await closeDbAccessor();
 			rmSync(dir, { recursive: true, force: true });
 		}
 	}, 15_000);

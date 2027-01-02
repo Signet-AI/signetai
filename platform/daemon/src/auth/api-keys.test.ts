@@ -82,7 +82,7 @@ describe("api keys", () => {
 		const verified = await verifyApiKey(created.key);
 		expect(verified.authenticated).toBe(true);
 		expect(verified.claims?.role).toBe("agent");
-		expect(verified.claims?.scope).toEqual({});
+		expect(verified.claims?.scope).toEqual({ agent: "agent-pi" });
 		expect(checkPermission(verified.claims, "recall", "team").allowed).toBe(true);
 		expect(checkPermission(verified.claims, "admin", "team").allowed).toBe(false);
 	});

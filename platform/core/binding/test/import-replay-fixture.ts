@@ -1,12 +1,8 @@
 import assert from "node:assert/strict";
 import { maintenanceCall, open, type CoreHandle } from "../index.ts";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 
-export function verifyImportReplay(operation: string, index: number) {
-	const root = mkdtempSync(join(tmpdir(), "import-replay-"));
-	const handle = open(join(root, "signet.db"), {
+export function verifyImportReplay(path: string, operation: string, index: number) {
+	const handle = open(path, {
 		now: "2026-12-09T00:00:00.000Z",
 		networkFilesystem: false,
 		requireWorkspaceLock: true,
@@ -15,7 +11,6 @@ export function verifyImportReplay(operation: string, index: number) {
 		verify(handle, operation, index);
 	} finally {
 		handle.close();
-		rmSync(root, { recursive: true, force: true });
 	}
 }
 

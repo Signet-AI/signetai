@@ -57,7 +57,8 @@ beforeAll(async () => {
 		db.prepare("INSERT INTO classification_audience VALUES ('cls_hr','user','carol')").run();
 		compartment = compartmentFor(db, ["cls_hr"]);
 	});
-	for (const user of ["alice", "bob", "carol"]) seedUserSession(user, `session:${user}`, "admin");
+	for (const user of ["alice", "bob", "carol"])
+		seedUserSession(user, `session:${user}`, user === "bob" ? "operator" : "admin");
 	const org = await readOrganization();
 	app = new Hono();
 	app.use("*", async (c, next) => {
@@ -97,7 +98,7 @@ beforeAll(async () => {
 			],
 		});
 		c.set("principal", principal);
-		c.set("author", { userId: principal.userId, credential: "local" });
+		c.set("author", { userId: principal.userId, credential: `session:${principal.credential.id}` });
 		c.set("organization", org);
 		await next();
 	});

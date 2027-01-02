@@ -1,3 +1,4 @@
+import { isAgentWriteFenceError } from "../../agents/identity/removal";
 import { rethrowCoreIsolationError } from "../../auth/write-destination";
 import { publicResponseValue, registerPublicReadResponse } from "../../recall/scope/public-response";
 import { reconcileAgentSources } from "../../auth/agent-access";
@@ -9,7 +10,6 @@ import { resolveAgentId, resolveDaemonAgentId } from "../../agents/identity/agen
 import { requirePermission } from "../../auth";
 import { getDbAccessor, getDbAccessorPath } from "../../db/owner/accessor";
 import { getDbOwner } from "../../db/owner/runtime";
-import { resolveHookReadScope } from "../hooks/read-scope";
 import { walkImpact } from "../../ontology/graph/impact";
 import { expandKnowledgeGraphViaOwner } from "../../recall/graph/knowledge-expansion";
 import {
@@ -250,6 +250,7 @@ export function registerKnowledgeRoutes(app: Hono): void {
 			});
 			return c.json({ pinned: true, pinnedAt: result?.pinnedAt });
 		} catch (err) {
+			if (isAgentWriteFenceError(err)) return c.json({ error: "agent_write_fenced" }, 409);
 			if (err instanceof OntologyProposalError && err.status === 404) return c.json({ error: "Entity not found" }, 404);
 			throw err;
 		}
@@ -271,6 +272,7 @@ export function registerKnowledgeRoutes(app: Hono): void {
 				payload: { id: c.req.param("id") },
 			});
 		} catch (err) {
+			if (isAgentWriteFenceError(err)) return c.json({ error: "agent_write_fenced" }, 409);
 			if (err instanceof OntologyProposalError && err.status === 404) return c.json({ pinned: false });
 			throw err;
 		}

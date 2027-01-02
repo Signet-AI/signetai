@@ -1,6 +1,7 @@
 import { yieldEvery } from "../../runtime/concurrency/async-yield";
 import type { DbOwnerClient } from "../../db/owner/client";
 import { ownerReadAll } from "../../db/owner/sql";
+import { escapeLike } from "../../db/owner/sql-utils";
 import { type ReadScope, readScopeSql, scopeReader } from "../scope/read-scope";
 import { ownerContentRead } from "../scope/content-read";
 export interface TraversalReadDb {
@@ -336,10 +337,10 @@ function entityLikeStatement(
 	readonly sql: string;
 	readonly params: readonly unknown[];
 } {
-	const clauses = tokens.map(() => "(e.canonical_name LIKE ? OR e.name LIKE ?)").join(" OR ");
+	const clauses = tokens.map(() => "(e.canonical_name LIKE ? ESCAPE '\\' OR e.name LIKE ? ESCAPE '\\')").join(" OR ");
 	const args: string[] = [];
 	for (const token of tokens) {
-		const pattern = `%${token}%`;
+		const pattern = `%${escapeLike(token)}%`;
 		args.push(pattern, pattern);
 	}
 	const statement = rankedEntityCandidatesSql(
@@ -592,13 +593,18 @@ async function batchCollectForEntities(
 	}
 
 	await stageYield();
-	const aspectFilter = config.aspectFilter ? " AND asp.canonical_name LIKE ?" : "";
+	const aspectFilter = config.aspectFilter ? " AND asp.canonical_name LIKE ? ESCAPE '\\'" : "";
 	const allAspectRows = await readAll<{ id: string; entity_id: string }>(
 		`SELECT asp.id, asp.entity_id FROM entity_aspects asp INDEXED BY idx_entity_aspects_entity
 		 JOIN entities e ON e.id = asp.entity_id
 		 WHERE asp.entity_id IN (${entityPh})${aspect.sql}${entity.sql}${aspectFilter}
 		 ORDER BY asp.weight DESC`,
-		[...entityIds, ...aspect.args, ...entity.args, ...(config.aspectFilter ? [`%${config.aspectFilter}%`] : [])],
+		[
+			...entityIds,
+			...aspect.args,
+			...entity.args,
+			...(config.aspectFilter ? [`%${escapeLike(config.aspectFilter)}%`] : []),
+		],
 		"session-start.graph-traversal.aspects",
 		Math.max(1, entityIds.length * config.maxAspectsPerEntity),
 		deadlineAt,

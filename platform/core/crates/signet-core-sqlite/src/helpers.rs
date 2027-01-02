@@ -94,7 +94,9 @@ fn db(conn: Option<&mut dyn Connection>) -> Result<&mut dyn Connection> {
 pub fn mutates(op: &str) -> bool {
     matches!(
         op,
-        "compartments.compartment_for"
+        "domain.parent"
+            | "head.contentPassRevision"
+            | "compartments.compartment_for"
             | "compartments.compartment_for_write"
             | "compartments.sync_embedding_compartment"
             | "compartments.inherit_embedding_compartment"
@@ -282,6 +284,10 @@ pub fn call(conn: Option<&mut dyn Connection>, op: &str, p: &Value) -> Result<Va
                     .or_else(|| {
                         signet_core::isolation_contract::IsolationOperation::from_name(op)
                             .map(signet_core::isolation_contract::IsolationOperation::mutating)
+                    })
+                    .or_else(|| {
+                        signet_core::domain_contract::DomainOperation::from_name(op)
+                            .map(signet_core::domain_contract::DomainOperation::mutating)
                     })
                     .or_else(|| {
                         op.strip_prefix("offline_store.")
@@ -583,6 +589,59 @@ pub fn call(conn: Option<&mut dyn Connection>, op: &str, p: &Value) -> Result<Va
                     )
                 },
             )?)
+        }
+        "domain.parentKernels" => {
+            value(signet_core::domain_parent::enabled_kernels().collect::<Vec<_>>())
+        }
+        "domain.parent" => {
+            let conn = db(conn)?;
+            let payload: serde_json::Value =
+                rmpv::ext::from_value(p.clone()).map_err(|e| invalid(e.to_string()))?;
+            let command = serde_json::from_value(payload).map_err(|e| invalid(e.to_string()))?;
+            value(signet_core::executor::on_connection(conn, true, |tx| {
+                signet_core::domain_parent::invoke(tx, command)
+            })?)
+        }
+        "head.inputProblem" => {
+            let payload = rmpv::ext::from_value(p.clone()).map_err(|e| invalid(e.to_string()))?;
+            value(signet_core::memory_heads::head_input_problem(payload)?)
+        }
+        "head.contentPassRevision" => {
+            let payload = rmpv::ext::from_value(p.clone()).map_err(|e| invalid(e.to_string()))?;
+            let write = optional_integer(p, "before")?.is_some();
+            value(signet_core::executor::on_connection(
+                db(conn)?,
+                write,
+                |tx| signet_core::memory_heads::content_pass_revision(tx, payload),
+            )?)
+        }
+        "head.inspectOwnerProjection" => {
+            let payload = rmpv::ext::from_value(p.clone()).map_err(|e| invalid(e.to_string()))?;
+            value(signet_core::executor::on_connection(
+                db(conn)?,
+                false,
+                |tx| signet_core::memory_heads::inspect_owner_projection(tx, payload),
+            )?)
+        }
+        "head.isOwnerProjection" => {
+            let payload = rmpv::ext::from_value(p.clone()).map_err(|e| invalid(e.to_string()))?;
+            value(signet_core::executor::on_connection(
+                db(conn)?,
+                false,
+                |tx| signet_core::memory_heads::is_owner_projection(tx, payload),
+            )?)
+        }
+        "head.admitRetirement" => {
+            let payload = rmpv::ext::from_value(p.clone()).map_err(|e| invalid(e.to_string()))?;
+            let conn = db(conn)?;
+            if !conn.is_autocommit() {
+                return Err(invalid(
+                    "Head retirement requires a committed artifact plan",
+                ));
+            }
+            value(signet_core::executor::run_read(conn, |tx| {
+                signet_core::memory_heads::admit_head_retirement_owner(tx, payload)
+            })?)
         }
         op if op.starts_with("classifications.") => {
             let payload: serde_json::Value =

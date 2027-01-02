@@ -470,6 +470,18 @@ export async function createMcpServer(opts?: McpServerOptions): Promise<McpServe
 	);
 	registerMcpTool(
 		server,
+		"signet_agent_set_archived",
+		{
+			title: "Archive or Restore an Organization Agent",
+			description:
+				"Reversibly archive or restore an organization agent. Archiving keeps its roster entry and memory. A fenced purge cannot be restored.",
+			inputSchema: z.object({ agentId: z.string().min(1).max(200), archived: z.boolean() }).strict(),
+		},
+		async ({ agentId, archived }) =>
+			organizationResult(`/api/agents/${encodeURIComponent(agentId)}`, "PATCH", { archived }),
+	);
+	registerMcpTool(
+		server,
 		"signet_agent_purge",
 		{
 			title: "Purge an Archived Agent",
@@ -518,6 +530,27 @@ export async function createMcpServer(opts?: McpServerOptions): Promise<McpServe
 			inputSchema: operatorInputSchema,
 		},
 		async (input) => organizationResult("/api/org/operator/jobs", "POST", input),
+	);
+	registerMcpTool(
+		server,
+		"signet_capture_retry_dead",
+		{
+			title: "Retry Dead Transcript Capture",
+			description:
+				"Retry one dead capture with its exact stored failure reason after correcting the cause. Requires administrator permission in the capture scope. Pending does not mean captured.",
+			inputSchema: z
+				.object({
+					jobId: z.string().min(1).max(4096),
+					agentId: z.string().min(1).max(4096),
+					expectedReason: z.string().max(65536),
+					project: z.string().min(1).max(4096).nullable().optional(),
+					sessionKey: z.string().min(1).nullable().optional(),
+					compartmentId: z.number().int().positive().nullable().optional(),
+				})
+				.strict(),
+		},
+		async ({ jobId, ...input }) =>
+			organizationResult(`/api/hooks/transcript-capture/${encodeURIComponent(jobId)}/retry-dead`, "POST", input),
 	);
 	registerMcpTool(
 		server,

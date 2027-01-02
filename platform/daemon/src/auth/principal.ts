@@ -1,4 +1,5 @@
 import { isolationPolicy, type IsolationPrincipal } from "@signet/core-binding";
+import type { WriteAuthor } from "./audit-owner";
 import type { Permission, TokenClaims, TokenRole } from "./types";
 import { PERMISSIONS } from "./types";
 
@@ -6,6 +7,7 @@ export type PrincipalKind = "local" | "user" | "legacy";
 export interface Principal {
 	readonly kind: PrincipalKind;
 	readonly userId: string | null;
+	readonly legacyAuthorUserId?: string;
 	readonly role: TokenRole;
 	readonly permissions: ReadonlySet<Permission>;
 	readonly compliance: boolean;
@@ -45,6 +47,7 @@ export function legacyPrincipal(claims: TokenClaims): Principal {
 	return {
 		kind: "legacy",
 		userId: null,
+		legacyAuthorUserId: claims.scope.user,
 		role: claims.role,
 		permissions: new Set(
 			[...rolePermissions(claims.role)].filter((p) => !claims.permissions || claims.permissions.includes(p)),
@@ -61,6 +64,10 @@ export function legacyPrincipal(claims: TokenClaims): Principal {
 		boundAgentId: claims.scope.agent ?? null,
 		allowedProjects: claims.scope.project ? [claims.scope.project] : null,
 	};
+}
+
+export function legacyAuthor(p: Principal): WriteAuthor {
+	return { userId: p.legacyAuthorUserId ?? null, credential: `${p.credential.kind}:${p.credential.id}` };
 }
 
 export function unrestrictedAdministratorSession(p: Principal): boolean {
@@ -90,6 +97,9 @@ export function isolationPrincipal(p: Principal): IsolationPrincipal {
 			permissions,
 			boundAgentId: p.boundAgentId,
 			allowedProjects,
+			...(credential.kind === "token" && p.legacyAuthorUserId !== undefined
+				? { authorUserId: p.legacyAuthorUserId }
+				: {}),
 		};
 	}
 	if (p.userId === null || (credential.kind !== "session" && credential.kind !== "api_key"))

@@ -1,3 +1,4 @@
+import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
@@ -84,6 +85,42 @@ describe("epistemic assertions", () => {
 	afterEach(async () => {
 		await closeDbAccessor();
 		rmSync(dir, { recursive: true, force: true });
+	});
+
+	it("rejects mutations of an existing assertion after its agent is archived", () => {
+		const accessor = getDbAccessor();
+		const input = {
+			agentId: "ant",
+			entityId: "entity-signet",
+			predicate: "claims",
+			content: "Preserve existing evidence",
+			createdBy: "test",
+			evidence: [{ source_kind: "test", quote: "assertion" }],
+		};
+		const assertion = createEpistemicAssertion(accessor, input);
+		const read = () =>
+			getSyncDbAccessor().withReadDb((db) => ({
+				assertions: db.prepare("SELECT * FROM epistemic_assertions ORDER BY id").all(),
+				citations: db.prepare("SELECT * FROM evidence_citations ORDER BY rowid").all(),
+			}));
+		const before = read();
+		getSyncDbAccessor().withWriteTx((db) => {
+			db.prepare("INSERT INTO agents(id,name,created_at,updated_at,archived_at) VALUES ('ant','ant',?,?,?)").run(
+				"2026-05-16T00:00:00.000Z",
+				"2026-05-16T00:00:00.000Z",
+				"2026-05-16T00:00:00.000Z",
+			);
+		});
+		const writes = [
+			() => archiveEpistemicAssertion(accessor, { id: assertion.id, agentId: "ant", actor: "test" }),
+			() => linkEpistemicAssertionClaim(accessor, { id: assertion.id, agentId: "ant", attributeId: "attr-signet" }),
+			() =>
+				supersedeEpistemicAssertion(accessor, { ...input, oldAssertionId: assertion.id, content: "Do not write this" }),
+		];
+		for (const write of writes) {
+			expect(write).toThrow("agent_write_fenced");
+			expect(read()).toEqual(before);
+		}
 	});
 
 	it("creates, lists, and reads a source-attributed assertion", async () => {

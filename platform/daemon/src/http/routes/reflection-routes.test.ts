@@ -6,12 +6,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LlmProvider } from "@signet/core";
 import { Hono } from "hono";
+import { localPrincipal } from "../../auth/principal";
 import { bindPrincipalAccess } from "../../auth/agent-access";
 import { readOrganization } from "../../auth/organization-store";
 import { sessionPrincipal } from "../../../test-support/reader-scope";
 import { closeDbAccessor, type DbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { closeInferenceProviderResolver, initInferenceProviderResolver } from "../../inference/router/llm";
-import { txIngestEnvelope } from "../../memory/transactions";
+import { txIngestEnvelope } from "../../../test-support/memory-fixture";
 import { registerReflectionRoutes } from "./reflection-routes";
 import { WriteProject } from "../../memory/write-project";
 
@@ -77,6 +78,7 @@ function app(userId?: string): Hono {
 	const principal = userId ? sessionPrincipal(userId) : null;
 	next.use("*", async (c, next) => {
 		c.set("author", { userId: null, credential: "local" });
+		c.set("principal", principal ?? localPrincipal());
 		if (principal) {
 			bindPrincipalAccess(principal, {
 				agentModel: "single",

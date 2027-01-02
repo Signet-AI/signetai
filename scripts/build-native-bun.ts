@@ -696,6 +696,9 @@ if (process.env.SIGNET_KEYRING_HELPER) {
 	}
 } else if (process.env.SIGNET_HEALTH_INSPECTION) {
 	await import("../platform/daemon/src/harness/health/harness-health-worker");
+} else if (process.env.SIGNET_MIGRATION_VERIFIER) {
+	const { runMigrationVerifierWorker } = await import("../platform/daemon/src/db/integrity/migration-verifier-process");
+	await runMigrationVerifierWorker();
 } else if (process.env.SIGNET_DB_OWNER_WORKER) {
 	const { runDbOwnerWorker } = await import("../platform/daemon/src/db/owner/db-owner-worker");
 	runDbOwnerWorker();

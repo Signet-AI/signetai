@@ -18,8 +18,13 @@ beforeAll(async () => {
 	await db.closeDbAccessor();
 	await initTestDbAccessor(join(workspace, "memory", "memories.db"));
 	closeDb = db.closeDbAccessor;
+	const { localPrincipal } = await import("../../auth/principal");
 	const { registerMiscRoutes } = await import("./misc-routes");
 	app = new Hono();
+	app.use("*", async (c, next) => {
+		c.set("principal", localPrincipal());
+		await next();
+	});
 	registerMiscRoutes(app);
 });
 

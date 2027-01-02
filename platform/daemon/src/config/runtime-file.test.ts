@@ -6,7 +6,13 @@ import { join } from "node:path";
 import { loadMemoryConfig } from "./memory-config";
 import { livePauseState } from "./active-config";
 import { openRuntimeConfig, reloadRuntimeConfig, runtimeConfigHealth } from "./runtime-config-store";
-import { publishRuntimeConfig } from "./runtime-file";
+import {
+	pruneAgentRosterProjection,
+	publishRuntimeConfig,
+	readAuthSetting,
+	removedAgentRosterWarning,
+	updateAuthSetting,
+} from "./runtime-file";
 
 const dirs: string[] = [];
 
@@ -228,6 +234,51 @@ describe("POST /api/config", () => {
 		expect(lstatSync(join(dir, "agent.yaml")).isSymbolicLink()).toBe(true);
 		expect(readFileSync(target, "utf8")).toBe(GRAPH_ON);
 		expect(statSync(target).mode & 0o777).toBe(0o640);
+	});
+
+	it.skipIf(process.platform === "win32")("edits agent.yaml through a linked workspace directory", async () => {
+		const dir = workspace(`${GRAPH_OFF}agents:\n  roster:\n    - name: gone\n    - name: kept\n`);
+		const alias = join(workspace(), "alias");
+		symlinkSync(dir, alias);
+		await pruneAgentRosterProjection(alias, ["gone"]);
+		expect(readFileSync(join(dir, "agent.yaml"), "utf8")).toBe(`${GRAPH_OFF}agents:\n  roster:\n    - name: kept\n`);
+		await updateAuthSetting(alias, "mode", "local");
+		expect(await readAuthSetting(dir, "mode")).toBe("local");
+		expect(save(alias, [GRAPH_ON]).saves[0]).toMatchObject({ status: 200 });
+		expect(readFileSync(join(dir, "agent.yaml"), "utf8")).toBe(GRAPH_ON);
+	});
+
+	it("warns about a removed agent only while agent.yaml lists it or cannot be checked", async () => {
+		const roster = (name: string) => `agents:\n  roster:\n    - name: ${name}\n`;
+		for (const [text, warning] of [
+			[roster("gone"), "still lists it"],
+			["agents: [", "could not be checked"],
+			[roster("kept"), null],
+			[GRAPH_OFF, null],
+		] as const) {
+			const dir = workspace(text);
+			const result = await removedAgentRosterWarning(dir, "gone");
+			if (warning === null) expect(result).toBeUndefined();
+			else {
+				expect(result).toContain(warning);
+				expect(result).toContain("agent.yaml");
+			}
+		}
+	});
+
+	it.skipIf(process.platform === "win32")("prunes a linked agent.yaml in place but refuses auth edits", async () => {
+		const target = join(workspace(`agents:\n  roster:\n    - name: gone\n    - name: kept\n`), "agent.yaml");
+		chmodSync(target, 0o640);
+		const dir = workspace();
+		symlinkSync(target, join(dir, "agent.yaml"));
+		await pruneAgentRosterProjection(dir, ["gone"]);
+		const pruned = "agents:\n  roster:\n    - name: kept\n";
+		expect(readFileSync(target, "utf8")).toBe(pruned);
+		expect(lstatSync(join(dir, "agent.yaml")).isSymbolicLink()).toBe(true);
+		expect(statSync(target).mode & 0o777).toBe(0o640);
+		await expect(updateAuthSetting(dir, "mode", "team")).rejects.toMatchObject({ reason: "config_symlink" });
+		await expect(publishRuntimeConfig(dir, GRAPH_ON)).rejects.toMatchObject({ reason: "config_symlink" });
+		expect(readFileSync(target, "utf8")).toBe(pruned);
 	});
 
 	it.skipIf(process.platform === "win32")("makes agent.yaml private when the daemon edits it", async () => {

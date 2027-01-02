@@ -1,19 +1,18 @@
+import { requireSourcePurgeGeneration } from "../../sources/lifecycle/source-deletion-receipts";
+import type {
+	MarkImportedSourceUnsupportedInput,
+	MarkImportedSourceUnsupportedResult,
+} from "../../sources/lifecycle/imported-lifecycle";
 import { stat } from "node:fs/promises";
-import { coreCall, coreOperationMutates, type IsolationCommand } from "@signet/core-binding";
+import { coreCall, coreOperationMutates, domainParentCall, type IsolationCommand } from "@signet/core-binding";
 import { cachedAuthority, cachedAuthorityQuery } from "../../auth/authority-cache";
-import { resolveWriteCompartmentParameterInTx } from "./helpers";
+import { deleteEmbeddingsInTx, resolveWriteCompartmentParameterInTx } from "./helpers";
 import { expandScopeSlots } from "./statement-scope";
 import { forgetDeletedTurnWordsInTx, resolveWorkspaceLayout } from "@signet/core";
 import { openTurnWrites } from "../../transcripts/store/open-turn-writes";
 import type { CaptureEnqueueInput } from "../../transcripts/capture/owner";
-import {
-	drainAgentTranscriptRows,
-	type AgentRemovalInput,
-	type AgentRemovalResult,
-	removeAgentInTx,
-} from "../../agents/identity/removal";
-import type { WriteAuthor } from "../../auth/audit-owner";
-import { type PurgeBatchResult, purgeAuthoredMemoryBatchInTx } from "../../auth/organization-purge";
+import { purgeAuthoredPageInTx } from "../../auth/organization-purge";
+import type { AuthoredPurgeProgress, DomainWriteHeader, PurgeAuthoredMemoryPagePayload } from "@signet/core-binding";
 import type { DbAccessor, ReadDb, WriteDb } from "./accessor";
 import { getDbAccessor, getDbAccessorPath, hasDbAccessor, resolveSqliteAgentsDir } from "./accessor";
 import { isDbAccessorClosing, registerDbAccessorCloseParticipant } from "./accessor-lifecycle";
@@ -54,9 +53,7 @@ import type {
 	DbOwnerTranscriptBulkCommit,
 	DbOwnerWorkloadClass,
 } from "./protocol";
-import { type ReflectionAnswerInput, txAnswerReflection } from "../../workers/reflection-owner";
 import type {
-	CompactionSummaryInput,
 	SessionTranscriptWriteInput,
 	writeSessionTranscriptRow,
 } from "../../transcripts/store/session-transcripts";
@@ -64,7 +61,6 @@ import { purgeSourceBatchInTx } from "../../sources/lifecycle/purge-tx";
 import { commitTranscriptImportOwned } from "../../transcripts/import/commit";
 import { applyVectorRepairBatch } from "../../embeddings/vectors/repair-owner";
 import { MigrationControlBoundary } from "../maintenance/workspace-writer-barrier";
-import { requireWriteProject } from "../../memory/write-project";
 
 let isolatedTestAccessor: DbAccessor | null = null;
 export function registerDbOwnerIsolatedTestAccessor(accessor: DbAccessor): void {
@@ -157,6 +153,7 @@ async function executeInlineOwnerRequest(
 	accessor: DbAccessor,
 	request: DbOwnerRequest,
 	deadlineAt: number,
+	lane: DbOwnerJob["lane"],
 ): Promise<unknown> {
 	if (
 		"command" in request &&
@@ -175,6 +172,24 @@ async function executeInlineOwnerRequest(
 		if (isolate === null) throw new Error("Unsupported inline owner request: pointer redaction");
 		const { redactResponseJson } = await import("../../recall/scope/pointers");
 		return redactResponseJson(request.body, request.redaction, isolate);
+	}
+	if (
+		request.kind === "domain" &&
+		request.ownerKind === "memory_write" &&
+		request.command.op === "memory.recordAccess"
+	) {
+		if (lane !== "write") throw new DbOwnerError("UNSUPPORTED", "memory.recordAccess requires the write lane");
+		const { input, ...header } = request.command.payload;
+		return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => {
+			const remaining = deadlineAt - Date.now();
+			if (remaining <= 0) throw new DbOwnerError("DB_OWNER_DEADLINE", "Recall access deadline exceeded");
+			return domainParentCall(
+				db,
+				"memory.recordAccess",
+				{ ...header, deadlineMs: Math.min(header.deadlineMs, remaining) },
+				input,
+			);
+		});
 	}
 	if (request.kind === "query") {
 		const redaction = request.redactPointers;
@@ -214,6 +229,10 @@ async function executeInlineOwnerRequest(
 	}
 	if (request.kind === "batch") {
 		return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => {
+			if (request.embeddingDeletes) {
+				if (!("exec" in db)) throw new Error("Embedding deletion requires owner write access");
+				deleteEmbeddingsInTx(db, request.embeddingDeletes);
+			}
 			const results = request.statements.map((statement) => inlineStatement(db, statement, true));
 			if (request.vectorShardSwap) coreCall(db, "shards.swap_vector_shards", request.vectorShardSwap);
 			if (
@@ -315,13 +334,6 @@ async function executeInlineOwnerRequest(
 			writeSessionTranscriptRow(db as WriteDb, request.input),
 		);
 	}
-	if (request.kind === "session_compaction_summary") {
-		const { commitCompactionSummaryInTx } = await import("../../transcripts/store/session-transcripts");
-		return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => {
-			if (!("exec" in db)) throw new Error("Compaction summary requires owner write access");
-			return commitCompactionSummaryInTx(db, request.input);
-		});
-	}
 	if (request.kind === "transcript_bulk_commit") {
 		return await commitTranscriptImportOwned(request.input, (operation) =>
 			invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => {
@@ -330,11 +342,23 @@ async function executeInlineOwnerRequest(
 			}),
 		);
 	}
-	if (request.kind === "source_purge")
+	if (request.kind === "source_purge") {
+		const input = request.input;
+		const admission = "admission" in input ? input.admission : undefined;
+		const markUnsupported =
+			"imported" in input
+				? (await import("../../sources/lifecycle/imported-lifecycle")).markImportedSourceUnsupportedInTx
+				: null;
+		if (admission) {
+			if (!input.agentId) throw new Error("Source deletion requires a resolved agent");
+			requireSourcePurgeGeneration(admission.workspace, input.agentId, input.sourceId, admission.generation);
+		}
 		return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => {
 			if (!("exec" in db)) throw new Error("Source purge requires owner write access");
-			return purgeSourceBatchInTx(db, request.input);
+			if ("imported" in input && markUnsupported) return markUnsupported(db, input);
+			return purgeSourceBatchInTx(db, input);
 		});
+	}
 	if (request.kind === "reflection_generate") {
 		const { txCreateDailyReflections } = await import("../../workers/reflection-owner");
 		return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => {
@@ -388,21 +412,11 @@ async function executeInlineOwnerRequest(
 			readReflectionInOwner(db, request.scope, request.id),
 		);
 	}
-	if (request.kind === "reflection_answer")
-		return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => {
-			if (!("exec" in db)) throw new Error("Reflection requires writer");
-			return txAnswerReflection(db, request.input);
-		});
 	if (request.kind === "organization_memory_purge")
 		return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => {
 			if (!("exec" in db)) throw new Error("Purge requires writer");
-			return purgeAuthoredMemoryBatchInTx(db, request.userId, request.author, {
-				scope: request.scope,
-				classificationId: request.classificationId,
-			});
+			return purgeAuthoredPageInTx(db, request.header, request.input);
 		});
-	if (request.kind === "agent_remove")
-		return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => removeAgentInTx(db as never, request.input));
 	switch (request.kind) {
 		case "session_start_candidates":
 		case "transcript_capture_transition":
@@ -412,6 +426,7 @@ async function executeInlineOwnerRequest(
 		case "connector_errors":
 		case "organization_purge_plan":
 		case "operator_job":
+		case "queue_requeue":
 		case "initialize":
 		case "recall":
 		case "source_snapshot_import":
@@ -457,7 +472,9 @@ async function executeInlineOwnerRequest(
 		case "startup_recovery":
 		case "cli_telemetry":
 		case "storage_snapshot":
-		case "document_admission":
+		case "board_thread_delete":
+		case "agent_purge_head":
+		case "domain":
 			throw new Error(`Unsupported inline owner request: ${request.kind}`);
 		default:
 			return unreachableInlineRequest(request);
@@ -481,7 +498,7 @@ function inlineOwner(accessor: DbAccessor): DbOwnerClient {
 		};
 		return {
 			job,
-			result: executeInlineOwnerRequest(accessor, request, job.deadlineAt) as Promise<Result>,
+			result: executeInlineOwnerRequest(accessor, request, job.deadlineAt, job.lane) as Promise<Result>,
 			cancel: () => undefined,
 		};
 	};
@@ -723,6 +740,7 @@ export async function getDbOwnerForAccessor(accessor: DbAccessor): Promise<DbOwn
 export const DB_OWNER_READ_DEADLINE_MS = 15_000;
 
 export interface DbOwnerSqlOptions {
+	readonly embeddingDeletes?: readonly string[];
 	readonly embeddingProjection?: import("../../embeddings/vectors/projection").EmbeddingProjectionRequest;
 	readonly operation: string;
 	readonly lane?: "read" | "write" | "maintenance";
@@ -847,26 +865,40 @@ export async function dbOwnerCaptureTransition(
 	input: Exclude<
 		import("../../transcripts/capture/owner").CaptureTransitionInput,
 		| import("../../transcripts/capture/owner").LiveTurnPlanInput
-		| import("../../transcripts/capture/owner").LiveTurnRecordInput
 		| import("../../transcripts/capture/owner").WaitingLiveTurnsInput
 	>,
 	options: DbOwnerSqlOptions,
 ): Promise<number> {
+	if (input.action === "settle") {
+		const deadlineMs = options.deadlineMs ?? 5_000;
+		const result = await submitWithAdmission<import("@signet/core-binding").DomainProgress>(
+			owner,
+			{
+				kind: "domain",
+				ownerKind: "transcript_capture_transition",
+				command: {
+					op: "capture.settleUpload",
+					payload: {
+						requestId: crypto.randomUUID(),
+						now: new Date().toISOString(),
+						deadlineMs,
+						actor: { kind: "scheduler" },
+						target: { kind: "workspace" },
+						input: {
+							page: { limit: 16, cursor: null },
+							...(input.idleBefore === undefined ? {} : { idleBefore: input.idleBefore }),
+						},
+					},
+				},
+			},
+			{ ...options, deadlineMs, lane: "write", estimatedWorkUnits: 4096 },
+		);
+		return result.changed;
+	}
 	return submitWithAdmission(
 		owner,
 		{ kind: "transcript_capture_transition", input },
 		{ ...options, lane: "write", estimatedWorkUnits: 4096 },
-	);
-}
-export async function dbOwnerRecordLiveTurn(
-	owner: DbOwnerClient,
-	input: import("../../transcripts/capture/owner").LiveTurnRecordInput,
-	options: DbOwnerSqlOptions,
-): Promise<import("../../transcripts/capture/owner").LiveTurnRecordOutcome> {
-	return submitWithAdmission(
-		owner,
-		{ kind: "transcript_capture_transition", input },
-		{ ...options, lane: "write", workloadClass: "foreground", estimatedWorkUnits: 1 },
 	);
 }
 export async function dbOwnerWaitingLiveTurns(
@@ -934,21 +966,6 @@ export async function dbOwnerTranscriptOperation<Result>(
 			options.signal ?? new AbortController().signal,
 		);
 	}
-}
-
-export async function dbOwnerCommitCompactionSummary(
-	owner: DbOwnerClient,
-	input: CompactionSummaryInput,
-	options: DbOwnerSqlOptions,
-): Promise<boolean> {
-	return await submitWithAdmission(
-		owner,
-		{
-			kind: "session_compaction_summary",
-			input: { ...input, project: requireWriteProject(input.project).toOwnerMessage() },
-		},
-		{ ...options, lane: "write", workloadClass: "foreground", estimatedWorkUnits: 1 },
-	);
 }
 
 export async function dbOwnerReadTranscript(
@@ -1023,7 +1040,12 @@ export async function dbOwnerBatch(
 	const owner = await getDbOwner();
 	return await submitWithAdmission<readonly unknown[]>(
 		owner,
-		{ kind: "batch", statements, embeddingProjection: options.embeddingProjection },
+		{
+			kind: "batch",
+			statements,
+			embeddingDeletes: options.embeddingDeletes,
+			embeddingProjection: options.embeddingProjection,
+		},
 		options,
 	);
 }
@@ -1115,6 +1137,16 @@ export async function dbOwnerSourcePurge(
 	);
 }
 
+export async function dbOwnerMarkImportedSourceUnsupported(
+	input: MarkImportedSourceUnsupportedInput,
+): Promise<MarkImportedSourceUnsupportedResult> {
+	return await submitWithAdmission(
+		await getDbOwner(),
+		{ kind: "source_purge", input: { ...input, imported: true } },
+		{ operation: "sources.import.markUnsupported", lane: "write" },
+	);
+}
+
 export async function dbOwnerDiagnosticSchema(
 	scope?: import("../../recall/scope/read-scope").ReadScope,
 	accessor?: DbAccessor,
@@ -1190,13 +1222,6 @@ export async function dbOwnerReflectionGet(
 		{ operation: "reflection.get", lane: "read", deadlineMs: 3000 },
 	);
 }
-export async function dbOwnerReflectionAnswer(input: ReflectionAnswerInput, accessor: DbAccessor): Promise<boolean> {
-	return submitWithAdmission(
-		await getDbOwnerForAccessor(accessor),
-		{ kind: "reflection_answer", input },
-		{ operation: "reflection.answer", lane: "write", deadlineMs: 10000 },
-	);
-}
 export async function dbOwnerOrganizationPurgePlan(
 	userId: string,
 	scope: import("../../recall/scope/read-scope").ReadScope,
@@ -1209,30 +1234,15 @@ export async function dbOwnerOrganizationPurgePlan(
 	);
 }
 export async function dbOwnerOrganizationPurge(
-	userId: string,
-	author: WriteAuthor,
-	scope: import("../../recall/scope/read-scope").ReadScope,
-	classificationId?: string,
-): Promise<PurgeBatchResult> {
+	header: DomainWriteHeader,
+	input: PurgeAuthoredMemoryPagePayload,
+): Promise<AuthoredPurgeProgress> {
 	return submitWithAdmission(
 		await getDbOwner(),
-		{ kind: "organization_memory_purge", userId, author, scope, classificationId },
-		{ operation: "organization.purge-memory", lane: "write", deadlineMs: 60_000 },
+		{ kind: "organization_memory_purge", header, input },
+		{ operation: "organization.purge-memory", lane: "write", deadlineMs: header.deadlineMs },
 	);
 }
-export async function dbOwnerAgentRemove(
-	input: AgentRemovalInput,
-	options: DbOwnerSqlOptions,
-): Promise<AgentRemovalResult> {
-	const owner = await getDbOwner();
-	if (input.mode === "purge") await drainAgentTranscriptRows(input, Date.now() + (options.deadlineMs ?? 60_000));
-	return await submitWithAdmission<AgentRemovalResult>(
-		owner,
-		{ kind: "agent_remove", input },
-		{ ...options, lane: options.lane ?? "write" },
-	);
-}
-
 export async function dbOwnerSourceArtifactUpsert(
 	input: DbOwnerSourceArtifactUpsert,
 	options: DbOwnerSqlOptions,

@@ -1,4 +1,4 @@
-import type { ReadDb } from "../../db/owner/accessor";
+import { type ReadDb, prepareTypedStatement } from "../../db/owner/accessor";
 
 export interface UnembeddedRow {
 	readonly id: string;
@@ -13,6 +13,10 @@ export interface StaleEmbeddingRow {
 	readonly content: string;
 	readonly contentHash: string;
 	readonly currentModel: string | null;
+	readonly agentId: string;
+	readonly project: string | null;
+	readonly compartmentId: number | null;
+	readonly version: number;
 }
 
 export interface MigrationEmbeddingRow extends UnembeddedRow {
@@ -107,18 +111,24 @@ function embeddingRepairBackoffFilter(
 	};
 }
 
-export function countUnembeddedMemories(db: ReadDb, agentId: string): number {
+function countUnembedded(db: ReadDb, agentId?: string): number {
+	const scoped = agentId !== undefined;
 	return count(
 		db,
 		`SELECT COUNT(*) AS n FROM memories m
 		 WHERE m.is_deleted = 0
-		   AND COALESCE(NULLIF(m.agent_id, ''), 'default') = ?
+		   AND ${NOT_ERASING}
+		   ${scoped ? "AND COALESCE(NULLIF(trim(m.agent_id), ''), 'default') = ?" : ""}
 		   AND NOT EXISTS (
 		     SELECT 1 FROM embeddings e
 		     WHERE e.source_type = 'memory' AND e.source_id = m.id
 		   )`,
-		agentId,
+		...(scoped ? [agentId] : []),
 	);
+}
+
+export function countUnembeddedMemories(db: ReadDb, agentId: string): number {
+	return countUnembedded(db, agentId);
 }
 
 export function listUnembeddedMemories(
@@ -135,7 +145,7 @@ export function listUnembeddedMemories(
 				0 AS knownCrossAgentHashConflict
 			 FROM memories m
 			 WHERE m.is_deleted = 0
-			   AND COALESCE(NULLIF(m.agent_id, ''), 'default') = ?
+			   AND COALESCE(NULLIF(trim(m.agent_id), ''), 'default') = ? AND ${NOT_ERASING}
 			   ${backoff.clause}
 			   AND NOT EXISTS (
 			     SELECT 1 FROM embeddings e
@@ -147,16 +157,10 @@ export function listUnembeddedMemories(
 		.all(agentId, ...backoff.params, limit) as UnembeddedRow[];
 }
 
+const NOT_ERASING = "NOT EXISTS (SELECT 1 FROM agent_erasure_fence p WHERE p.agent_id=m.agent_id)";
+
 export function countAllUnembeddedMemories(db: ReadDb): number {
-	return count(
-		db,
-		`SELECT COUNT(*) AS n FROM memories m
-		 WHERE m.is_deleted = 0
-		   AND NOT EXISTS (
-		     SELECT 1 FROM embeddings e
-		     WHERE e.source_type = 'memory' AND e.source_id = m.id
-		   )`,
-	);
+	return countUnembedded(db);
 }
 
 export function listAllUnembeddedMemories(
@@ -172,6 +176,7 @@ export function listAllUnembeddedMemories(
 				0 AS knownCrossAgentHashConflict
 			 FROM memories m
 			 WHERE m.is_deleted = 0
+			   AND ${NOT_ERASING}
 			   ${backoff.clause}
 			   AND NOT EXISTS (
 			     SELECT 1 FROM embeddings e
@@ -187,34 +192,32 @@ export function listStaleEmbeddingRows(
 	db: ReadDb,
 	model: string,
 	limit: number,
-	now = new Date().toISOString(),
+	now: string,
+	agentId?: string,
 ): ReadonlyArray<StaleEmbeddingRow> {
-	return db
-		.prepare(
-			`SELECT m.id, m.content, m.content_hash AS contentHash,
-			        m.embedding_model AS currentModel
-			 FROM memories m
-			 LEFT JOIN embedding_repair_backoff b
-			   ON b.memory_id = m.id AND b.content_hash = m.content_hash AND b.model = ?
-			 WHERE m.is_deleted = 0
-			   AND m.content_hash IS NOT NULL
-			   AND trim(m.content_hash) <> ''
-			   AND (b.retry_at IS NULL OR b.retry_at <= ?)
-			   AND (
-			     NOT EXISTS (
-			       SELECT 1 FROM embeddings e
-			       WHERE e.source_type = 'memory' AND e.source_id = m.id
-			     )
-			     OR EXISTS (
-			       SELECT 1 FROM embeddings e
-			       WHERE e.source_type = 'memory'
-			         AND e.source_id = m.id
-			         AND e.content_hash <> m.content_hash
-			     )
-			     OR (m.embedding_model IS NOT NULL AND m.embedding_model <> ?)
-			   )
-			 ORDER BY m.updated_at DESC
-			 LIMIT ?`,
-		)
-		.all(model, now, model, limit) as StaleEmbeddingRow[];
+	const scope = agentId === undefined ? "m.agent_id IS NOT NULL AND trim(m.agent_id) <> ''" : "m.agent_id = ?";
+	const params = agentId === undefined ? [model, now, model, limit] : [model, agentId, now, model, limit];
+	return prepareTypedStatement<StaleEmbeddingRow>(
+		db,
+		`SELECT m.id, m.content, m.content_hash AS contentHash, m.embedding_model AS currentModel,
+		        m.agent_id AS agentId, m.project, m.compartment_id AS compartmentId, m.version
+		 FROM memories m
+		 LEFT JOIN embedding_repair_backoff b
+		   ON b.memory_id = m.id AND b.content_hash = m.content_hash AND b.model = ?
+		 WHERE ${scope} AND m.is_deleted = 0
+		   AND NOT EXISTS (SELECT 1 FROM agent_write_fence f WHERE f.agent_id=m.agent_id)
+		   AND m.content_hash IS NOT NULL AND trim(m.content_hash) <> ''
+		   AND (b.retry_at IS NULL OR b.retry_at <= ?)
+		   AND (m.embedding_model IS NOT NULL AND m.embedding_model <> ? OR NOT EXISTS (
+		     SELECT 1 FROM embeddings e
+		     WHERE e.source_type = 'memory' AND e.source_id = m.id AND e.agent_id = m.agent_id
+		       AND e.compartment_id IS m.compartment_id
+		       AND e.content_hash IN (m.content_hash, m.content_hash || ':' || m.scope,
+		         CASE WHEN m.source_type='document' AND m.type='document_chunk' THEN 'memory:'||m.agent_id||':'||m.id||':'||m.content_hash END)
+		   ))
+		 ORDER BY m.updated_at DESC, m.id
+		 LIMIT ?`,
+	)
+		.all(...params)
+		.map((row) => ({ ...row, project: row.project?.trim() ? row.project : null }));
 }

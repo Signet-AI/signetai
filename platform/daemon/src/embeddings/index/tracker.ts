@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { coreCall, compartmentFor } from "@signet/core-binding";
+import type { MemoryEmbeddingResult } from "@signet/core-binding";
 import type { PipelineEmbeddingTrackerConfig, PipelineRepairConfig } from "@signet/core";
 import type { DbAccessor } from "../../db/owner/accessor";
-import { syncVecDeleteBySourceExceptHash, syncVecInsert, vectorToBlob } from "../../db/owner/helpers";
+import { DbOwnerError } from "../../db/owner/errors";
+import { getDbOwnerForAccessor } from "../../db/owner/runtime";
 import { listStaleEmbeddingRows } from "./coverage";
+import { embeddingProfileFingerprint } from "./profile";
 import { isActiveEmbeddingConfig } from "./state";
 import {
 	acquireEmbeddingRepairLease,
@@ -45,17 +47,17 @@ interface FailureState {
 
 type FailureMap = Map<string, FailureState>;
 
-interface CycleSuccess {
-	readonly row: StaleRow;
+interface CycleSuccess<Row extends StaleRow> {
+	readonly row: Row;
 	readonly vector: readonly number[];
 	readonly contentHash: string;
 }
 
-interface CycleResult {
+interface CycleResult<Row extends StaleRow> {
 	readonly queueDepth: number;
 	readonly failed: number;
-	readonly failedRows: readonly StaleRow[];
-	readonly results: readonly CycleSuccess[];
+	readonly failedRows: readonly Row[];
+	readonly results: readonly CycleSuccess<Row>[];
 }
 
 export function computeEmbeddingRetryBackoffMs(count: number, pollMs: number): number {
@@ -75,22 +77,22 @@ function clearRowFailures(failures: FailureMap, row: StaleRow, model: string): v
 	}
 }
 
-export async function processEmbeddingCycle(
-	rows: readonly StaleRow[],
+export async function processEmbeddingCycle<Row extends StaleRow>(
+	rows: readonly Row[],
 	failures: FailureMap,
 	embeddingCfg: EmbeddingConfig,
 	pollMs: number,
 	fetchEmbeddingFn: (text: string, cfg: EmbeddingConfig) => Promise<number[] | null>,
 	now: number = Date.now(),
-): Promise<CycleResult> {
+): Promise<CycleResult<Row>> {
 	const readyRows = rows.filter((row) => {
 		const state = failures.get(failureKey(row, embeddingCfg.model));
 		if (!state) return true;
 		return state.retryAt <= now;
 	});
 
-	const results: CycleSuccess[] = [];
-	const failedRows: StaleRow[] = [];
+	const results: CycleSuccess<Row>[] = [];
+	const failedRows: Row[] = [];
 	let failed = 0;
 
 	for (const row of readyRows) {
@@ -141,7 +143,7 @@ export function startEmbeddingTracker(
 	repairCfg: PipelineRepairConfig,
 	fetchEmbeddingFn: (text: string, cfg: EmbeddingConfig) => Promise<number[] | null>,
 	checkProviderFn: (cfg: EmbeddingConfig) => Promise<{ available: boolean }>,
-	agentId: string,
+	agentId?: string,
 ): EmbeddingTrackerHandle {
 	let running = true;
 	let timer: ReturnType<typeof setTimeout> | null = null;
@@ -163,15 +165,9 @@ export function startEmbeddingTracker(
 
 		try {
 			const now = Date.now();
-			const staleRows: StaleRow[] = await accessor.withReadDbAsync(
-				(db: import("../../db/owner/accessor").ReadDb) => {
-					return listStaleEmbeddingRows(
-						db,
-						embeddingCfg.model,
-						trackerCfg.batchSize,
-						new Date(now).toISOString(),
-					) as StaleRow[];
-				},
+			const staleRows = await accessor.withReadDbAsync(
+				(db: import("../../db/owner/accessor").ReadDb) =>
+					listStaleEmbeddingRows(db, embeddingCfg.model, trackerCfg.batchSize, new Date(now).toISOString(), agentId),
 				{ siteToken: "db:embedding-tracker.stale-rows.read" },
 			);
 			const persistedFailures = await loadEmbeddingRepairFailures(
@@ -213,11 +209,13 @@ export function startEmbeddingTracker(
 				return false;
 			}
 
+			const profileId = embeddingProfileFingerprint(embeddingCfg);
+			const storeId = "embeddings";
 			try {
 				const cycle = await processEmbeddingCycle(
 					batch,
 					failures,
-					embeddingCfg,
+					{ ...embeddingCfg, profile: embeddingCfg.profile ?? "legacy-raw" },
 					trackerCfg.pollMs,
 					fetchEmbeddingFn,
 					now,
@@ -238,67 +236,91 @@ export function startEmbeddingTracker(
 					return false;
 				}
 
-				let applied = false;
+				const successful: Array<{ id: string; contentHash: string }> = [];
+				const failedRows = [...cycle.failedRows];
+				let settlementError: string | undefined;
 				if (cycle.results.length > 0) {
-					applied = await accessor.withWriteTxAsync(
-						(db: import("../../db/owner/accessor").WriteDb) => {
-							if (!isActiveEmbeddingConfig(db, embeddingCfg)) return false;
-							for (const { row, vector, contentHash } of cycle.results) {
-								syncVecDeleteBySourceExceptHash(db, "memory", row.id, contentHash);
-								const labels = coreCall<readonly string[]>(db, "isolation.admit_write", {
-									principal: { kind: "local" },
-									input: { agentId, memoryId: row.id },
-									now: new Date().toISOString(),
-								});
-								const compartment = compartmentFor(db, labels);
-								const previous = db
-									.prepare(
-										"SELECT id FROM embeddings WHERE content_hash=? AND source_type='memory' AND source_id=? AND agent_id=? AND compartment_id IS ?",
-									)
-									.get(contentHash, row.id, agentId, compartment);
-								const embId = typeof previous?.id === "string" ? previous.id : randomUUID();
-								db.prepare(
-									`INSERT INTO embeddings
-								   (id, source_type, source_id, content_hash, vector, dimensions, chunk_text, created_at, agent_id, compartment_id)
-								 VALUES (?, 'memory', ?, ?, ?, ?, ?, datetime('now'), ?, ?)
-								 ON CONFLICT(id) DO UPDATE SET
-								   vector = excluded.vector,
-								   dimensions = excluded.dimensions,
-								   chunk_text = excluded.chunk_text,
-								   created_at = excluded.created_at,
-								   compartment_id = excluded.compartment_id`,
-								).run(
-									embId,
-									row.id,
-									contentHash,
-									vectorToBlob(vector),
-									vector.length,
-									row.content,
-									agentId,
-									compartment,
-								);
-								syncVecInsert(db, embId, vector);
-								db.prepare("UPDATE memories SET embedding_model = ? WHERE id = ?").run(embeddingCfg.model, row.id);
-								processed++;
-							}
-							return true;
-						},
-						{ siteToken: "db:embedding-tracker.persist.write" },
-					);
+					const owner = await getDbOwnerForAccessor(accessor);
+					const deadlineMs = 5_000;
+					for (const { row, vector, contentHash } of cycle.results) {
+						const invalidDimensions = vector.length !== embeddingCfg.dimensions;
+						try {
+							if (invalidDimensions) throw new Error("Unexpected embedding dimensions");
+							const result = await owner.submit<MemoryEmbeddingResult>(
+								{
+									kind: "domain",
+									ownerKind: "memory_write",
+									command: {
+										op: "memory.applyEmbedding",
+										payload: {
+											requestId: randomUUID(),
+											now: new Date().toISOString(),
+											deadlineMs,
+											actor: { kind: "principal", principal: { kind: "local" } },
+											target: {
+												kind: "agent",
+												scope: {
+													agentId: row.agentId,
+													project: row.project,
+													compartmentId: row.compartmentId,
+													sessionKey: null,
+												},
+											},
+											input: {
+												items: [
+													{
+														memory: { id: row.id, version: row.version },
+														contentHash,
+														storeId,
+														profileId,
+														model: embeddingCfg.model,
+														vector: [...vector],
+													},
+												],
+											},
+										},
+									},
+								},
+								{ lane: "write", operation: "memory.applyEmbedding", deadlineMs },
+							).result;
+							if (result.written !== 1) continue;
+							successful.push({ id: row.id, contentHash });
+							processed++;
+						} catch (error) {
+							const constraint =
+								error instanceof DbOwnerError &&
+								typeof error.code === "string" &&
+								error.code.startsWith("SQLITE_CONSTRAINT") &&
+								error.code !== "SQLITE_CONSTRAINT_COMMITHOOK";
+							if (!invalidDimensions && !constraint) throw error;
+							failed++;
+							failedRows.push(row);
+							settlementError = "embedding refresh could not be persisted";
+							logger.warn("embedding-tracker", settlementError, {
+								memoryId: row.id,
+								agentId: row.agentId,
+								error: error instanceof Error ? error.message : String(error),
+							});
+						}
+					}
 				}
 
 				await finishEmbeddingRepairLease(accessor, admission.lease, {
-					successful: applied ? cycle.results.map(({ row }) => ({ id: row.id, contentHash: row.contentHash })) : [],
-					failed: cycle.failedRows.map((row) => ({ id: row.id, contentHash: row.contentHash })),
+					successful,
+					failed: failedRows,
 					agentId,
 					model: embeddingCfg.model,
 					pollMs: trackerCfg.pollMs,
 					budgeted,
-					eligibility: applied || ((db) => isActiveEmbeddingConfig(db, embeddingCfg)),
-					...(applied || cycle.results.length === 0 ? {} : { error: "embedding profile changed before persistence" }),
+					eligibility: successful.length > 0 || ((db) => isActiveEmbeddingConfig(db, embeddingCfg)),
+					...(settlementError !== undefined
+						? { error: settlementError }
+						: successful.length === cycle.results.length
+							? {}
+							: { error: "embedding witness changed before persistence" }),
 				});
-				logger.debug("embedding-tracker", `Refreshed ${applied ? cycle.results.length : 0} embeddings`);
-				return applied && !budgeted && staleRows.length >= trackerCfg.batchSize;
+				logger.debug("embedding-tracker", `Refreshed ${successful.length} embeddings`);
+				return successful.length > 0 && !budgeted && staleRows.length >= trackerCfg.batchSize;
 			} catch (error) {
 				await finishEmbeddingRepairLease(accessor, admission.lease, {
 					successful: [],

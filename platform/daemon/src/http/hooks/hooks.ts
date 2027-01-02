@@ -1,4 +1,5 @@
-import type { Principal } from "../../auth/principal";
+import { isolationPrincipal, type Principal } from "../../auth/principal";
+import { isCredentialRefusal } from "../../auth/write-destination";
 import {
 	HookUploadBusy,
 	hookUploadCapturedAt,
@@ -396,6 +397,7 @@ export function formatPromptClockContext(date: Date, requestedTimeZone?: string)
 }
 
 export interface SessionEndRequest {
+	principal?: Principal;
 	author: import("../../auth/audit-owner").WriteAuthor;
 	transcriptUpload?: { uploadId: string };
 	harness: string;
@@ -422,6 +424,7 @@ export interface SessionEndResponse {
 }
 
 export interface StopRequest {
+	principal?: Principal;
 	author: import("../../auth/audit-owner").WriteAuthor;
 	harness: string;
 	sessionKey: string;
@@ -1292,7 +1295,11 @@ export async function handleSessionStart(
 		inject = boundedContext.inject;
 	}
 	const injectedSet = new Set(sessionContinuity.included.map((memory) => memory.id));
-	await recordSessionCandidates(req.sessionKey, held ? [] : candidatesForRecording, injectedSet, agentId);
+	await recordSessionCandidates(req.sessionKey, held ? [] : candidatesForRecording, injectedSet, {
+		agentId,
+		project: req.project ?? null,
+		readScope: scope,
+	});
 	const notices = (await collectNotices?.()) ?? null;
 	if (notices && shrinkMainContext(notices))
 		({ dynamicContext, inject } = buildBoundedContext(sessionContinuity.section));
@@ -1597,7 +1604,7 @@ type UserPromptSubmitDeps = {
 	readonly resolveAgentId: typeof resolveAgentId;
 	readonly getAgentScope: typeof getAgentScope;
 	readonly parseFeedback: typeof parseFeedback;
-	readonly recordAgentFeedback: typeof recordAgentFeedback;
+	readonly recordAgentFeedback: (...args: Parameters<typeof recordAgentFeedback>) => void | Promise<number>;
 	readonly recordPrompt: typeof recordPrompt;
 	readonly shouldCheckpoint: typeof shouldCheckpoint;
 	readonly consumeState: typeof consumeState;
@@ -1607,7 +1614,7 @@ type UserPromptSubmitDeps = {
 	readonly hybridRecall: typeof hybridRecall;
 	readonly fetchEmbedding: typeof fetchEmbedding;
 	readonly matchPromptEntities: typeof matchPromptEntities;
-	readonly trackFtsHits: typeof trackFtsHits;
+	readonly trackFtsHits: (...args: Parameters<typeof trackFtsHits>) => void | Promise<void>;
 };
 
 const DEFAULT_USER_PROMPT_SUBMIT_DEPS: UserPromptSubmitDeps = {
@@ -1635,16 +1642,20 @@ export async function handleUserPromptSubmit(
 	overrides: Partial<UserPromptSubmitDeps> | undefined,
 	scope: { readonly project?: string; readonly principal?: Principal; readonly readScope: ReadScope },
 ): Promise<UserPromptSubmitResponse> {
-	const capture: { dropped?: "backlog_full" | "admission_failed" } = {};
-	const response = await submitUserPrompt(req, overrides, scope, capture);
-	return capture.dropped ? { ...response, captured: "dropped", captureReason: capture.dropped } : response;
+	const capture: { dropped?: "backlog_full" | "admission_failed"; wake?: () => void } = {};
+	try {
+		const response = await submitUserPrompt(req, overrides, scope, capture);
+		return capture.dropped ? { ...response, captured: "dropped", captureReason: capture.dropped } : response;
+	} finally {
+		if (capture.wake) setImmediate(capture.wake);
+	}
 }
 
 async function submitUserPrompt(
 	req: UserPromptSubmitRequest,
 	overrides: Partial<UserPromptSubmitDeps> | undefined,
 	scope: { readonly project?: string; readonly principal?: Principal; readonly readScope: ReadScope },
-	capture: { dropped?: "backlog_full" | "admission_failed" },
+	capture: { dropped?: "backlog_full" | "admission_failed"; wake?: () => void },
 ): Promise<UserPromptSubmitResponse> {
 	const promptScope = requireReadScope(scope.readScope);
 	requireWriteAuthor(req.author);
@@ -1661,7 +1672,11 @@ async function submitUserPrompt(
 		try {
 			const parsed = deps.parseFeedback(req.memory_feedback);
 			if (parsed) {
-				deps.recordAgentFeedback(req.sessionKey, parsed, deps.resolveAgentId(req));
+				await deps.recordAgentFeedback(req.sessionKey, parsed, {
+					agentId,
+					project: scope.project ?? null,
+					readScope: promptScope,
+				});
 			} else {
 				deps.logger.warn("hooks", "Invalid memory_feedback format, skipping", {
 					sessionKey: req.sessionKey,
@@ -1714,6 +1729,7 @@ async function submitUserPrompt(
 		try {
 			const recorded = await transcriptCapture.enqueueLivePromptCapture({
 				author: req.author,
+				...(scope.principal ? { principal: isolationPrincipal(scope.principal) } : {}),
 				basePath: getAgentsDir(),
 				agentId,
 				harness: req.harness,
@@ -1721,6 +1737,9 @@ async function submitUserPrompt(
 				project: req.project ?? null,
 				userMessage,
 				lastAssistantMessage: req.lastAssistantMessage,
+				onAdmitted: (wake) => {
+					capture.wake = wake;
+				},
 			});
 			if (recorded?.captured === "dropped") {
 				capture.dropped = "backlog_full";
@@ -1951,10 +1970,10 @@ async function submitUserPrompt(
 				deps.logger,
 			);
 		}
-		deps.trackFtsHits(
+		await deps.trackFtsHits(
 			req.sessionKey,
 			delivered.map((row) => row.id),
-			agentId,
+			{ agentId, project: scope.project ?? null, readScope: promptScope },
 		);
 		const inject = buildPromptRecallInject(recall.entities, delivered);
 		return finalizeUserPromptSubmitSuccess(
@@ -2095,6 +2114,7 @@ function isClearSessionStart(req: SessionStartRequest): boolean {
 	return req.source?.trim().toLowerCase() === "clear";
 }
 async function appendLiveAssistantTurn(params: {
+	readonly principal?: Principal;
 	readonly author: import("../../auth/audit-owner").WriteAuthor;
 	readonly harness: string;
 	readonly sessionKey: string;
@@ -2114,6 +2134,7 @@ async function appendLiveAssistantTurn(params: {
 	const appended = await transcriptCapture.appendCanonicalLiveAssistantTurn({
 		basePath: getAgentsDir(),
 		...params,
+		principal: params.principal ? isolationPrincipal(params.principal) : undefined,
 		queue,
 	});
 	return appended === false ? true : appended;
@@ -2123,6 +2144,7 @@ export async function handleStop(req: StopRequest): Promise<StopResponse> {
 	requireWriteAuthor(req.author);
 	const recorded = await appendLiveAssistantTurn({
 		author: req.author,
+		principal: req.principal,
 		harness: req.harness,
 		sessionKey: req.sessionKey,
 		agentId: req.agentId,
@@ -2142,6 +2164,7 @@ async function appendSessionEndAssistantTurn(
 	try {
 		await appendLiveAssistantTurn({
 			author: req.author,
+			principal: req.principal,
 			harness: req.harness,
 			sessionKey,
 			agentId,
@@ -2149,7 +2172,7 @@ async function appendSessionEndAssistantTurn(
 			message: req.lastAssistantMessage ?? "",
 		});
 	} catch (error) {
-		if (isRetryableWritePressure(error)) throw error;
+		if (isRetryableWritePressure(error) || isCredentialRefusal(error)) throw error;
 		logger.warn("hooks", "Session-end assistant transcript append failed", {
 			error: error instanceof Error ? error.message : String(error),
 			sessionKey,

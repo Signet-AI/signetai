@@ -206,6 +206,23 @@ signet repair queue requeue --tables capture --apply
 
 See [Workers and maintenance](/pipeline/workers-maintenance/) for when to use each.
 
+## `signet repair queue retry-dead-capture`
+
+After fixing the cause, requeue one capture with status `dead`. Copy its exact
+failure reason from the capture status receipt and supply the original scope.
+An administrator can run:
+
+```bash
+signet repair queue retry-dead-capture JOB_ID --agent AGENT_ID --project /repo --session SESSION_KEY --expected-reason 'stored error text'
+```
+
+Omit `--project`, `--session`, or `--compartment` only when the corresponding
+field is unset in the capture. The command commits a retry immediately; it is
+not a preview. The JSON response reports `pending`, not capture completion.
+Use `signet repair queue requeue --tables capture` for quarantined captures.
+On a conflict or an unavailable daemon, check the capture's status before
+retrying: the stored reason may have changed, or the retry may already have committed.
+
 ## `signet repair background-sessions`
 
 Earlier versions could capture Signet's own background agent runs, such as Dreaming through [ACPX](/configuration/inference-routing/#acpx-targets), as if they were your sessions. This command finds those sessions for one agent. With `--apply`, it removes them and the memories derived only from them.

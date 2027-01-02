@@ -201,6 +201,21 @@ Why: each key owns a virtual table named `<base>__admission_<id>`, and key ids a
 
 Owner: `isolation_shards.rs`, `platform/daemon/src/agents/identity/removal.ts`.
 
+## Deletion triggers run once per row, so their plans must not depend on statistics
+
+A daemon that boots with small tables keeps those statistics while the tables
+grow. With them, or with none, SQLite answers `agent_id=old.agent_id AND
+id IN (...)` by walking every row of the agent, and joins
+`fts_shard_members` by scanning it. That turns deleting N rows into N² work;
+an agent purge then exhausts the owner's work budget and reports
+`purge_incomplete`. The unary plus on `agent_id` and `derived_kind`, the
+`CROSS JOIN` order, and the `WHEN EXISTS` guard on the `*_evidence_purge`
+triggers keep each lookup on its key. They look redundant and are not: check a
+change with an agent that owns about 10,000 rows, with and without `ANALYZE`.
+
+Owner: `fts_pending_rows_sql` in `compartments.rs` and
+`install_evidence_purge_lifecycle` in `migrations/v177_classifications.rs`.
+
 ## Creating partitions gets slower as partitions accumulate
 
 Every distinct admission fingerprint (agent, visibility, project, compartments, in-flight jobs) creates one admission table plus its FTS5 shadow tables. A test fixture that needs many rows should not give each row its own project unless partition creation is what it measures.

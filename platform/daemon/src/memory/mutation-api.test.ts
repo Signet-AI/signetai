@@ -7,7 +7,7 @@ import { join } from "node:path";
 import type { Hono } from "hono";
 import { closeDbAccessor, getDbAccessor, runWriteTxAsync } from "../db/owner/accessor";
 import { chunkBySentence } from "../http/routes/utils";
-import { txIngestEnvelope } from "./transactions";
+import { txIngestEnvelope } from "../../test-support/memory-fixture";
 import { WriteProject } from "./write-project";
 
 let app: Hono;
@@ -44,7 +44,6 @@ function seedMemory(args: {
 			type: args.type ?? "fact",
 			tags: "seed",
 			pinned: args.pinned ?? 0,
-			isDeleted: 0,
 			extractionStatus: "none",
 			embeddingModel: null,
 			extractionModel: null,
@@ -1279,7 +1278,6 @@ memory:
 				type: "fact",
 				tags: "seed",
 				pinned: 0,
-				isDeleted: 0,
 				extractionStatus: "none",
 				embeddingModel: null,
 				extractionModel: null,
@@ -1329,7 +1327,6 @@ memory:
 				type: "semantic",
 				tags: "semantic,attribute",
 				pinned: 0,
-				isDeleted: 0,
 				extractionStatus: "completed",
 				embeddingModel: null,
 				extractionModel: null,

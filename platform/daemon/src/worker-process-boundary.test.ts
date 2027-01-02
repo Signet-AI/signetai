@@ -19,6 +19,7 @@ const compiledRuntimeLaunch =
 	/\b(?:nodeSpawn|(?:spawn|execFile)(?:Hidden)?)\s*\(\s*(?:runtimePath\s*\?\?\s*)?(?:process\.execPath|options\.executable|file)\b|\bBun\.spawn\s*\(\s*\[\s*process\.execPath\b/g;
 
 const intentionalProcessOwners: Readonly<Record<string, IntentionalProcessOwner>> = {
+	"db/integrity/migration-verifier-process.ts": { count: 1, reason: "killable migration snapshot reader" },
 	"db/owner/client.ts": { count: 1, reason: "exclusive synchronous SQLite owner" },
 	"harness/health/health.ts": { count: 1, reason: "killable connector health inspection child" },
 	"runtime/shutdown/lifecycle.ts": { count: 1, reason: "daemon replacement for a restart or an update" },

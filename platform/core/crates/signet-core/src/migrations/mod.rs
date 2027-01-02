@@ -1,6 +1,7 @@
 use crate::error::Result;
 use crate::storage::Connection;
 
+mod agent_write_fence;
 mod range_a;
 mod range_b;
 mod range_c;
@@ -14,6 +15,7 @@ mod v202_authority_version;
 mod v203_projection_cursor_generation;
 mod v204_relabel_admission;
 mod v205_transcript_turn_rows;
+mod v206_domain_lifecycle;
 
 pub(crate) use v202_authority_version::{
     TRIGGERS_SQL as AUTHORITY_TRIGGERS_SQL, missing_trigger as missing_authority_trigger,
@@ -100,6 +102,7 @@ pub fn schema_constants() -> SchemaConstants {
             "derived_memory_sources",
             "memory_history",
             "relations",
+            "transcript_capture_jobs",
         ]
         .iter()
         .map(|s| (*s).to_owned())

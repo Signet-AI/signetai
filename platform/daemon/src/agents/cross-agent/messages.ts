@@ -8,11 +8,17 @@ import {
 	cloneContext,
 	mergePresenceContext,
 } from "./context";
-import { agentMessageReadPredicate, persistAgentMessage, readdressAgentMessages } from "./message-owner";
+import {
+	agentMessageReadPredicate,
+	assertWritableDelivery,
+	persistAgentMessage,
+	readdressAgentMessages,
+	reconcileAcpDeliveriesSql,
+} from "./message-owner";
 import { type DbAccessor, getDbAccessor, hasDbAccessor, type ReadDb, type WriteDb } from "../../db/owner/accessor";
+
 import { getDbOwnerForAccessor } from "../../db/owner/runtime";
 import { ownerRun } from "../../db/owner/sql";
-
 export { type AcpRelayRequest, type AcpRelayResult, relayMessageViaAcp } from "./acp";
 
 export type AgentMessageType = "assist_request" | "decision_update" | "info" | "question";
@@ -219,7 +225,6 @@ const DEFAULT_MESSAGE_LIMIT = 100;
 const MAX_MESSAGE_LIMIT = 500;
 const MAX_MESSAGE_CONTENT_CHARS = 65_536;
 const ACP_RELAY_LEASE_MS = 150_000;
-const ACP_PENDING_GRACE_MS = 30_000;
 const ACP_MAX_RETRY_ATTEMPTS = 3;
 
 const presenceByKey = new Map<string, MutableAgentPresence>();
@@ -908,6 +913,11 @@ export function claimAcpMessageDelivery(input: {
 
 	// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withWriteTx migration site
 	getDbAccessor().withWriteTx((db: WriteDb) => {
+		const candidate = readMessageRow(db, messageId, input.readScope);
+		if (candidate === null || (agentId && candidate.from_agent_id !== agentId)) {
+			throw new AgentMessageNotFoundError(messageId);
+		}
+		assertWritableDelivery(db, messageId);
 		const result = db
 			.prepare(
 				`UPDATE cross_agent_messages AS m
@@ -963,6 +973,7 @@ export function completeAcpMessageDelivery(
 	let updated: AgentMessage | null = null;
 	// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withWriteTx migration site
 	getDbAccessor().withWriteTx((db: WriteDb) => {
+		assertWritableDelivery(db, normalizedId);
 		const result = db
 			.prepare(
 				`UPDATE cross_agent_messages
@@ -1006,6 +1017,7 @@ export function updateAgentMessageDelivery(
 	const now = new Date().toISOString();
 	// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withWriteTx migration site
 	getDbAccessor().withWriteTx((db: WriteDb) => {
+		assertWritableDelivery(db, normalizedId);
 		db.prepare(
 			`UPDATE cross_agent_messages
 			 SET delivery_status = ?, delivery_state = ?, delivery_error = ?,
@@ -1029,6 +1041,8 @@ export function updateAgentMessageDelivery(
 	return updated;
 }
 
+const ACP_PENDING_GRACE_MS = 30_000;
+
 export async function reconcileAcpDeliveries(
 	accessor: DbAccessor = getDbAccessor(),
 	nowMs = Date.now(),
@@ -1036,28 +1050,13 @@ export async function reconcileAcpDeliveries(
 	const now = new Date(nowMs).toISOString();
 	const pendingCutoff = new Date(nowMs - ACP_PENDING_GRACE_MS).toISOString();
 	const owner = await getDbOwnerForAccessor(accessor);
-	const result = await ownerRun(
-		owner,
-		`UPDATE cross_agent_messages
-		 SET delivery_state = 'indeterminate', delivery_status = 'queued',
-		     delivery_error = CASE
-		       WHEN delivery_state = 'in_flight' THEN 'ACP relay interrupted; remote outcome is unknown'
-		       ELSE 'ACP relay was queued but never started'
-		     END,
-		     delivery_lease_token = NULL, delivery_lease_expires_at = NULL,
-		     delivery_updated_at = ?
-		 WHERE delivery_path = 'acp'
-		   AND ((delivery_state = 'in_flight' AND delivery_lease_expires_at <= ?)
-		     OR (delivery_state = 'pending' AND delivery_updated_at <= ?))`,
-		[now, now, pendingCutoff],
-		{
-			operation: "cross-agent.reconcile-acp-deliveries",
-			lane: "write",
-			workloadClass: "foreground",
-			deadlineMs: 30_000,
-			estimatedWorkUnits: 20,
-		},
-	);
+	const result = await ownerRun(owner, reconcileAcpDeliveriesSql, [now, now, pendingCutoff], {
+		operation: "cross-agent.reconcile-acp-deliveries",
+		lane: "write",
+		workloadClass: "foreground",
+		deadlineMs: 30_000,
+		estimatedWorkUnits: 20,
+	});
 	return result.changes;
 }
 

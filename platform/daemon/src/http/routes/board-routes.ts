@@ -1,3 +1,4 @@
+import { isAgentWriteFenceError } from "../../agents/identity/removal";
 import type { Context, Hono } from "hono";
 import { resolveAgentId } from "../../agents/identity/agent-id";
 import { requirePermission, requireRateLimit } from "../../auth";
@@ -22,6 +23,7 @@ import {
 	updateBoardThread,
 } from "../../agents/board/board";
 import { logger } from "../../runtime/logging/logger";
+import { isolationPrincipal } from "../../auth/principal";
 import { principalMessageReadScope } from "../../auth/message-read-scope";
 import { readPendingResponse } from "../../db/integrity/read-pending";
 import { watchRelabel } from "../../recall/scope/read-scope";
@@ -128,6 +130,7 @@ async function relabelWrite(c: Context, messageId?: string) {
 }
 
 function boardErrorResponse(c: Context, error: unknown, action: string): Response {
+	if (isAgentWriteFenceError(error)) return c.json({ error: "agent_write_fenced" }, 409);
 	const pending = error instanceof BoardHeldError && readPendingResponse(error, c);
 	if (pending) return pending;
 	if (isBoardError(error)) return c.json({ error: error.message }, error.status);
@@ -312,7 +315,9 @@ export function registerBoardRoutes(app: Hono): void {
 		const viewer = await resolveViewer(c, null);
 		if (!viewer.ok) return viewer.response;
 		try {
-			return c.json(await deleteBoardThread(c.req.param("threadId"), viewer.value));
+			const principal = c.get("principal");
+			if (!principal) return c.json({ error: "Principal required" }, 403);
+			return c.json(await deleteBoardThread(c.req.param("threadId"), viewer.value, isolationPrincipal(principal)));
 		} catch (error) {
 			return boardErrorResponse(c, error, "thread delete");
 		}

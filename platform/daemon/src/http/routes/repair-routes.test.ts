@@ -1134,7 +1134,7 @@ setInterval(() => {}, 1000);`;
 	}, 30_000);
 
 	it("accepts a command again once a process that could not be stopped is gone", async () => {
-		const { response, pids, again } = await run("sync", (directory) =>
+		const { directory, response, pids, again } = await run("sync", (directory) =>
 			withGrandchild(
 				directory,
 				`const wait = setInterval(() => {
@@ -1154,17 +1154,20 @@ setInterval(() => {}, 1000);`;
 			expect(await within(response.text())).toContain("could not be stopped and may still be running");
 			expect((await again()).status).toBe(409);
 			kill(survivor, "SIGKILL");
-			const deadline = Date.now() + 5_000;
-			let next = await again();
-			while (next.status === 409 && Date.now() < deadline) {
-				await new Promise((resolve) => setTimeout(resolve, 20));
-				next = await again();
-			}
-			expect(next.status).toBe(200);
-			void next.body?.cancel();
 		} finally {
 			spy.mockRestore();
 		}
+		rmSync(join(directory, "pids"));
+		const deadline = Date.now() + 5_000;
+		let next = await again();
+		while (next.status === 409 && Date.now() < deadline) {
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			next = await again();
+		}
+		expect(next.status).toBe(200);
+		const spawned = await pids(1);
+		expect(await within(next.text())).toContain('"type":"exit","code":0');
+		expect(spawned.filter(running)).toEqual([]);
 	}, 40_000);
 
 	it("lets a command that changes something run to its end after the client disconnects", async () => {

@@ -7,6 +7,7 @@ import {
 import { resolveDaemonAgentId } from "../../../agents/identity/agent-id";
 import { sourceWriteAuthor } from "../../../auth/audit-owner";
 import { getDbAccessor } from "../../../db/owner/accessor";
+import { escapeLike } from "../../../db/owner/sql-utils";
 import { syncDiscordDesktopCacheSource } from "./desktop-cache-source";
 import { setDiscordGatewaySocketFactoryForTest, syncDiscordGatewayTail } from "./gateway-tail";
 import {
@@ -572,7 +573,7 @@ async function purgeStaleDiscordArtifacts(
 		preservePaths.length > 0
 			? `AND NOT (
 						 source_kind IN (${DISCORD_MESSAGE_HISTORY_KINDS.map(() => "?").join(", ")})
-						 AND (${preservePaths.map(() => "(source_path LIKE ? OR source_path LIKE ?)").join(" OR ")})
+						 AND (${preservePaths.map(() => "(source_path LIKE ? ESCAPE '\\' OR source_path LIKE ? ESCAPE '\\')").join(" OR ")})
 					   )`
 			: "";
 	const params =
@@ -582,7 +583,7 @@ async function purgeStaleDiscordArtifacts(
 					sourceId,
 					syncStartedAt,
 					...DISCORD_MESSAGE_HISTORY_KINDS,
-					...preservePaths.flatMap((path) => [`${path}/messages/%`, `${path}/message/%`]),
+					...preservePaths.map(escapeLike).flatMap((path) => [`${path}/messages/%`, `${path}/message/%`]),
 				]
 			: [agentId, sourceId, syncStartedAt];
 	const rows = await getDbAccessor().withReadDbAsync(

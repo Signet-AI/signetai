@@ -526,7 +526,7 @@ pub fn fts_pending_rows_sql(
         .collect::<Vec<_>>()
         .join(",");
     Ok(format!(
-        "INSERT OR IGNORE INTO fts_shard_pending_rows(base,rowid,{fields}) SELECT '{base}',r.rowid,{},r.agent_id,r.visibility,r.project,r.compartment_id,r.embedding_compartment_id,r.in_flight_jobs FROM ({}) r WHERE 1 ON CONFLICT(base,rowid,fingerprint) DO NOTHING;INSERT OR IGNORE INTO fts_shard_pending_rows(base,rowid,{fields}) SELECT m.base,m.rowid,{selected} FROM fts_shard_members m JOIN fts_shard_keys k ON k.id=m.partition_id WHERE m.base='{base}' AND k.retired_generation IS NULL AND k.generation<=(SELECT active_generation FROM fts_shard_repairs WHERE base=m.base) AND m.rowid IN(SELECT r.rowid FROM fts_shard_dirty r WHERE r.base='{base}' AND ({condition})) ON CONFLICT(base,rowid,fingerprint) DO NOTHING;",
+        "INSERT OR IGNORE INTO fts_shard_pending_rows(base,rowid,{fields}) SELECT '{base}',r.rowid,{},r.agent_id,r.visibility,r.project,r.compartment_id,r.embedding_compartment_id,r.in_flight_jobs FROM ({}) r WHERE 1 ON CONFLICT(base,rowid,fingerprint) DO NOTHING;INSERT OR IGNORE INTO fts_shard_pending_rows(base,rowid,{fields}) SELECT m.base,m.rowid,{selected} FROM fts_shard_dirty r CROSS JOIN fts_shard_members m ON m.base=r.base AND m.rowid=r.rowid CROSS JOIN fts_shard_keys k ON k.id=m.partition_id WHERE r.base='{base}' AND ({condition}) AND k.retired_generation IS NULL AND k.generation<=(SELECT active_generation FROM fts_shard_repairs WHERE base=m.base) ON CONFLICT(base,rowid,fingerprint) DO NOTHING;",
         admission_fingerprint("r"),
         fts_admission_rows_sql(conn, base, condition, "NULL", false)?
     ))
@@ -707,17 +707,17 @@ pub fn install_fts_admission_triggers(conn: &mut dyn Connection) -> Result<()> {
             (
                 "parent_ai",
                 "INSERT",
-                "memory_id=new.id AND agent_id=new.agent_id",
+                "memory_id=new.id AND +agent_id=new.agent_id",
             ),
             (
                 "parent_au",
                 "UPDATE OF id,agent_id,visibility,project,compartment_id,source_id",
-                "(memory_id=new.id AND agent_id=new.agent_id) OR (memory_id=old.id AND agent_id=old.agent_id)",
+                "(memory_id=new.id AND +agent_id=new.agent_id) OR (memory_id=old.id AND +agent_id=old.agent_id)",
             ),
             (
                 "parent_ad",
                 "DELETE",
-                "memory_id=old.id AND agent_id=old.agent_id",
+                "memory_id=old.id AND +agent_id=old.agent_id",
             ),
         ] {
             let name = format!("fts_admission_{base}_{suffix}");

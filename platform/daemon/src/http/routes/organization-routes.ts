@@ -12,6 +12,7 @@ import { contentRead } from "../../recall/scope/content-read";
 import { resolveRouteReadScope } from "./read-scope";
 import { scopeReader } from "../../recall/scope/read-scope";
 import { organizationWrite, auditStatement } from "../../auth/organization-store";
+import { retiredAgentPurgeTarget } from "../../agents/identity/removal";
 import { startAgentPurge } from "../../agents/identity/purge";
 import type { Context, Hono, MiddlewareHandler } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
@@ -176,7 +177,15 @@ export function registerOrganizationRoutes(
 		app.use(path, async (c, next) => {
 			if (!c.get("organization")) return next();
 			return endpoint(async () => {
-				await requireVisibleAgent(user(c), c.req.param("id") ?? "");
+				const p = user(c);
+				const id = c.req.param("id") ?? "";
+				const retired =
+					path === "/api/org/agents/:id/purge" &&
+					p.permissions.has("admin") &&
+					p.boundAgentId === null &&
+					p.allowedProjects === null &&
+					(await retiredAgentPurgeTarget(id));
+				if (!retired) await requireVisibleAgent(p, id);
 				await next();
 				return c.res;
 			})(c, next);

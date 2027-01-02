@@ -30,12 +30,6 @@ const dynamic = "__signet_dynamic_sql__";
 const isUpdateFlag = 0x04;
 
 const memoryInsertSites: Readonly<Record<string, { readonly count: number; readonly reason: string }>> = {
-	"platform/daemon/src/memory/transactions.ts": { count: 1, reason: "txIngestEnvelope requires a WriteProject" },
-	"platform/daemon/src/transcripts/store/session-transcripts.ts": {
-		count: 1,
-		reason: "commitCompactionSummaryInTx revalidates the WriteProject message the owner receives",
-	},
-
 	"platform/core/crates/signet-core/src/migrations/legacy.rs": {
 		count: 2,
 		reason: "faithful Rust port of the legacy schema import writers",
@@ -43,6 +37,10 @@ const memoryInsertSites: Readonly<Record<string, { readonly count: number; reado
 	"platform/core/crates/signet-core/src/migrations/v102_attribute_semantic_memories.rs": {
 		count: 1,
 		reason: "faithful numbered migration projecting attributes with a NULL project",
+	},
+	"platform/core/crates/signet-core/src/memory_write.rs": {
+		count: 1,
+		reason: "the native memory owner derives the write project from the authorized permit",
 	},
 	"platform/core/crates/signet-core/src/offline_store.rs": {
 		count: 1,
@@ -83,12 +81,6 @@ const nonCreatingStatements = [
 
 const principalProjects: Readonly<Record<string, string>> = {
 	"http/routes/utils.ts": "resolveWriteProject",
-};
-
-const sourceProjects: Readonly<Record<string, string>> = {
-	"workers/document.ts": "document chunks keep the project the document row was written with",
-	"ontology/proposals/proposals.ts": "Dreaming attribute projections are agent-level ontology rows",
-	"workers/reflection-owner.ts": "a reflection answer stays with its agent-level reflection",
 };
 
 interface SqlText {
@@ -384,6 +376,11 @@ describe("memory-creating write route inventory", () => {
 			expect(Object.fromEntries([...sites].map(([file, lines]) => [file, lines.length]))).toEqual(
 				Object.fromEntries(Object.entries(memoryInsertSites).map(([file, site]) => [file, site.count])),
 			);
+			const nativeMemoryOwner = await readFile(
+				join(repoRoot, "platform/core/crates/signet-core/src/memory_write.rs"),
+				"utf8",
+			);
+			expect(nativeMemoryOwner).toContain("text(permit.scope()?.project.as_deref())");
 			const triggers = schema
 				.prepare<{ readonly name: string; readonly sql: string }, []>(
 					"SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND sql IS NOT NULL",
@@ -399,28 +396,22 @@ describe("memory-creating write route inventory", () => {
 
 		const sources = await daemonSources();
 		expect(sources.size).toBeGreaterThan(200);
-		expect(filesMatching(sources, /\bcommitCompactionSummaryInTx\b/)).toEqual(
-			["db/owner/runtime.ts", "db/owner/db-owner-worker.ts", "transcripts/store/session-transcripts.ts"].sort(),
-		);
-		expect(filesMatching(sources, /\bdbOwnerCommitCompactionSummary\b/)).toEqual(
-			["db/owner/runtime.ts", "transcripts/store/session-transcripts.ts"].sort(),
-		);
-		expect(filesMatching(sources, /\bsession_compaction_summary\b/)).toEqual(
-			["db/owner/protocol.ts", "db/owner/runtime.ts", "db/owner/db-owner-worker.ts"].sort(),
-		);
+		expect(filesMatching(sources, /\bcommitCompactionSummaryInTx\b/)).toEqual([]);
+		expect(filesMatching(sources, /\bdbOwnerCommitCompactionSummary\b/)).toEqual([]);
 		expect(filesMatching(sources, /\bnew WriteProject\b/)).toEqual(["memory/write-project.ts"]);
-		expect(filesMatching(sources, /\btoOwnerMessage\b/)).toEqual(
-			["db/owner/runtime.ts", "memory/write-project.ts"].sort(),
-		);
-		expect(filesMatching(sources, /\bfromOwnerMessage\b/)).toEqual(
-			["transcripts/store/session-transcripts.ts", "memory/write-project.ts"].sort(),
-		);
+		expect(filesMatching(sources, /\btoOwnerMessage\b/)).toEqual(["memory/write-project.ts"]);
+		expect(filesMatching(sources, /\bfromOwnerMessage\b/)).toEqual(["memory/write-project.ts"]);
 		expect(filesMatching(sources, /\bresolved_write_project\b/)).toEqual(["memory/write-project.ts"]);
 		expect(filesMatching(sources, /\bfromPrincipal\b/)).toEqual(
 			[...Object.keys(principalProjects), "memory/write-project.ts"].sort(),
 		);
-		expect(filesMatching(sources, /\bfromSource\b/)).toEqual(
-			[...Object.keys(sourceProjects), "memory/write-project.ts"].sort(),
+		expect(filesMatching(sources, /\bfromSource\b/)).toEqual(["memory/write-project.ts"]);
+		const proposals = sources.get("ontology/proposals/proposals.ts") ?? "";
+		expect(filesMatching(sources, /domainParentCall\(\s*db,\s*"memory\.insert",/)).toContain(
+			"ontology/proposals/proposals.ts",
+		);
+		expect(proposals).toMatch(
+			/domainParentCall\(\s*db,\s*"memory\.insert",\s*\{[^;]+?scope: \{ agentId: input\.agentId, project: null, compartmentId: null, sessionKey: null \}/,
 		);
 		const utils = sources.get("http/routes/utils.ts") ?? "";
 		expect(utils.match(/\bfromPrincipal\b/g)?.length).toBe(1);
@@ -432,8 +423,14 @@ describe("memory-creating write route inventory", () => {
 		const routes = await writeRoutes();
 		const hooks = routes.filter((route) => route.signature.startsWith("POST /api/hooks/"));
 		expect(hooks.length).toBeGreaterThan(8);
+		const retry = "POST /api/hooks/transcript-capture/:jobId/retry-dead";
+		const authorizedJobRetry = hooks.find((route) => route.signature === retry)?.text;
+		expect(authorizedJobRetry).toContain('requirePermission("admin", authConfig)');
+		expect(authorizedJobRetry).toMatch(
+			/retryDeadCaptureJob\(\s*getDbAccessor\(\),\s*isolationPrincipal\(principal\),\s*\{ agentId, project: project \?\? null, sessionKey: sessionKey \?\? null, compartmentId: compartmentId \?\? null \}/,
+		);
 		const unvalidated = hooks
-			.filter((route) => !/\bvalidateSessionControl\(/.test(route.text))
+			.filter((route) => route.signature !== retry && !/\bvalidateSessionControl\(/.test(route.text))
 			.map((route) => route.signature);
 		expect(unvalidated).toEqual(["POST /api/hooks/synthesis/complete"]);
 		expect(hooks.find((route) => route.signature === "POST /api/hooks/synthesis/complete")?.text).toContain(

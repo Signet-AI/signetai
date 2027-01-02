@@ -24,6 +24,37 @@ export class SignetClientHelpers {
 	constructor(transport: SignetTransport) {
 		this.transport = transport;
 	}
+	removeLegacyAgent(name: string, control?: RequestControl) {
+		return this.transport.del<{
+			readonly success: true;
+			readonly purged: false;
+			readonly mode: "archive";
+			readonly rows: Readonly<Record<string, number>>;
+		}>(`/api/agents/${encodeURIComponent(name)}`, undefined, control);
+	}
+	setOrganizationAgentArchived(agentId: string, archived: boolean, control?: RequestControl) {
+		return this.transport.patch<{ readonly ok: true }>(
+			`/api/agents/${encodeURIComponent(agentId)}`,
+			{ archived },
+			control,
+		);
+	}
+	startOrganizationAgentPurge(agentId: string, confirm: true, control?: RequestControl) {
+		if (confirm !== true) throw new TypeError("Agent purge requires explicit confirmation");
+		return this.transport.post<{ readonly jobId: string }>(
+			`/api/org/agents/${encodeURIComponent(agentId)}/purge`,
+			{},
+			control,
+		);
+	}
+	getOrganizationPurgeJob(jobId: string, control?: RequestControl) {
+		return this.transport.get<{
+			readonly id: string;
+			readonly kind: "agent_purge";
+			readonly status: "running" | "complete" | "incomplete";
+			readonly error: string | null;
+		}>(`/api/org/jobs/${encodeURIComponent(jobId)}`, undefined, control);
+	}
 	async waitForJob(jobId: string, opts?: WaitForJobOptions, control?: RequestControl): Promise<JobStatus> {
 		return poll(
 			(request) => this.transport.get<JobStatus>(`/api/memory/jobs/${jobId}`, undefined, request),

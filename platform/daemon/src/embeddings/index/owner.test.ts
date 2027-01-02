@@ -17,7 +17,7 @@ import {
 } from "../../db/owner/client";
 import type { DbOwnerRequest } from "../../db/owner/protocol";
 import { stageEmbeddingBatch, startEmbeddingIndexMigration } from "./migration";
-import { ownerRun } from "../../db/owner/sql";
+import { ownerReadAll, ownerRun } from "../../db/owner/sql";
 import { embeddingProfileFingerprint, recommendedEmbeddingProfileId } from "./profile";
 import { ensureEmbeddingIndexState } from "./state";
 import { projectEmbeddingRows, repairVectorAdmissionThroughOwner } from "../vectors/projection";
@@ -210,8 +210,24 @@ describe("embedding index DB-owner routing", () => {
 			workerPath = join(rawDirectory, "staging-worker.ts");
 			writeFileSync(
 				workerPath,
-				`process.env.SIGNET_DB_OWNER_TEST_COMMIT_RESULT_PAUSE_MS = "500";
-process.env.SIGNET_DB_OWNER_TEST_COMMIT_RESULT_GATE = ${JSON.stringify(stagedCommitGate)};
+				`import { mock } from "bun:test";
+import { existsSync, rmSync } from "node:fs";
+const gate = ${JSON.stringify(stagedCommitGate)};
+const bindingPath = ${JSON.stringify(fileURLToPath(import.meta.resolve("@signet/core-binding")))};
+const binding = await import(bindingPath);
+const dispatch = binding.domainCommand;
+mock.module(bindingPath, () => ({
+  ...binding,
+  domainCommand(...params: Parameters<typeof dispatch>) {
+    const result = dispatch(...params);
+    const command = params[1];
+    if (command.op === "memory.stageEmbeddings" && command.payload.input.items.length > 0 && existsSync(gate)) {
+      rmSync(gate);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
+    }
+    return result;
+  },
+}));
 const { runDbOwnerWorker } = await import(${JSON.stringify(fileURLToPath(new URL("../../db/owner/db-owner-worker.ts", import.meta.url)))});
 runDbOwnerWorker();
 `,
@@ -220,6 +236,62 @@ runDbOwnerWorker();
 		owner = createDbOwnerClient({ dbPath: path, workerPath });
 		await owner.initialize(rawDirectory);
 	}
+
+	it("preserves the active index until the operator explicitly skips ownerless vectors", async () => {
+		if (extension === null) throw new Error("sqlite-vec required");
+		await prepareStagingFixture(2);
+		if (owner === null) throw new Error("owner required");
+		const realOwner = owner;
+		const options = { operation: "test.ownerless-migration", lane: "write", deadlineMs: 5_000 } as const;
+		await ownerRun(
+			realOwner,
+			`INSERT INTO embeddings
+			(id,content_hash,vector,dimensions,source_type,source_id,chunk_text,created_at,agent_id) VALUES
+			('unowned-null','null-hash',zeroblob(16),4,'source_chunk','missing:one','','old',NULL),
+			('unowned-blank','blank-hash',zeroblob(16),4,'source_chunk','missing:two','','old',' '),
+			('unowned-tab','tab-hash',zeroblob(16),4,'source_chunk','missing:three','','old',char(9))`,
+			[],
+			options,
+		);
+		let skipOwnerlessMigrationRows = false;
+		const handle = await startEmbeddingIndexMigration({
+			accessor: ownerAccessor(),
+			configured: stagingConfig,
+			readConfigured: () => ({ ...stagingConfig, skipOwnerlessMigrationRows }),
+			owner: realOwner,
+			fetchEmbedding: async () => [0.25, 0.75],
+			checkProvider: async () => ({ available: true }),
+			pollMs: 20,
+			batchSize: 1,
+		});
+		if (handle === null) throw new Error("migration required");
+		try {
+			const blocked = await waitForOwnerState(path, extension, (state) => state.last_error !== null);
+			expect(blocked.state).toBe("building");
+			expect(blocked.last_error).toContain("3 ownerless");
+			expect(blocked.staged_count).toBe(2);
+			expect(blocked.active_profile_json).toContain(activeConfig.model);
+			expect(
+				await ownerReadAll(realOwner, "SELECT migration_phase FROM embedding_index_state", [], {
+					...options,
+					lane: "read",
+				}),
+			).toEqual([{ migration_phase: "blocked-ownerless" }]);
+			skipOwnerlessMigrationRows = true;
+			const promoted = await waitForOwnerState(path, extension, (state) => state.state === "ready");
+			expect(promoted.active_profile_json).toContain(stagingConfig.model);
+			expect(promoted.last_error).toBeNull();
+			expect(
+				await ownerReadAll(realOwner, "SELECT agent_id FROM embeddings ORDER BY agent_id", [], {
+					...options,
+					lane: "read",
+				}),
+			).toEqual([{ agent_id: "agent-a" }, { agent_id: "agent-b" }]);
+			expect(promoted.staged_count).toBe(5);
+		} finally {
+			await handle.stop();
+		}
+	});
 
 	for (const transient of [true, false]) {
 		it(`${transient ? "resumes transient" : "stops permanent"} owner failures without losing staging`, async () => {

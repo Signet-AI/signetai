@@ -962,7 +962,7 @@ describe("DB owner client", () => {
 			deferMigrations: true,
 		});
 		try {
-			connection.exec("INSERT INTO schema_migrations VALUES (206,'now','future')");
+			connection.exec("INSERT INTO schema_migrations VALUES (207,'now','future')");
 		} finally {
 			connection.close();
 		}

@@ -3,7 +3,7 @@ import { dbOwnerQuery, dbOwnerSourcePurge } from "../../db/owner/runtime";
 import { migrateTranscriptImports } from "../../transcripts/import/migration";
 import { resolveWorkspacePath, loadSourcesConfig, type SignetSourceEntry } from "@signet/core";
 import { purgeTranscriptBytes, bindTranscriptSource } from "../../transcripts/import/bytes";
-import type { PurgeSourceOwnedRowsInput } from "./purge-tx";
+import { importPurgeWorkStatement, type PurgeSourceOwnedRowsInput } from "./purge-tx";
 import { withTranscriptImportOperationLock } from "../../transcripts/import/operation-lock";
 import { purgeImportOriginals } from "./item-purge";
 export { purgeSourceOwnedRowsInTx } from "./purge-tx";
@@ -30,20 +30,31 @@ async function invalidateTranscriptImportSource(input: PurgeSourceOwnedRowsInput
 	}
 }
 
+function readImportPurgeWork(input: PurgeSourceOwnedRowsInput) {
+	return dbOwnerQuery<{ files: number; pending: number }>(importPurgeWorkStatement(input), {
+		operation: "sources.import.purge.witness",
+		lane: "read",
+	});
+}
+
 export async function purgeSourceOwnedRows(
 	input: PurgeSourceOwnedRowsInput,
 	removed?: SignetSourceEntry,
 ): Promise<number> {
 	return withTranscriptImportOperationLock("transcript-import", async () => {
 		if (!input.sourceId.trim()) return 0;
-		if (input.agentId !== undefined)
-			await migrateTranscriptImports(resolveWorkspacePath().path, input.agentId, () => true);
-		const registered = (removed ? [removed] : loadSourcesConfig(resolveWorkspacePath().path).sources).find(
-			(source) =>
-				source.id === input.sourceId &&
-				source.kind === "import" &&
-				(input.agentId === undefined || source.providerSettings?.agentId === input.agentId),
-		);
+		const root = resolveWorkspacePath().path;
+		const registration = () =>
+			(removed ? [removed] : loadSourcesConfig(root).sources).find(
+				(source) =>
+					source.id === input.sourceId &&
+					source.kind === "import" &&
+					(input.agentId === undefined || source.providerSettings?.agentId === input.agentId),
+			);
+		const work = registration() ? undefined : await readImportPurgeWork(input);
+		if (work?.files === 0 && work.pending === 0) return purgeSourceRows(input, 0);
+		if (input.agentId !== undefined) await migrateTranscriptImports(root, input.agentId, () => true);
+		const registered = registration();
 		const key = registered?.providerSettings?.importKey;
 		const registeredAgent = registered?.providerSettings?.agentId;
 		if (typeof key === "string" && typeof registeredAgent === "string") {
@@ -66,7 +77,7 @@ export async function purgeSourceOwnedRows(
 			}
 		}
 		await invalidateTranscriptImportSource(input);
-		const originals = await purgeImportOriginals(input.sourceId, input.agentId, resolveWorkspacePath().path);
+		const originals = await purgeImportOriginals(input.sourceId, input.agentId, root);
 		let cursor = "";
 		for (;;) {
 			const files = await dbOwnerQuery<Array<{ id: string; job_id: string; agent_id: string; storage_state: string }>>(
@@ -80,17 +91,19 @@ export async function purgeSourceOwnedRows(
 			);
 			if (!files.length) break;
 			for (const file of files) {
-				if (file.storage_state === "legacy")
-					await migrateTranscriptImports(resolveWorkspacePath().path, file.agent_id, () => true);
+				if (file.storage_state === "legacy") await migrateTranscriptImports(root, file.agent_id, () => true);
 				await purgeTranscriptBytes({ fileId: file.id, jobId: file.job_id, agentId: file.agent_id });
 				cursor = file.id;
 			}
 		}
-		let purged = originals.originals + originals.admissions;
-		for (;;) {
-			const result = await dbOwnerSourcePurge(input, { operation: "sources.purge", lane: "write" });
-			purged += result.purged;
-			if (!result.pending) return purged;
-		}
+		return purgeSourceRows(input, originals.originals + originals.admissions);
 	});
+}
+
+async function purgeSourceRows(input: PurgeSourceOwnedRowsInput, purged: number): Promise<number> {
+	for (;;) {
+		const result = await dbOwnerSourcePurge(input, { operation: "sources.purge", lane: "write" });
+		purged += result.purged;
+		if (!result.pending) return purged;
+	}
 }

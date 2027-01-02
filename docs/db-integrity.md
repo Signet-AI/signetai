@@ -44,7 +44,7 @@ A finding whose table has outgrown a slice, or that predates a schema change, ne
 Traps:
 
 - The sweep must not split `PRAGMA integrity_check` across slices. It cannot resume, and a sliced imitation would cover less than the check that found the damage.
-- A read-only connection cannot run this check. SQLite drops `CHECK` constraints when it parses the schema of a database opened read-only, so the check reports `ok` on a table that violates one. Use the owner's writable connection.
+- SQLite drops `CHECK` constraints when it parses the schema of a database opened read-only, so a full check can report `ok` on a table that violates one. Full checks require a writable open, even when the connection subsequently enforces `PRAGMA query_only=ON`.
 - The owner can commit the checkpoint deletion after the caller gave up on the reply. The daemon therefore also starts a sweep when a check that was sent to the owner fails or loses its reply.
 - A new sweep's failure count of zero is not evidence that the damage is gone. `/health` keeps a corrupt verdict until the new sweep ends or a full check passes.
 - The replay receipt table can be the damaged one, so a corrupt receipt lookup counts as no receipt. After SQLite reports corruption inside a transaction its `COMMIT` fails too, so the lookup and the scan use separate transactions.
@@ -58,13 +58,19 @@ A start with pending migrations makes its own rollback copy and migrates, even w
 
 A copy belongs to the database it lies next to. The path stored in its cursor file never decides that, because a moved or symlinked workspace would then lose sight of a failed check.
 
-The running daemon releases all copies after one passed full check: it can only check after its own start has finished every migration. The offline repair can run while an upgrade is unfinished, and then the copy is the only way back to the earlier release. It deletes a copy only with proof that its upgrade finished: `upgradeFinished` in the cursor file, or a stored check status or attempt.
+The running daemon releases all copies after one passed full check. On WAL, the DB owner records a unique check ID in the migrated database and the daemon starts one query-only core reader in a separate process. The reader pins a snapshot that sees the committed migration and matches the checkpoint cursor, admission schema version, and owner epoch. The live schema cookie may change before or during the scan (for example, a save can create a search partition); it is not the identity of the check. The scan reports the schema version it actually read. Only the live check can commit a verdict; the owner consumes its ID in the same transaction as the checkpoint update and audit event. Rollback-journal databases and the eighth attempt check in the owner. The eighth attempt clears any previous verifier cursor so WAL growth alone cannot park the workspace.
 
-Why: the check takes several times as long as the copy, and it cannot report progress to the start watchdog. Waiting for it, or serving the old schema until it passes, left workspaces that no start could open after two quick updates.
+The offline repair can run while an upgrade is unfinished, and then the copy is the only way back to the earlier release. It deletes a copy only with proof that its upgrade finished: `upgradeFinished` in the cursor file, or a stored check status or attempt.
 
-Trap: the offline check needs a writable connection, for the reason given under the sweep above. A read-only host would pass a damaged database and delete its copies.
+Why: the check takes several times as long as the copy. Waiting for it, or serving the old schema until it passes, left workspaces that no start could open after two quick updates. Running it in the owner also held up unrelated database requests for minutes.
 
-Owner: `platform/daemon/src/db/owner/accessor.ts`, `surfaces/cli/src/lib/offline-migration-verify.ts`.
+Traps:
+
+- A pinned WAL snapshot delays checkpoint reuse. The supervisor limits growth to the larger of 256 MiB or one eighth of the database, capped at half of the free space on the database filesystem. The cap is sampled before launch and can only shrink during the scan. A commit between samples can overshoot it. Once the reader exits, ordinary checkpoints can reclaim its frames again.
+- Loss of the helper or its output is an incomplete attempt, not a passing verdict. A completed damage finding, or a SQLite corruption error in the helper, blocks application writes before verdict persistence; a failed checkpoint commit cannot turn that finding into an incomplete attempt. EOF on the daemon's private pipe stops an orphaned helper even inside native work. Owner retirement waits for the helper to exit before opening a replacement owner.
+- The offline check needs a writable connection, for the reason given under the sweep above. A read-only host would pass a damaged database and delete its copies.
+
+Owner: `platform/daemon/src/db/integrity/migration-verify.ts`, `platform/core/crates/signet-core/src/integrity_ops.rs`, `surfaces/cli/src/lib/offline-migration-verify.ts`.
 
 ## Only the owner's own check releases a parked backup
 

@@ -261,6 +261,12 @@ describe("createMcpServer", () => {
 		expect((await callTool(server, "signet_result_attribution", { authors: ["usr_alice"] })).isError).toBe(true);
 		expect(capture.url).toBe("http://localhost:3850/api/result-attribution");
 		expect(capture.method).toBe("POST");
+		expect((await callTool(server, "signet_agent_set_archived", { agentId: "agent-a", archived: false })).isError).toBe(
+			true,
+		);
+		expect(capture.url).toBe("http://localhost:3850/api/agents/agent-a");
+		expect(capture.method).toBe("PATCH");
+		expect(capture.body).toBe('{"archived":false}');
 		mockFetch(200, { actAs: [] }, capture);
 		await callTool(server, "signet_agent_purge", { agentId: "agent-purge", confirm: true });
 		expect(capture.url).toBe("http://localhost:3850/api/org/agents/agent-purge/purge");
@@ -408,6 +414,15 @@ describe("createMcpServer", () => {
 		expect(new URL(capture.url ?? "").searchParams.get("agent_id")).toBe("opencode-a");
 	});
 
+	it("sends capture retry to the daemon with exact expected reason", async () => {
+		const capture: { url?: string; body?: string } = {};
+		mockFetch(200, { jobId: "capture:1", status: "pending", reason: null, nextAttemptAt: null }, capture);
+		const scope = { agentId: "agent-a", project: "/repo", sessionKey: "session", expectedReason: "refused " };
+		await callTool(server, "signet_capture_retry_dead", { ...scope, jobId: "capture:1" });
+		expect(new URL(capture.url ?? "").pathname).toBe("/api/hooks/transcript-capture/capture%3A1/retry-dead");
+		expect(JSON.parse(capture.body ?? "{}")).toEqual(scope);
+	});
+
 	it("refuses an all-agents memory_list from a configured agent", async () => {
 		await server.close();
 		server = await createMcpServer({ daemonUrl: "http://localhost:3850", version: "0.0.1-test", agentId: "all" });
@@ -495,6 +510,7 @@ describe("createMcpServer", () => {
 		expect(names).toContain("signet_classify");
 		expect(names).toContain("signet_operator_logs");
 		expect(names).toContain("signet_operator_doctor");
+		expect(names).toContain("signet_agent_set_archived");
 		expect(names).toContain("signet_agent_purge");
 		expect(names).toContain("signet_operator_restart");
 		expect(names).toContain("signet_operator_job");
@@ -509,7 +525,8 @@ describe("createMcpServer", () => {
 		expect(names).toContain("signet_classify_cancel");
 		expect(names).toContain("signet_pipeline_pause");
 		expect(names).toContain("memory_recover");
-		expect(names.length).toBe(87);
+		expect(names).toContain("signet_capture_retry_dead");
+		expect(names.length).toBe(89);
 	});
 
 	it("forwards bounded claim trace inputs to the canonical daemon route", async () => {

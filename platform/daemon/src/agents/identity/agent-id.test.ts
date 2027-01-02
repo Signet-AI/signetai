@@ -87,6 +87,11 @@ describe("agent id registration", () => {
 		await ensureAgentRegistered("legacy");
 
 		expect(await getAgentScope("legacy")).toEqual({ readPolicy: "shared", policyGroup: null });
+		expect(
+			await getDbAccessor().withReadDbAsync((db) =>
+				db.prepare("SELECT request_id FROM core_request_results WHERE op='agent.ensureLegacyRegistration'").all(),
+			),
+		).toEqual([]);
 	});
 
 	test("does not overwrite existing agent policies", async () => {

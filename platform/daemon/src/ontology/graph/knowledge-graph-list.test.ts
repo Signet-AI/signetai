@@ -344,6 +344,16 @@ describe("listKnowledgeEntities (issue #515)", () => {
 			offset: 0,
 		});
 		expect(museMatches.map((r) => r.entity.id).sort()).toEqual(["e-concept-1", "e-proj-1"]);
+
+		seedEntity("literal", "a_b");
+		seedEntity("near", "aXb");
+		const literal = await listKnowledgeEntities(getDbAccessor(), {
+			agentId: "default",
+			query: "a_b",
+			limit: 10,
+			offset: 0,
+		});
+		expect(literal.map((row) => row.entity.id)).toEqual(["literal"]);
 	});
 
 	test("agent scoping isolates entities across agent_id values", async () => {

@@ -46,7 +46,11 @@ pub fn read(tx: &mut Tx<'_>, reader: &Reader, read: &ContentRead) -> Result<Cont
                 filters,
             )?;
             if let Some(base) = shards {
-                response.shards = Some(fts_tables(tx, *base, &reader.scope)?);
+                response.shards = match fts_tables(tx, *base, &reader.scope) {
+                    Ok(tables) => Some(tables),
+                    Err(Error::Conflict(reason)) if reason == "fts_shard_repair_pending" => None,
+                    Err(error) => return Err(error),
+                };
             }
             ContentReadResponse::FtsCandidates(response)
         }
@@ -1022,8 +1026,8 @@ fn forget_filter(request: &crate::isolation_contract::ForgetCandidatesQuery) -> 
         .map(str::trim)
         .filter(|t| !t.is_empty())
     {
-        parts.push("m.tags LIKE ?".into());
-        params.push(format!("%{tag}%").into());
+        parts.push("m.tags LIKE ? ESCAPE '\\'".into());
+        params.push(like(tag).into());
     }
     if !request.who.is_empty() {
         parts.push("m.who = ?".into());

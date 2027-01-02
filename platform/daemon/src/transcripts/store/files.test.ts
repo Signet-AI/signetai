@@ -9,13 +9,16 @@ import {
 	readdirSync,
 	renameSync,
 	rmSync,
+	statSync,
 	truncateSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import * as fs from "node:fs/promises";
 import { join } from "node:path";
+import { parse } from "yaml";
 import { redactTranscriptFileBatch, type TranscriptFileBatch, type TranscriptFileCheckpoint } from "./files";
+import { withTranscriptFileLock } from "./jsonl";
 
 const AGENT = "agent-a";
 const KEY = "target-session";
@@ -70,6 +73,68 @@ function tmpFiles(): string[] {
 	return readdirSync(join(root, "transcripts")).filter((name) => name.includes(".delete-"));
 }
 
+test("acknowledges a file with no owned records without replacing it", async () => {
+	const content = record(AGENT, "other-session", 20, 1) + record("agent-b", KEY, 20, 2);
+	writeFileSync(path, content);
+	const inode = statSync(path).ino;
+	const result = await step(null);
+	expect(result.done).toBe(true);
+	expect(statSync(path).ino).toBe(inode);
+	expect(readFileSync(path, "utf8")).toBe(content);
+	expect(tmpFiles()).toEqual([]);
+});
+
+test("agent-wide cleanup can restart after a process dies mid-rewrite", async () => {
+	const peer = record("agent-b", KEY, 350_000, 1);
+	const original = peer + record(AGENT, KEY, 350_000, 2) + record(AGENT, "another-session", 350_000, 3);
+	writeFileSync(path, original);
+	const input = {
+		basePath: root,
+		path: REL,
+		agentId: AGENT,
+		sessionKey: null,
+		generation: 1,
+		maintenance: true,
+	} as const;
+	const module = new URL("./files.ts", import.meta.url).href;
+	const child = Bun.spawn(
+		[
+			process.execPath,
+			"-e",
+			`const { redactTranscriptFileBatch } = await import(${JSON.stringify(module)});
+		console.log(JSON.stringify(await redactTranscriptFileBatch(${JSON.stringify({ ...input, checkpoint: null })})));
+		await Bun.sleep(60_000);`,
+		],
+		{ stdout: "pipe", stderr: "inherit" },
+	);
+	const stdout = child.stdout.getReader();
+	try {
+		const decoder = new TextDecoder();
+		let line = "";
+		while (!line.includes("\n")) {
+			const next = await stdout.read();
+			if (next.done) throw new Error("File owner exited before checkpointing a partial rewrite");
+			line += decoder.decode(next.value, { stream: true });
+		}
+		expect(JSON.parse(line)).toMatchObject({ done: false, checkpoint: { offset: 256 * 1024, ready: false } });
+		expect(readFileSync(path, "utf8")).toBe(original);
+		expect(tmpFiles()).toHaveLength(1);
+	} finally {
+		child.kill("SIGKILL");
+		await child.exited;
+		await stdout.cancel();
+	}
+	expect(child.signalCode).toBe("SIGKILL");
+	let checkpoint: TranscriptFileCheckpoint | null = null;
+	for (let turn = 0; turn < 8; turn++) {
+		const result: TranscriptFileBatch = await redactTranscriptFileBatch({ ...input, checkpoint });
+		if (result.done) break;
+		checkpoint = result.checkpoint;
+	}
+	expect(readFileSync(path, "utf8")).toBe(peer);
+	expect(tmpFiles()).toEqual([]);
+}, 15_000);
+
 function mixed(): { readonly content: string; readonly expected: string } {
 	let content = "";
 	let expected = "";
@@ -91,6 +156,25 @@ async function firstBatch(): Promise<{ readonly checkpoint: TranscriptFileCheckp
 	expect(result.checkpoint.ready).toBe(false);
 	return { checkpoint: result.checkpoint, expected: data.expected };
 }
+
+test("a partial rewrite reaches the disk without holding up captures", async () => {
+	writeFileSync(path, mixed().content);
+	const probe = await fs.open(path, "r");
+	const prototype: { sync(): Promise<void> } = Object.getPrototypeOf(probe);
+	await probe.close();
+	const sync = prototype.sync;
+	const captures: string[] = [];
+	const spy = spyOn(prototype, "sync").mockImplementation(async function (this: unknown) {
+		captures.push(await withTranscriptFileLock(path, () => "stored", { timeoutMs: 20 }).catch(() => "refused"));
+		await Reflect.apply(sync, this, []);
+	});
+	try {
+		expect((await step(null)).done).toBe(false);
+	} finally {
+		spy.mockRestore();
+	}
+	expect(captures).toEqual(["stored"]);
+});
 
 test("unrelated directory entries cannot exhaust the replacement budget", async () => {
 	writeFileSync(path, record(AGENT, KEY, 20, 1) + record(AGENT, "keep", 20, 2));
@@ -289,6 +373,72 @@ test("a legacy markdown artifact owned by another agent or key is left alone", a
 			}),
 		).rejects.toThrow("ownership");
 		expect(existsSync(artifact)).toBe(true);
+	}
+});
+
+const DAEMON_HEADER = [
+	'kind: "manifest"',
+	`agent_id: "${AGENT}"`,
+	`session_id: "${KEY}"`,
+	`session_key: "${KEY}"`,
+	"project: null",
+	"revision: 3",
+	"memory_ids:",
+	'  - "first: memory"',
+	"  - null",
+	"related:",
+	'memory_sentence: "Kept \\"quoted\\" text: # not a comment, C:\\\\logs, \\u00e9\\ud83d\\ude00"',
+];
+const OWNED = [`agent_id: "${AGENT}"`, `session_key: "${KEY}"`];
+
+test.each([
+	["the daemon's header", DAEMON_HEADER, true],
+	["an escaped owner", ['agent_id: "\\u0061gent-a"', `session_key: "session:${KEY}"`], true],
+	["YAML-only escapes", ['agent_id: "\\x61gent-a"', `session_key: "${KEY}"`], true],
+	["plain and single-quoted owners", [`agent_id: ${AGENT} # owner`, `session_key: '${KEY}'`], true],
+	["block scalars", [`agent_id: ${AGENT}`, "session_key: |-", `  ${KEY}`], true],
+	["quoted keys", [`"agent_id": "${AGENT}"`, `'session_key': "${KEY}"`], true],
+	["a null key before the session id", [`agent_id: "${AGENT}"`, "session_key: null", `session_id: "${KEY}"`], true],
+	["an empty key before the session id", [`agent_id: "${AGENT}"`, "session_key:", `session_id: "${KEY}"`], true],
+	["owner text inside a block scalar", [...OWNED, "note: |", '  agent_id: "agent-b"'], true],
+	["a duplicate owner", [...OWNED, `agent_id: "${AGENT}"`], false],
+	["a duplicate owner in other quoting", [...OWNED, `'agent_id': "${AGENT}"`], false],
+	["a duplicate unrelated key", [...OWNED, "kind: null", 'kind: "compaction"'], false],
+	[
+		"a list as the session key",
+		[`agent_id: "${AGENT}"`, "session_key:", `  - "${KEY}"`, `session_id: "${KEY}"`],
+		false,
+	],
+	["owners in a nested map", ["owner:", `  agent_id: "${AGENT}"`, `  session_key: "${KEY}"`], false],
+	["an owner in a block scalar", ["note: |", `  agent_id: "${AGENT}"`, `session_key: "${KEY}"`], false],
+	["a missing owner", [`session_key: "${KEY}"`], false],
+	["another owner", ['agent_id: "agent-b"', `session_key: "${KEY}"`], false],
+	["another key beside a matching id", [...OWNED.slice(0, 1), 'session_key: "other"', `session_id: "${KEY}"`], false],
+	["a numeric key", [`agent_id: "${AGENT}"`, "session_key: 12", `session_id: "${KEY}"`], false],
+	["an unterminated value", [...OWNED, 'kind: "compaction'], false],
+	["an invalid escape", [...OWNED, 'kind: "\\q"'], false],
+	["a list item without a list", [...OWNED, '  - "stray"'], false],
+	["a stray line", [...OWNED, "stray"], false],
+] as const)("markdown ownership reads %s as YAML does", async (_, lines, owned) => {
+	const artifact = join(root, "transcripts", "legacy.md");
+	const yaml = () => {
+		const { agent_id, session_key, session_id } = parse(lines.join("\n"));
+		return agent_id === AGENT && [KEY, `session:${KEY}`].includes(session_key ?? session_id);
+	};
+	if (owned) expect(yaml()).toBe(true);
+	for (const newline of ["\n", "\r\n"]) {
+		writeFileSync(artifact, ["---", ...lines, "---", "body", ""].join(newline));
+		const removal = redactTranscriptFileBatch({
+			basePath: root,
+			path: "transcripts/legacy.md",
+			agentId: AGENT,
+			sessionKey: KEY,
+			generation: 1,
+			checkpoint: null,
+		});
+		if (owned) await removal;
+		else await expect(removal).rejects.toThrow();
+		expect(existsSync(artifact)).toBe(!owned);
 	}
 });
 

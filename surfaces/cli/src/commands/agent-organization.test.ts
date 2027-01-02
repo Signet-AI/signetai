@@ -31,6 +31,9 @@ test("remote agent add never scaffolds locally and use persists the daemon prefe
 			registerOrganizationTarget(program, { env: { SIGNET_DAEMON_URL: server.url.origin, SIGNET_API_KEY: "fixture" } });
 			registerAgentCommands(program, {
 				AGENTS_DIR: home,
+				fetchDaemonResult: async () => {
+					throw new Error("local path used");
+				},
 				fetchFromDaemon: async () => {
 					throw new Error("local path used");
 				},

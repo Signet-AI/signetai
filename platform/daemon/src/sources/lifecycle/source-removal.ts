@@ -1,3 +1,4 @@
+import type { IsolationPrincipal } from "@signet/core-binding";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
@@ -24,6 +25,7 @@ import {
 } from "./deletion-lock";
 import { getSourceProvider } from "./provider-registry";
 import { purgeSourceOwnedRows } from "./purge";
+import { sourceRemovalGeneration } from "./source-deletion-receipts";
 import { sourceRunAgent } from "./source-index";
 import { failureOf, type SourceRunHold, type SourceRuns, sourceRuns } from "./source-runs";
 
@@ -34,6 +36,7 @@ const retrying = new Set<string>();
 const SOURCE_REMOVAL_PENDING_ERROR = "This source is still being removed; retry the removal";
 
 export interface SourceRemovalInput {
+	readonly principal?: unknown;
 	readonly source: SignetSourceEntry;
 	readonly agentId: string;
 	readonly agentsDir: string;
@@ -162,16 +165,26 @@ function removeFromConfig({ source, agentsDir }: SourceRemovalInput, wait: boole
 }
 
 async function purgeRemovedSource(input: SourceRemovalInput, progress: { purged: number }): Promise<void> {
-	const { source, agentId } = input;
+	const { source, agentId, agentsDir } = input;
+	const receipt = loadSourceRemovals(agentsDir).find((entry) => isTombstoneFor(entry, source, agentId));
+	if (!receipt) throw new Error("Source deletion generation was not admitted");
+	const principal: unknown = input.principal ?? ({ kind: "local" } satisfies IsolationPrincipal);
 	await removeSourceLifecycleState(source, agentId);
-	progress.purged += await purgeSourceOwnedRows({ sourceId: source.id, agentId }, source);
+	progress.purged += await purgeSourceOwnedRows(
+		{
+			sourceId: source.id,
+			agentId,
+			admission: { workspace: agentsDir, generation: sourceRemovalGeneration(receipt), principal },
+		},
+		source,
+	);
 	const provider = getSourceProvider(source.kind);
 	if (provider?.toNativeSource)
 		progress.purged += await (input.purgeNativeSource ?? purgeNativeMemorySourceArtifacts)(
 			provider.toNativeSource(source),
 			agentId,
 		);
-	else if (provider) progress.purged += await provider.purge(source, agentId);
+	else if (provider && source.kind === "import") progress.purged += await provider.purge(source, agentId, principal);
 }
 
 export function leaseSourceMutation(sourceId: string, agentsDir: string): (() => void) | { readonly error: string } {
@@ -197,8 +210,8 @@ export async function cleanupSourceDeletionTombstones(
 	const sweep = async (): Promise<boolean> => {
 		const unreadable = await failureOf(() =>
 			Promise.all(
-				loadSourceRemovals(agentsDir).map(async ({ source, agentId }) => {
-					const input = { source, agentId, agentsDir, purgeNativeSource };
+				loadSourceRemovals(agentsDir).map(async ({ source, agentId, principal }) => {
+					const input = { source, agentId, agentsDir, purgeNativeSource, principal };
 					const releaseLease = beginSourceDeletion(source.id);
 					if (!releaseLease || !(await attemptRemoval(input, runs, releaseLease))) void retryRemoval(input, runs);
 				}),
@@ -229,10 +242,10 @@ function sourceGenerationKey(source: SignetSourceEntry): string | undefined {
 	return source.generation === undefined ? undefined : `${source.id}\u0000${source.generation}`;
 }
 
-function recordTombstone({ source, agentId, agentsDir }: SourceRemovalInput): void {
+function recordTombstone({ source, agentId, agentsDir, principal }: SourceRemovalInput): void {
 	const tombstones = loadSourceRemovals(agentsDir);
 	if (tombstones.some((entry) => isTombstoneFor(entry, source, agentId))) return;
-	const added = { id: randomUUID(), source, agentId, deletedAt: new Date().toISOString() };
+	const added = { id: randomUUID(), source, agentId, deletedAt: new Date().toISOString(), principal };
 	saveTombstones([...tombstones, added], agentsDir);
 }
 

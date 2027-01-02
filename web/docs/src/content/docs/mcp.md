@@ -772,10 +772,14 @@ accepted, not when it finishes; poll `signet_org_job` for the result.
 | `signet_operator_settings_set` | `section` and `value`: `inference`, `embedding`, `sourcesDefaults`, `instructions` (string), `complete` (`true`), or `trustedProxies` (strings) | Change one operator settings section. Use Secrets references, not secret values | Unrestricted admin session |
 | `signet_operator_doctor` | none | Identity, server clock, and database availability | `diagnostics` |
 | `signet_operator_restart` | none | Restart through the daemon's supervisor | Unrestricted admin session |
+| `signet_capture_retry_dead` | `jobId`, `agentId`, exact `expectedReason` (required); `project`, `sessionKey`, `compartmentId` when set | Requeue one dead transcript capture after fixing the cause; returns `pending`, not completion | `admin` in the capture scope |
 | `signet_operator_job` | `action` (required): `queue.requeue`, `queue.cancel`, `queue.prune`, `embed.audit`, or `embed.backfill`; `agentId`; `options` (`dryRun`, default `true`; `ids`; `tables`; `olderThanMs`; `errorPattern`; `retentionMs`; `maxBatch`, 1–100, default 20) | Queue repair, embedding audit, or embedding backfill | `admin` (`diagnostics` for `embed.audit`) |
 | `signet_operator_logs` | `limit` (1–500); `level` (`debug`, `info`, `warn`, `error`); `category` | Read operator log metadata | Unrestricted admin with `diagnostics` |
 | `signet_pipeline_pause` | `paused` (boolean, required) | Pause or resume background pipeline workers. Works in every mode | `admin`; in an organization, with no agent or project restriction |
 | `signet_result_attribution` | `authors`, `agents`, `memories` (up to 100 IDs each), `artifactPaths` (up to 100 paths) | Turn author, agent, and memory IDs into display names. Works in every mode | `recall` |
+
+If a capture retry conflicts or the owner is unavailable, read the capture
+status before issuing another retry. See [the retry route](/api/sessions-hooks/#post-apihookstranscript-capturejobidretry-dead).
 
 ## Harness registration
 

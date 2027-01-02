@@ -401,6 +401,8 @@ export function startMaintenanceWorker(
 			reason: "autonomous maintenance",
 			actor: "maintenance-worker",
 			actorType: "daemon",
+			dedupActor: { kind: "scheduler" },
+			principal: { kind: "local" },
 		};
 
 		const preScore = report.composite.score;
@@ -419,7 +421,7 @@ export function startMaintenanceWorker(
 			}
 		}
 		if (executed.length > 0) {
-			const postReport = await readDiagnostics("workers/maintenance.ts:422");
+			const postReport = await readDiagnostics("workers/maintenance.ts:424");
 			const improved = postReport.composite.score > preScore;
 
 			for (const exec of executed) {

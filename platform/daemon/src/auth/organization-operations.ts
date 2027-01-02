@@ -4,6 +4,7 @@ import { localTransportIdentity } from "../http/server/local-endpoint";
 import { requireConversionSettled } from "../workspace/conversion-owner";
 import { z } from "zod";
 import type { DbOwnerStatement } from "../db/owner/protocol";
+import { escapeLike } from "../db/owner/sql-utils";
 import { principalAccess, resolveReadAgent, resolveWriteAgent } from "./agent-access";
 import { oidcSchema } from "./organization-settings-contract";
 import { inviteEmailStatements, inviteLink, kickEmailOutbox, passwordResetOffered } from "./organization-email";
@@ -925,7 +926,7 @@ export async function listUsers(p: Principal, filters: Record<string, string | u
 	return {
 		users: await organizationQuery(
 			statement(
-				`SELECT id,username,email,display_name,role,compliance,status,(SELECT a.id FROM agents a WHERE a.id=users.personal_agent_id AND ${visible.sql}) AS personal_agent_id,(SELECT a.id FROM agents a WHERE a.id=users.default_read_agent_id AND ${visible.sql}) AS default_read_agent_id,created_at,updated_at,deactivated_at,last_active_at FROM users WHERE (? IS NULL OR status = ?) AND (? IS NULL OR role = ?) AND (? IS NULL OR id IN (SELECT user_id FROM group_members WHERE group_id = ?)) AND (? IS NULL OR username LIKE ? OR display_name LIKE ?) ORDER BY username LIMIT 1000`,
+				`SELECT id,username,email,display_name,role,compliance,status,(SELECT a.id FROM agents a WHERE a.id=users.personal_agent_id AND ${visible.sql}) AS personal_agent_id,(SELECT a.id FROM agents a WHERE a.id=users.default_read_agent_id AND ${visible.sql}) AS default_read_agent_id,created_at,updated_at,deactivated_at,last_active_at FROM users WHERE (? IS NULL OR status = ?) AND (? IS NULL OR role = ?) AND (? IS NULL OR id IN (SELECT user_id FROM group_members WHERE group_id = ?)) AND (? IS NULL OR username LIKE ? ESCAPE '\\' OR display_name LIKE ? ESCAPE '\\') ORDER BY username LIMIT 1000`,
 				[
 					...visible.args,
 					...visible.args,
@@ -936,8 +937,8 @@ export async function listUsers(p: Principal, filters: Record<string, string | u
 					filters.group ?? null,
 					filters.group ?? null,
 					filters.q ?? null,
-					`%${filters.q ?? ""}%`,
-					`%${filters.q ?? ""}%`,
+					`%${escapeLike(filters.q ?? "")}%`,
+					`%${escapeLike(filters.q ?? "")}%`,
 				],
 				"all",
 			),

@@ -287,6 +287,7 @@ async function storeDocument(
 			await markImportedSourceUnsupported({
 				sourceId: replacedSource.id,
 				agentId,
+				principal: input.principal,
 				reason: "imported source replaced",
 			});
 			const removed = removeSourceIfGeneration(replacedSource.id, replacedSource.generation, agentsDir);

@@ -1,3 +1,4 @@
+import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { afterEach, beforeEach, describe, expect, it, mock, setSystemTime } from "bun:test";
@@ -562,6 +563,59 @@ describe("messages addressed to one session", () => {
 });
 
 describe("ACP delivery reconciliation", () => {
+	it("rejects ACP claim, completion and updates and skips reconciliation when a participant is fenced", async () => {
+		const create = (fromAgentId: string, toAgentId: string) =>
+			createAgentMessage({
+				fromAgentId,
+				toAgentId,
+				content: "delivery fence",
+				deliveryPath: "acp",
+				deliveryStatus: "queued",
+				acpBaseUrl: "https://acp.example.com",
+				acpTargetAgentName: "helper",
+			});
+		const pendingSender = await create("alpha", "beta");
+		const pendingRecipient = await create("beta", "alpha");
+		const leased = await create("beta", "alpha");
+		const peer = await create("beta", "gamma");
+		const claim = (messageId: string, agentId: string) =>
+			claimAcpMessageDelivery({
+				readScope: { reach: { kind: "own", agentId }, compartments: "all", projects: null },
+				messageId,
+				agentId,
+				nowMs: 1000,
+			});
+		const attempt = claim(leased.id, "beta");
+		getSyncDbAccessor().withWriteTx((db) => {
+			db.prepare("UPDATE agents SET archived_at=CURRENT_TIMESTAMP WHERE id='alpha'").run();
+		});
+		const read = () =>
+			getSyncDbAccessor().withReadDb((db) =>
+				db
+					.prepare("SELECT * FROM cross_agent_messages WHERE id IN (?,?,?) ORDER BY id")
+					.all(pendingSender.id, pendingRecipient.id, leased.id),
+			);
+		const before = read();
+		const writes = [
+			() => claim(pendingSender.id, "alpha"),
+			() => claim(pendingRecipient.id, "beta"),
+			() => completeAcpMessageDelivery(leased.id, attempt.leaseToken, { status: "delivered" }),
+			() => updateAgentMessageDelivery(pendingRecipient.id, { status: "failed" }),
+		];
+		for (const write of writes) {
+			expect(write).toThrow("agent_write_fenced");
+			expect(read()).toEqual(before);
+		}
+		const later = Date.parse(peer.createdAt) + 200_000;
+		expect(await reconcileAcpDeliveries(undefined, later)).toBe(1);
+		expect(read()).toEqual(before);
+		expect(
+			getSyncDbAccessor().withReadDb((db) =>
+				db.prepare("SELECT delivery_state FROM cross_agent_messages WHERE id=?").get(peer.id),
+			),
+		).toEqual({ delivery_state: "indeterminate" });
+	});
+
 	it("marks a committed ACP row indeterminate if the process dies before claiming it", async () => {
 		const message = await createAgentMessage({
 			fromAgentId: "alpha",

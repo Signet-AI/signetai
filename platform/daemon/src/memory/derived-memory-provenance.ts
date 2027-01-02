@@ -8,7 +8,6 @@ import {
 } from "@signet/core-binding";
 import { dreamingReadScope } from "../recall/scope/read-scope";
 import { type WriteDb, prepareTypedStatement } from "../db/owner/accessor";
-import { completeDerivedMemoryCitationsInTx } from "../db/owner/helpers";
 import { readScopeSql } from "../recall/scope/read-scope";
 
 const SEMANTIC_PREMISE_KIND = "ontology_claim";
@@ -103,74 +102,12 @@ export function validateDerivedMemorySourceInTx(
 			derivedSourceCitation(input.sourceKind, input.sourceId),
 		);
 }
-export interface DerivedMemorySource {
-	readonly sourceKind: string;
-	readonly sourceId: string;
-	readonly sourcePath?: string | null;
-}
-
 function required(value: string, field: string): string {
 	const normalized = value.trim();
 	if (!normalized) throw new Error(`Derived memory provenance ${field} is required`);
 	return normalized;
 }
-export function linkDerivedMemorySourcesInTx(
-	db: WriteDb,
-	input: {
-		readonly derivedMemoryId: string;
-		readonly passId?: string;
-		readonly agentId: string;
-		readonly sources: readonly DerivedMemorySource[];
-		readonly createdAt: string;
-	},
-): void {
-	const derivedMemoryId = required(input.derivedMemoryId, "derivedMemoryId");
-	const agentId = required(input.agentId, "agentId");
-	const createdAt = required(input.createdAt, "createdAt");
-	const sources = input.sources.map((source) => ({
-		...source,
-		sourceKind: required(source.sourceKind, "sourceKind"),
-		sourceId: required(source.sourceId, "sourceId"),
-	}));
-	const target = dreamingEvidenceRecord(db, agentId, { kind: "memory", id: derivedMemoryId });
-	if (!target) throw new Error("Derived memory provenance target is not in the authorized agent scope");
-	const partition =
-		input.passId !== undefined
-			? dreamingPassPartition(db, input.passId, agentId)
-			: { agentId, compartmentId: target.compartmentId };
-	assertDreamingMutationLabel(db, "memories", derivedMemoryId, partition);
-	for (const source of sources) {
-		validateDerivedMemorySourceInTx(db, { agentId, sourceKind: source.sourceKind, sourceId: source.sourceId });
-		const evidence = derivedSourceCitation(source.sourceKind, source.sourceId);
-		if (input.passId !== undefined) evidenceCitation(db, partition, evidence);
-	}
-	const seen = new Set<string>();
-	const insert = db.prepare(
-		`INSERT OR IGNORE INTO derived_memory_sources
-		 (derived_memory_id, source_kind, source_id, source_path, agent_id, created_at, compartment_id, dreaming_pass_id)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-	);
-	for (const source of sources) {
-		const sourceKind = source.sourceKind;
-		const sourceId = source.sourceId;
-		const key = `${sourceKind}\u0000${sourceId}`;
-		if (seen.has(key)) continue;
-		seen.add(key);
-		validateDerivedMemorySourceInTx(db, { agentId, sourceKind, sourceId });
-		insert.run(
-			derivedMemoryId,
-			sourceKind,
-			sourceId,
-			source.sourcePath?.trim() || null,
-			agentId,
-			createdAt,
-			partition.compartmentId,
-			input.passId ?? null,
-		);
-	}
-	completeDerivedMemoryCitationsInTx(db, derivedMemoryId, agentId);
-}
-export { citationKind } from "../db/owner/helpers";
+
 export function markDerivedMemoriesStaleForSourceInTx(
 	db: WriteDb,
 	input: {

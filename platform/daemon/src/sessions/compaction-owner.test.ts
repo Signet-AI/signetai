@@ -9,7 +9,7 @@ import { closeDbAccessor, getDbAccessor, prepareTypedStatement } from "../db/own
 import { initTestDbAccessor } from "../../test-support/joined-accessor";
 import { deleteSessionTranscript, updateTranscriptLifecycle } from "../transcripts/store/lifecycle";
 import { upsertSessionTranscriptAsync } from "../transcripts/store/session-transcripts";
-import { WriteProject } from "../memory/write-project";
+import { commitCompactionFixture } from "../../test-support/compaction";
 
 let root = "";
 let app: Hono;
@@ -41,9 +41,21 @@ async function deleteCompletely(sessionKey: string): Promise<void> {
 		"default",
 		"2020-01-01T00:00:00.000Z",
 	);
-	let result = await deleteSessionTranscript({ agentId: "default", sessionKey, hard: false, changedBy: "test" });
+	let result = await deleteSessionTranscript({
+		agentId: "default",
+		sessionKey,
+		hard: false,
+		changedBy: "test",
+		principal: { kind: "local" } as const,
+	});
 	for (let i = 0; result.status === "pending" && i < 20; i++)
-		result = await deleteSessionTranscript({ agentId: "default", sessionKey, hard: false, changedBy: "test" });
+		result = await deleteSessionTranscript({
+			agentId: "default",
+			sessionKey,
+			hard: false,
+			changedBy: "test",
+			principal: { kind: "local" } as const,
+		});
 	expect(result.status).toBe("complete");
 }
 
@@ -121,23 +133,17 @@ describe("compaction summary commits through the database owner process", () => 
 		mkdirSync(join(ownerRoot, "memory"));
 		const owner = createDbOwnerClient({ dbPath: join(ownerRoot, "memory", "memories.db") });
 		const commit = (sessionKey: string, summaryId: string, capturedAt?: string): Promise<boolean> =>
-			owner.submit<boolean>(
-				{
-					kind: "session_compaction_summary",
-					input: {
-						author: { userId: null, credential: "system" },
-						agentId: "agent-a",
-						sessionKey,
-						harness: "claude-code",
-						project: WriteProject.fromSource("atlas").toOwnerMessage(),
-						summary: `owner summary ${summaryId}`,
-						summaryId,
-						now: new Date().toISOString(),
-						capturedAt,
-					},
-				},
-				{ operation: "test.compaction", lane: "write", deadlineMs: 5000 },
-			).result;
+			commitCompactionFixture(owner, {
+				author: { userId: null, credential: "local" },
+				agentId: "agent-a",
+				sessionKey,
+				harness: "claude-code",
+				project: "atlas",
+				summary: `owner summary ${summaryId}`,
+				summaryId,
+				now: new Date().toISOString(),
+				capturedAt,
+			});
 		const count = (sql: string): Promise<{ n: number }> =>
 			owner.submit<{ n: number }>(
 				{ kind: "query", statement: { sql, result: "get", readonly: true } },
@@ -148,27 +154,6 @@ describe("compaction summary commits through the database owner process", () => 
 			await owner.initialize(ownerRoot);
 			expect(await commit("owner-key", "m1")).toBe(true);
 			expect(await count("SELECT COUNT(*) AS n FROM memories WHERE id = 'm1' AND project = 'atlas'")).toEqual({ n: 1 });
-			for (const project of ["atlas", null, { value: "atlas" }]) {
-				const unresolved = JSON.parse(
-					JSON.stringify({
-						author: { userId: null, credential: "system" },
-						agentId: "agent-a",
-						sessionKey: "owner-key",
-						harness: "claude-code",
-						project,
-						summary: "unresolved summary",
-						summaryId: "unresolved",
-						now: new Date().toISOString(),
-					}),
-				);
-				await expect(
-					owner.submit(
-						{ kind: "session_compaction_summary", input: unresolved },
-						{ operation: "test.compaction", lane: "write", deadlineMs: 5000 },
-					).result,
-				).rejects.toThrow("write_project_unresolved");
-			}
-			expect(await count("SELECT COUNT(*) AS n FROM memories WHERE id = 'unresolved'")).toEqual({ n: 0 });
 			expect(await count("SELECT COUNT(*) AS n FROM session_summaries WHERE content = 'owner summary m1'")).toEqual({
 				n: 1,
 			});
@@ -181,7 +166,7 @@ describe("compaction summary commits through the database owner process", () => 
 						agentId: "agent-a",
 						sessionKey: "owner-deleted",
 						harness: "claude-code",
-						project: null,
+						project: "atlas",
 						transcript: "User: doomed",
 					},
 				},
@@ -193,6 +178,7 @@ describe("compaction summary commits through the database owner process", () => 
 				sessionKey: "owner-deleted",
 				hard: false,
 				changedBy: "test",
+				principal: { kind: "local" } as const,
 			};
 			let status = "pending";
 			for (let i = 0; status === "pending" && i < 20; i++)

@@ -1,3 +1,8 @@
+import type { AgentArchive } from "@signet/core-binding";
+import { invalidateAgentScopeCache } from "../agents/identity/agent-id";
+import { agentLifecycleHeader } from "../agents/identity/removal";
+import { getDbOwner } from "../db/owner/runtime";
+import { classifyCoreIsolationError } from "./write-destination";
 import { readableCompartments } from "../recall/scope/read-scope";
 import { AuthRateLimiter } from "./rate-limiter";
 import { cancelInviteEmailStatement } from "./organization-email";
@@ -337,6 +342,25 @@ export async function updateAgent(p: Principal, agentId: string, input: unknown)
 		throw new IdentityError(403, "org_policy");
 	if (data.ownerUserId) await activeTarget(data.ownerUserId);
 	if (data.ownerGroupId) await readGroup(data.ownerGroupId);
+	if (data.archived !== undefined) {
+		const op = "agent.setArchived";
+		const header = agentLifecycleHeader(p, agentId);
+		const { archived, ...changes } = data;
+		try {
+			await (await getDbOwner()).submit<AgentArchive>(
+				{
+					kind: "domain",
+					ownerKind: "agent_remove",
+					command: { op, payload: { ...header, input: { archived, ...changes } } },
+				},
+				{ operation: op, lane: "write", deadlineMs: header.deadlineMs },
+			).result;
+		} catch (error) {
+			throw classifyCoreIsolationError(error) ?? error;
+		}
+		invalidateAgentScopeCache(agentId);
+		return { ok: true };
+	}
 	const transfer =
 		data.ownerUserId || data.ownerGroupId
 			? [
@@ -352,17 +376,8 @@ export async function updateAgent(p: Principal, agentId: string, input: unknown)
 		...transfer,
 		{
 			...statement(
-				"UPDATE agents SET name = COALESCE(?,name),owner_user_id = COALESCE(?,owner_user_id),owner_group_id = COALESCE(?,owner_group_id),archived_at = CASE WHEN ? IS NULL THEN archived_at WHEN ? = 1 THEN ? ELSE NULL END,updated_at = ? WHERE id = ?",
-				[
-					data.name ?? null,
-					data.ownerUserId ?? null,
-					data.ownerGroupId ?? null,
-					data.archived === undefined ? null : Number(data.archived),
-					data.archived === undefined ? null : Number(data.archived),
-					new Date().toISOString(),
-					new Date().toISOString(),
-					agentId,
-				],
+				"UPDATE agents SET name = COALESCE(?,name),owner_user_id = COALESCE(?,owner_user_id),owner_group_id = COALESCE(?,owner_group_id),updated_at = ? WHERE id = ?",
+				[data.name ?? null, data.ownerUserId ?? null, data.ownerGroupId ?? null, new Date().toISOString(), agentId],
 			),
 			requireChanges: true,
 		},
@@ -978,7 +993,7 @@ export async function jobs(p: Principal, kind?: string) {
 			...(
 				await organizationQuery<readonly import("../runtime/operator/job-contract").OperatorJobRow[]>(
 					statement(
-						"SELECT * FROM org_jobs WHERE kind NOT IN ('operator','organization_upgrade','classification_author_purge') AND (kind<>'offboard' OR created_by=?) AND (kind NOT IN ('restart','agent_purge') OR (? IS NULL AND ? IS NULL)) AND (? IS NULL OR kind = ?) ORDER BY created_at DESC LIMIT 1000",
+						"SELECT id,kind,status,json_remove(params_json,'$.authoredPurge') AS params_json,progress_json,error,created_by,created_at,started_at,finished_at FROM org_jobs WHERE kind NOT IN ('operator','organization_upgrade','classification_author_purge') AND (kind<>'offboard' OR created_by=?) AND (kind NOT IN ('restart','agent_purge') OR (? IS NULL AND ? IS NULL)) AND (? IS NULL OR kind = ?) ORDER BY created_at DESC LIMIT 1000",
 						[p.userId, p.boundAgentId, p.allowedProjects === null ? null : "restricted", kind ?? null, kind ?? null],
 						"all",
 					),
@@ -991,7 +1006,11 @@ export async function jobs(p: Principal, kind?: string) {
 }
 export async function job(p: Principal, jobId: string) {
 	const result = await organizationQuery<import("../runtime/operator/job-contract").OperatorJobRow | null>(
-		statement("SELECT * FROM org_jobs WHERE id = ?", [jobId], "get"),
+		statement(
+			"SELECT id,kind,status,json_remove(params_json,'$.authoredPurge') AS params_json,progress_json,error,created_by,created_at,started_at,finished_at FROM org_jobs WHERE id = ?",
+			[jobId],
+			"get",
+		),
 	);
 	if (!result || (["offboard", "classification_author_purge"].includes(result.kind) && result.created_by !== p.userId))
 		throw new IdentityError(404, "not_found");
@@ -1006,8 +1025,21 @@ export async function job(p: Principal, jobId: string) {
 	}
 	if (["restart", "agent_purge"].includes(result.kind) && (p.boundAgentId !== null || p.allowedProjects !== null))
 		throw new IdentityError(404, "not_found");
-	if (result.kind === "agent_purge")
-		return operatorRequest({ op: "agent-purge", stage: "read", actor: operatorActor(p), jobId, runtimeId: "" });
+	if (result.kind === "agent_purge") {
+		const actor = operatorActor(p);
+		const checkpoint = await organizationQuery<{ paramsJson: string } | undefined>(
+			statement(
+				"SELECT json_object('agentId',agent_id) AS paramsJson FROM agent_purge_progress WHERE job_id=?",
+				[jobId],
+				"get",
+			),
+		);
+		await operatorRequest({ op: "authorize-global", actor });
+		const plan = checkpoint ?? {
+			paramsJson: JSON.stringify(z.object({ agentId: z.string() }).parse(JSON.parse(result.params_json))),
+		};
+		return { ...result, params_json: plan.paramsJson };
+	}
 	if (result.kind === "operator") return operatorRequest({ op: "get", actor: operatorActor(p), jobId });
 	if (result.created_by !== p.userId) requireAdmin(p);
 	return jobView(result);

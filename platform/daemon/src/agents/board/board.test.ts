@@ -15,12 +15,14 @@ import {
 	createBoardEventVisibility,
 	createBoardThread,
 	deleteBoardThread,
+	drainBoardProjections,
 	listBoardThreads,
 	listBoardTopics,
 	markBoardThreadRead,
 	readBoardThread,
 	replyToBoardThread,
 	resetBoardStateForTest,
+	startBoardProjectionWake,
 	subscribeBoardEvents,
 	updateBoardThread,
 } from "./board";
@@ -33,6 +35,7 @@ import { readRecentEpisodicSources } from "../../dreaming/evidence/episodic-sour
 let tempDir = "";
 
 const operator: BoardViewer = { kind: "operator" };
+const local = { kind: "local" } as const;
 
 function agent(
 	agentId: string,
@@ -341,8 +344,8 @@ describe("message board", () => {
 		expect(first?.content).toContain("alpha (session a1) via pi");
 		expect(first?.content).toContain("Tags: embeddings");
 
-		await expect(deleteBoardThread(created.thread.id, agent("alpha"))).rejects.toThrow(BoardForbiddenError);
-		const deleted = await deleteBoardThread(created.thread.id, operator);
+		await expect(deleteBoardThread(created.thread.id, agent("alpha"), local)).rejects.toThrow(BoardForbiddenError);
+		const deleted = await deleteBoardThread(created.thread.id, operator, local);
 		expect(deleted.deletedPosts).toBe(2);
 		expect(await artifacts()).toEqual([]);
 		await expect(readBoardThread(created.thread.id, operator)).rejects.toThrow(BoardNotFoundError);
@@ -394,6 +397,64 @@ describe("message board", () => {
 			body: "z",
 		});
 		expect(await artifacts()).toHaveLength(2);
+	});
+
+	it("does not let a failing post starve subsequent posts in a bounded projection pass", async () => {
+		await dbOwnerBatch(
+			[
+				ownerStatement(`CREATE TRIGGER reject_board_projection BEFORE INSERT ON memory_artifacts
+		WHEN NEW.source_kind = 'board_post' BEGIN SELECT RAISE(ABORT, 'test projection fault'); END`),
+			],
+			{ operation: "test.board-project-fault", lane: "write" },
+		);
+		try {
+			const create = (title: string, nowMs: number) =>
+				createBoardThread({
+					viewer: agent("alpha"),
+					author: { principalAuthor: { userId: null, credential: "system" }, agentId: "alpha" },
+					topic: "projection",
+					title,
+					body: title,
+					nowMs,
+				});
+			const now = Date.now();
+			const poison = await create("Poison", now);
+			const good = await create("Good", now + 1);
+			expect(poison.projection).toBe("pending");
+			expect(good.projection).toBe("pending");
+			await dbOwnerBatch(
+				[
+					ownerStatement("UPDATE board_posts SET projection_next_attempt_at = NULL WHERE id = ?", [good.post.id]),
+					ownerStatement("DROP TRIGGER reject_board_projection"),
+					ownerStatement(`CREATE TRIGGER reject_board_projection BEFORE INSERT ON memory_artifacts
+				WHEN NEW.source_kind = 'board_post' AND NEW.content LIKE '%Poison%'
+				BEGIN SELECT RAISE(ABORT, 'test projection fault'); END`),
+				],
+				{ operation: "test.board-project-one-fault", lane: "write" },
+			);
+			await drainBoardProjections(1);
+			expect(await artifacts()).toHaveLength(1);
+			await dbOwnerBatch(
+				[
+					ownerStatement("DROP TRIGGER reject_board_projection"),
+					ownerStatement("UPDATE board_posts SET projection_next_attempt_at = NULL WHERE id = ?", [poison.post.id]),
+				],
+				{ operation: "test.board-project-retry-due", lane: "write" },
+			);
+			const stop = startBoardProjectionWake(25);
+			try {
+				const deadline = Date.now() + 2_000;
+				while ((await artifacts()).length < 2 && Date.now() < deadline) await Bun.sleep(25);
+				expect(await artifacts()).toHaveLength(2);
+			} finally {
+				await stop();
+			}
+		} finally {
+			await dbOwnerBatch([ownerStatement("DROP TRIGGER IF EXISTS reject_board_projection")], {
+				operation: "test.board-project-clear-fault",
+				lane: "write",
+			});
+		}
 	});
 
 	it("surfaces new replies by other sessions once, without waking", async () => {
@@ -553,7 +614,7 @@ describe("message board", () => {
 		});
 		const [mark] = await Promise.allSettled([
 			markBoardThreadRead(created.thread.id, agent("beta")),
-			deleteBoardThread(created.thread.id, operator),
+			deleteBoardThread(created.thread.id, operator, local),
 		]);
 		expect(mark.status).toBe("rejected");
 		if (mark.status === "rejected") expect(mark.reason).toBeInstanceOf(BoardNotFoundError);
@@ -676,7 +737,7 @@ describe("message board", () => {
 			body: "z",
 		});
 		await updateBoardThread({ viewer: agent("alpha"), threadId: created.thread.id, status: "resolved" });
-		await deleteBoardThread(created.thread.id, operator);
+		await deleteBoardThread(created.thread.id, operator, local);
 		unsubscribe();
 		expect(events).toEqual(["thread_created", "post_created", "thread_updated", "thread_deleted"]);
 	});

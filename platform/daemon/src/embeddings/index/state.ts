@@ -15,7 +15,7 @@ export const MAX_CONSECUTIVE_PROVIDER_FAILURES = 6;
 export const MAX_PROVIDER_BACKOFF_MS = 60_000;
 export const MAX_CONSECUTIVE_NO_PROGRESS_TICKS = 6;
 
-export type EmbeddingMigrationPhase = "staging" | "projection" | "promoting";
+export type EmbeddingMigrationPhase = "staging" | "projection" | "promoting" | "blocked-ownerless";
 
 export interface EmbeddingIndexMigrationProgress {
 	readonly state: EmbeddingIndexBuildState;
@@ -201,7 +201,8 @@ export function readEmbeddingIndexMigrationProgress(
 		if (
 			row?.migration_phase === "staging" ||
 			row?.migration_phase === "projection" ||
-			row?.migration_phase === "promoting"
+			row?.migration_phase === "promoting" ||
+			(row?.migration_phase === "blocked-ownerless" && state.state === "building")
 		)
 			phase = row.migration_phase;
 		if (typeof row?.progress_staged === "number") staged = row.progress_staged;

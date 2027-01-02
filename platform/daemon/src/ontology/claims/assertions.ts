@@ -1,3 +1,4 @@
+import { isAgentWriteFencedInTx } from "../../agents/identity/removal";
 import { recordSemanticCitations, semanticWritePartition } from "@signet/core-binding";
 import { dreamingReadScope, scopeSource } from "../../recall/scope/read-scope";
 import { resolveNamedEntity } from "../graph/knowledge-graph";
@@ -9,6 +10,12 @@ import type { WriteAuthor } from "../../auth/audit-owner";
 import type { DbAccessor, ReadDb, WriteDb } from "../../db/owner/accessor";
 import { validateDerivedMemorySourceInTx } from "../../memory/derived-memory-provenance";
 import { resolveEntityRecordByName } from "../graph/knowledge-graph";
+
+function assertWritableAssertionAgent(db: WriteDb, agentId: string): void {
+	if (isAgentWriteFencedInTx(db, agentId)) {
+		throw new OntologyAssertionError("agent_write_fenced", 409);
+	}
+}
 
 export class OntologyAssertionError extends Error {
 	constructor(
@@ -276,6 +283,7 @@ function validateClaimAttribute(
 }
 
 function insertAssertion(db: WriteDb, input: CreateEpistemicAssertionInput): EpistemicAssertion {
+	assertWritableAssertionAgent(db, input.agentId);
 	validateEpistemicObserverScope(input.agentId, input.observerId);
 	const subject = resolveSubject(db, input);
 	const content = trim(input.content);
@@ -523,6 +531,7 @@ export function linkEpistemicAssertionClaim(
 ): EpistemicAssertion {
 	// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withWriteTx migration site
 	return accessor.withWriteTx((db: WriteDb) => {
+		assertWritableAssertionAgent(db, params.agentId);
 		const scope = readScopeSql("a", assertionReadScope(params.agentId, params.readScope), { visibility: null });
 		const entityScope = readScopeSql("e", assertionReadScope(params.agentId, params.readScope), { visibility: null });
 		const assertion = db
@@ -573,6 +582,7 @@ export function archiveEpistemicAssertion(
 ): EpistemicAssertion {
 	// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withWriteTx migration site
 	return accessor.withWriteTx((db: WriteDb) => {
+		assertWritableAssertionAgent(db, params.agentId);
 		const scope = readScopeSql("a", assertionReadScope(params.agentId, params.readScope), { visibility: null });
 		const entityScope = readScopeSql("e", assertionReadScope(params.agentId, params.readScope), { visibility: null });
 		const existing = db
@@ -608,6 +618,7 @@ export function supersedeEpistemicAssertion(
 ): EpistemicAssertion {
 	// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withWriteTx migration site
 	return accessor.withWriteTx((db: WriteDb) => {
+		assertWritableAssertionAgent(db, input.agentId);
 		const scope = readScopeSql("a", assertionReadScope(input.agentId, input.readScope), { visibility: null });
 		const entityScope = readScopeSql("e", assertionReadScope(input.agentId, input.readScope), { visibility: null });
 		const old = db

@@ -1,13 +1,15 @@
-import { createMigrationDb } from "../../../core/binding/test/migrations/fixture.ts";
-
-import type { Connection as Database } from "@signet/core-binding";
+import { type Connection as Database, openConnection } from "@signet/core-binding";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { runMigrations } from "../../../core/binding/test/migrations/fixture.ts";
-import type { DbAccessor, ReadDb, SqliteStatement, WriteDb } from "../db/owner/accessor";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { initTestDbAccessor } from "../../test-support/joined-accessor";
+import { closeDbAccessor, type DbAccessor, type ReadDb, type WriteDb } from "../db/owner/accessor";
 import { vectorToBlob } from "../db/owner/helpers";
 import { type RetentionConfig, type RetentionSweepResult, retentionPurged, startRetentionWorker } from "./retention";
 
-function makeAccessor(db: Database, writeDb: WriteDb = db as unknown as WriteDb): DbAccessor {
+function makeAccessor(db: Database): DbAccessor {
+	const writeDb = db as unknown as WriteDb;
 	return {
 		withWriteTx<T>(fn: (db: WriteDb) => T): T {
 			db.exec("BEGIN IMMEDIATE");
@@ -67,14 +69,20 @@ describe("retention worker", () => {
 	let db: Database;
 	let accessor: DbAccessor;
 
-	beforeEach(() => {
-		db = createMigrationDb(":memory:");
-		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
+	let dir: string;
+
+	beforeEach(async () => {
+		dir = mkdtempSync(join(tmpdir(), "retention-owner-"));
+		const path = join(dir, "memories.db");
+		const joinEpoch = await initTestDbAccessor(path, { agentsDir: dir });
+		db = openConnection(path, { networkFilesystem: false, now: new Date().toISOString(), lock: "external", joinEpoch });
 		accessor = makeAccessor(db);
 	});
 
-	afterEach(() => {
+	afterEach(async () => {
 		db.close();
+		await closeDbAccessor();
+		rmSync(dir, { recursive: true, force: true });
 	});
 
 	it("expires session recall telemetry and citations with the configured telemetry retention", async () => {
@@ -279,6 +287,36 @@ describe("retention worker", () => {
 		expect(db.prepare("SELECT mentions FROM entities WHERE id = ?").get("ent-survive")).toEqual({ mentions: 2 });
 	});
 
+	it("decrements once per deleted mention when two expired memories mention the same entity", async () => {
+		const now = new Date().toISOString();
+		const memory = db.prepare(
+			"INSERT INTO memories(id,content,agent_id,is_deleted,deleted_at,created_at,updated_at) VALUES (?,'fixture','default',?,?,?,?)",
+		);
+		memory.run("expired-first", 1, daysAgo(35), now, now);
+		memory.run("expired-second", 1, daysAgo(35), now, now);
+		memory.run("still-live", 0, null, now, now);
+		db.prepare(
+			"INSERT INTO entities(id,name,entity_type,mentions,agent_id,created_at,updated_at) VALUES ('topic','Topic','concept',3,'default',?,?)",
+		).run(now, now);
+		const link = db.prepare(
+			"INSERT INTO memory_entity_mentions(memory_id,entity_id,agent_id) VALUES (?,'topic','default')",
+		);
+		for (const id of ["expired-first", "expired-second", "still-live"]) link.run(id);
+		const handle = startRetentionWorker(accessor, testRetentionConfig());
+		try {
+			const result = await handle.sweep();
+			expect(result.graphLinksPurged).toBe(2);
+			expect(db.prepare("SELECT memory_id FROM memory_entity_mentions WHERE entity_id='topic'").all()).toEqual([
+				{ memory_id: "still-live" },
+			]);
+			expect(db.prepare("SELECT mentions FROM entities WHERE id='topic'").get()).toEqual({ mentions: 1 });
+			await handle.sweep();
+			expect(db.prepare("SELECT mentions FROM entities WHERE id='topic'").get()).toEqual({ mentions: 1 });
+		} finally {
+			handle.stop();
+		}
+	});
+
 	it("keeps a pinned entity and its ontology content when its last mentioning memory is purged", async () => {
 		const now = new Date().toISOString();
 		db.prepare(
@@ -376,7 +414,7 @@ describe("retention worker", () => {
 			"entity-expired",
 		);
 
-		db.exec(`CREATE TEMP TRIGGER fail_retention_vector_delete BEFORE DELETE ON vec_embeddings
+		db.exec(`CREATE TRIGGER fail_retention_vector_delete BEFORE DELETE ON vec_embeddings
 			WHEN OLD.id = 'emb-expired' BEGIN SELECT RAISE(ABORT, 'simulated vec delete failure'); END`);
 		const failingHandle = startRetentionWorker(accessor, testRetentionConfig());
 		await expect(failingHandle.sweep()).rejects.toThrow("failed to reconcile vec_embeddings");
@@ -431,16 +469,9 @@ describe("retention worker", () => {
 		expect(cold).toMatchObject({ memory_id: "mem-expired", agent_id: "agent-a", archived_reason: "retention_decay" });
 	});
 
-	it("returns zero counts and rejects unsupported delete syntax", async () => {
-		const spy = {
-			prepare(sql: string) {
-				if (/DELETE\s+FROM\s+\w+\s+WHERE(?:(?!\bIN\s*\()[\s\S])*\bLIMIT\b/i.test(sql)) {
-					throw new Error("DELETE ... LIMIT is unavailable");
-				}
-				return db.prepare(sql) as unknown as SqliteStatement;
-			},
-		} as unknown as WriteDb;
-		const handle = startRetentionWorker(makeAccessor(db, spy), testRetentionConfig());
+	it("returns zero counts on the owner's SQLite without DELETE LIMIT", async () => {
+		expect(() => db.prepare("DELETE FROM memories WHERE 0 LIMIT 1")).toThrow();
+		const handle = startRetentionWorker(accessor, testRetentionConfig());
 		const result = await handle.sweep();
 		handle.stop();
 

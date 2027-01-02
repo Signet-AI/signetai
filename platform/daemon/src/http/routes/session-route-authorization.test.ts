@@ -6,6 +6,7 @@ import ts from "typescript";
 
 const sourceRoot = join(import.meta.dir, "..", "..");
 const methods = new Set(["get", "post", "put", "patch", "delete", "all"]);
+const captureRetry = "POST /api/hooks/transcript-capture/:jobId/retry-dead";
 const sessionInput =
 	/\b(?:sessionKey|session_key|sessionId|session_id|caller_session_key|fromSessionKey|toSessionKey)\b|x-signet-session-(?:key|id)|\/:sessionKey\b|\/api\/sessions\/:key/;
 const validators = new Set([
@@ -77,7 +78,11 @@ async function sessionRoutes(): Promise<{
 			const handler = ts.createSourceFile("handler.ts", route.body, ts.ScriptTarget.Latest, true);
 			const names = calledNames(handler);
 			const viaHelper = [...names].some((name) => [...(helpers.get(name) ?? [])].some((call) => validators.has(call)));
-			if ([...names].some((name) => validators.has(name)) || viaHelper) authorized.add(route.signature);
+			const ownedJobScope =
+				route.signature === captureRetry &&
+				["requirePermission", "isolationPrincipal", "retryDeadCaptureJob"].every((name) => names.has(name));
+			if ([...names].some((name) => validators.has(name)) || viaHelper || ownedJobScope)
+				authorized.add(route.signature);
 		}
 	}
 	return { routes, authorized };

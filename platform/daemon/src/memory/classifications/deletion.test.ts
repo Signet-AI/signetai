@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { currentClassificationFixture } from "./test-support/classification-fixture.test";
 import { purgeMemoryInTx, purgeSourceOwnedRowsInTx } from "../../sources/lifecycle/purge-tx";
-import { removeAgentInTx } from "../../agents/identity/removal";
 import { compartmentFor } from "@signet/core";
+import { domainCall, open } from "@signet/core-binding";
 function assigned() {
 	const db = currentClassificationFixture();
 	db.exec("INSERT INTO classifications(id,name) VALUES('cls_hr','HR')");
@@ -30,16 +30,26 @@ test("source purge removes only the resolved agents source assignment", () => {
 	db.close();
 });
 test("agent archival drops assignments in the same owner removal transaction", () => {
-	const db = assigned();
-	db.exec(
-		"INSERT INTO agents(id,name,created_at,updated_at) VALUES('other','Other','now','now');INSERT INTO memories(id,content,agent_id,created_at,updated_at) VALUES('other-memory','secret','other','now','now');INSERT INTO classification_assignments VALUES('agent','other','other','cls_hr','carol','now')",
-	);
-	const c = compartmentFor(db, ["cls_hr"]);
-	db.prepare("UPDATE memories SET compartment_id=? WHERE agent_id='other'").run(c);
-	const result = db.transaction(() =>
-		removeAgentInTx(db, { agentId: "other", mode: "archive", changedBy: "test", changedAt: "now" }),
-	)();
-	expect(result).toMatchObject({ status: "removed" });
-	expect(db.prepare("SELECT count(*) n FROM classification_assignments").get()).toEqual({ n: 0 });
-	db.close();
+	const core = open(":memory:", { now: new Date().toISOString(), networkFilesystem: false });
+	const db = core.connection();
+	try {
+		db.exec("INSERT INTO classifications(id,name) VALUES('cls_hr','HR')");
+		db.exec(
+			"INSERT INTO agents(id,name,created_at,updated_at) VALUES('other','Other','now','now');INSERT INTO memories(id,content,agent_id,created_at,updated_at) VALUES('other-memory','secret','other','now','now');INSERT INTO classification_assignments VALUES('agent','other','other','cls_hr','carol','now')",
+		);
+		const c = compartmentFor(db, ["cls_hr"]);
+		db.prepare("UPDATE memories SET compartment_id=? WHERE agent_id='other'").run(c);
+		const result = domainCall(core, "agent.archiveAndRemove", {
+			now: new Date().toISOString(),
+			requestId: "archive-classified-agent",
+			deadlineMs: 5_000,
+			actor: { kind: "principal", principal: { kind: "local" } },
+			target: { kind: "agent", scope: { agentId: "other", project: null, compartmentId: null, sessionKey: null } },
+			input: { changedBy: "test" },
+		});
+		expect(result).toMatchObject({ status: "removed" });
+		expect(db.prepare("SELECT count(*) n FROM classification_assignments").get()).toEqual({ n: 0 });
+	} finally {
+		core.close();
+	}
 });

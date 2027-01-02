@@ -41,7 +41,7 @@ import {
 	verifySession,
 } from "./organization-store";
 import { acceptRequestOrigin } from "./origins";
-import { legacyPrincipal, localPrincipal, type Principal, rolePermissions } from "./principal";
+import { legacyAuthor, legacyPrincipal, localPrincipal, type Principal, rolePermissions } from "./principal";
 import { AuthRateLimiter } from "./rate-limiter";
 import { rateLimitClientAddress, resolveRequestNetwork } from "./request-network";
 import { PERMISSIONS } from "./types";
@@ -152,8 +152,9 @@ export function createIdentityMiddleware(config: AuthConfig, secret: Buffer | nu
 			return legacy(c, async () => {
 				const claims = c.get("auth")?.claims;
 				if (claims) {
-					c.set("principal", legacyPrincipal(claims));
-					c.set("author", { userId: claims.scope.user ?? null, credential: `token:${claims.sub}` });
+					const principal = legacyPrincipal(claims);
+					c.set("principal", principal);
+					c.set("author", legacyAuthor(principal));
 				} else if (config.mode === "local" || isLoopbackRequest(c)) {
 					c.set("principal", localPrincipal());
 					c.set("author", LOCAL_AUTHOR);
@@ -206,8 +207,9 @@ export function createIdentityMiddleware(config: AuthConfig, secret: Buffer | nu
 					}
 				}
 				if (claims) {
-					c.set("principal", legacyPrincipal(claims));
-					c.set("author", { userId: claims.scope.user ?? null, credential: `token:${claims.sub}` });
+					const principal = legacyPrincipal(claims);
+					c.set("principal", principal);
+					c.set("author", legacyAuthor(principal));
 				}
 				const response = await withIdentityBody(c, next);
 				if (response) c.res = response;
@@ -299,9 +301,7 @@ export function createIdentityMiddleware(config: AuthConfig, secret: Buffer | nu
 				const key = await readBoundKey(verified.claims.sub.slice(8));
 				if (!key || key.revoked_at) throw new IdentityError(401, "revoked");
 				if (key.expires_at && key.expires_at <= new Date().toISOString()) throw new IdentityError(401, "expired");
-				if (key.agent_id && verified.claims.scope.agent && key.agent_id !== verified.claims.scope.agent)
-					throw new IdentityError(401, "invalid_credential");
-				const boundAgent = key.agent_id ?? verified.claims.scope.agent ?? null;
+				const boundAgent = verified.claims.scope.agent ?? null;
 				let projects = key.allowed_projects_json
 					? z.array(z.string()).parse(JSON.parse(key.allowed_projects_json))
 					: null;

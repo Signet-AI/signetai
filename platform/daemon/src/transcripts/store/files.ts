@@ -2,14 +2,16 @@ import { sessionKeyForms } from "../../sessions/end-state";
 import { attempt } from "@signet/core";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { mkdir } from "node:fs/promises";
+import { mkdir, type FileHandle } from "node:fs/promises";
 import { dirname, resolve, relative, isAbsolute } from "node:path";
 import { parse } from "yaml";
 import {
 	openContainedTranscriptFile,
 	removeContainedTranscriptPath,
 	replaceContainedTranscriptFile,
+	type RemoveBatchedTranscript,
 } from "../import/safe-fs";
+import { withSessionArtifactLease } from "./artifact-lease";
 import { withTranscriptFileLock, chainTranscriptRecord, TRANSCRIPT_PREFIX_SEED } from "./jsonl";
 
 export interface TranscriptFileCheckpoint {
@@ -32,6 +34,11 @@ export interface TranscriptFileBatch {
 
 const BATCH_BYTES = 4 * 1024 * 1024;
 const MAX_TOKEN = 8192;
+const FRONTMATTER_BYTES = 32 * 1024 * 1024;
+const SCALAR = String.raw`null|true|false|-?(?:0|[1-9]\d*)(?:\.\d+)?|"[^"\\\x00-\x1f]*(?:\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4})[^"\\\x00-\x1f]*)*"`;
+const FIELD = new RegExp(`^([a-z][a-z0-9_]{0,63}):(?: (${SCALAR}))?$`);
+const ITEM = new RegExp(`^  - (?:${SCALAR})$`);
+const OWNER_KEYS = ["agent_id", "session_key", "session_id"];
 const NAMES = ["agent_id", "session_key", "session_id", "source_sha256", "role"];
 const HASH = /^[0-9a-f]{64}$/;
 const ABSENT = 0;
@@ -163,10 +170,11 @@ function feed(scan: Scan, bytes: Uint8Array, start: number, end: number): void {
 	}
 }
 
-function owns(scan: Scan, agentId: string, sessionKey: string): boolean {
+function owns(scan: Scan, agentId: string, sessionKeys: readonly string[] | null): boolean {
 	if (scan.root !== 1 || scan.kinds[0] !== TEXT || scan.texts[0] !== agentId) return false;
+	if (sessionKeys === null) return true;
 	const index = scan.kinds[1] === ABSENT || scan.kinds[1] === NULLISH ? 2 : 1;
-	return scan.kinds[index] === TEXT && sessionKeyForms(sessionKey).some((key) => key === scan.texts[index]);
+	return scan.kinds[index] === TEXT && sessionKeys.some((key) => key === scan.texts[index]);
 }
 
 function decodeLine(value: string): LineState | null {
@@ -230,7 +238,7 @@ function decodeLine(value: string): LineState | null {
 function deletionTemp(input: {
 	readonly path: string;
 	readonly agentId: string;
-	readonly sessionKey: string;
+	readonly sessionKey: string | null;
 	readonly generation: number;
 }): string {
 	const token = createHash("sha256")
@@ -254,13 +262,84 @@ export async function removeTranscriptDeletionTemp(input: {
 	);
 }
 
+async function readFrontmatter(
+	source: Awaited<ReturnType<typeof openContainedTranscriptFile>>,
+	size: number,
+): Promise<string> {
+	for (let bytes = 8192; ; bytes *= 4) {
+		const head = Buffer.alloc(Math.min(bytes, size));
+		const { bytesRead } = await source.read(head, 0, head.length, 0);
+		const text = head.subarray(0, bytesRead).toString("utf8").replaceAll("\r\n", "\n");
+		const open = text.startsWith("---\n");
+		const end = open ? text.indexOf("\n---\n", 4) : -1;
+		if (end >= 0) return text.slice(4, end);
+		if (!open || bytes >= Math.min(size, FRONTMATTER_BYTES))
+			throw new Error("Transcript artifact has no bounded frontmatter");
+	}
+}
+
+function parsePlainOwner(text: string): Record<string, unknown> | null {
+	const seen = new Set<string>();
+	const owner: Record<string, unknown> = {};
+	let list = false;
+	for (const line of text.split("\n")) {
+		if (list && ITEM.test(line)) continue;
+		const [, key, value] = FIELD.exec(line) ?? [];
+		if (key === undefined || seen.has(key)) return null;
+		seen.add(key);
+		list = value === undefined;
+		if (!OWNER_KEYS.includes(key)) continue;
+		if (value === undefined) return null;
+		owner[key] = JSON.parse(value);
+	}
+	return owner;
+}
+
+async function assertMarkdownOwner(
+	source: Awaited<ReturnType<typeof openContainedTranscriptFile>>,
+	size: number,
+	agentId: string,
+	sessionKeys: readonly string[] | null,
+): Promise<void> {
+	const text = await readFrontmatter(source, size);
+	const metadata: unknown = parsePlainOwner(text) ?? parse(text);
+	if (typeof metadata !== "object" || metadata === null || !("agent_id" in metadata) || metadata.agent_id !== agentId)
+		throw new Error("Transcript artifact ownership changed");
+	const claimed =
+		"session_key" in metadata && metadata.session_key !== null
+			? metadata.session_key
+			: "session_id" in metadata
+				? metadata.session_id
+				: null;
+	if (typeof claimed !== "string" || !sessionKeys?.includes(claimed))
+		throw new Error("Transcript artifact ownership changed");
+}
+
+export function retireFencedMarkdown(
+	path: string,
+	agentId: string,
+	sessionKey: string,
+	remove: RemoveBatchedTranscript,
+): Promise<void> {
+	return withSessionArtifactLease({ agentId, sessionKey }, true, () =>
+		remove(path, async (file) => {
+			const stat = await file.stat();
+			if (!stat.isFile()) throw new Error("Transcript cleanup target is not a regular file");
+			await assertMarkdownOwner(file, stat.size, agentId, [sessionKey]);
+		}),
+	);
+}
+
 export async function redactTranscriptFileBatch(input: {
 	readonly basePath: string;
 	readonly path: string;
 	readonly agentId: string;
-	readonly sessionKey: string;
+	readonly sessionKey: string | null;
+	readonly exactSessionKey?: true;
 	readonly generation: number;
 	readonly checkpoint: TranscriptFileCheckpoint | null;
+	readonly maintenance?: true;
+	readonly signal?: AbortSignal;
 	readonly onReplace?: () => Promise<void>;
 	readonly onPrefix?: (
 		positions: readonly { readonly position: number; readonly hash: string }[],
@@ -270,11 +349,14 @@ export async function redactTranscriptFileBatch(input: {
 	const path = resolve(input.basePath, input.path.split("#")[0] ?? input.path);
 	const rel = relative(resolve(input.basePath), path);
 	if (!rel || rel.startsWith("..") || isAbsolute(rel)) throw new Error("Transcript cleanup target escapes workspace");
+	const sessionKeys =
+		input.sessionKey === null ? null : input.exactSessionKey ? [input.sessionKey] : sessionKeyForms(input.sessionKey);
 	const tmp = deletionTemp({ ...input, path });
 	await mkdir(dirname(path), { recursive: true });
-	return withTranscriptFileLock(
+	const unsynced = new Set<FileHandle>();
+	const batch = withTranscriptFileLock(
 		path,
-		async () => {
+		async (): Promise<TranscriptFileBatch> => {
 			const source = await openContainedTranscriptFile(
 				input.basePath,
 				path,
@@ -288,41 +370,8 @@ export async function redactTranscriptFileBatch(input: {
 				const stat = await source.stat();
 				if (!stat.isFile()) throw new Error("Transcript cleanup target is not a regular file");
 				if (path.endsWith(".md")) {
-					const head = Buffer.alloc(8192);
-					const read = await source.read(head, 0, head.length, 0);
-					const text = head.subarray(0, read.bytesRead).toString("utf8").replaceAll("\r\n", "\n");
-					const end = text.indexOf("\n---\n", 4);
-					if (!text.startsWith("---\n") || end < 0) throw new Error("Transcript artifact has no bounded frontmatter");
-					const metadata: unknown = parse(text.slice(4, end));
-					const claimed =
-						typeof metadata === "object" &&
-						metadata !== null &&
-						"session_key" in metadata &&
-						metadata.session_key !== null
-							? metadata.session_key
-							: typeof metadata === "object" && metadata !== null && "session_id" in metadata
-								? metadata.session_id
-								: null;
-					if (
-						typeof metadata !== "object" ||
-						metadata === null ||
-						!("agent_id" in metadata) ||
-						metadata.agent_id !== input.agentId ||
-						typeof claimed !== "string" ||
-						!sessionKeyForms(input.sessionKey).includes(claimed)
-					)
-						throw new Error("Transcript artifact ownership changed");
-					await removeContainedTranscriptPath(input.basePath, path, { force: true });
-					const directory = await openContainedTranscriptFile(
-						input.basePath,
-						dirname(path),
-						constants.O_RDONLY | constants.O_DIRECTORY,
-					);
-					try {
-						await directory.sync();
-					} finally {
-						await directory.close();
-					}
+					await assertMarkdownOwner(source, stat.size, input.agentId, sessionKeys);
+					await removeContainedTranscriptPath(input.basePath, path, { force: true, sync: true });
 					return {
 						done: true,
 						checkpoint: {
@@ -352,6 +401,7 @@ export async function redactTranscriptFileBatch(input: {
 					constants.O_RDWR | constants.O_CREAT | constants.O_NONBLOCK | constants.O_NOFOLLOW,
 					0o600,
 				);
+				let unchanged = false;
 				try {
 					const output = await target.stat();
 					if (!output.isFile()) throw new Error("Transcript cleanup output is not a regular file");
@@ -362,8 +412,10 @@ export async function redactTranscriptFileBatch(input: {
 						output.size >= resumable.bytes &&
 						(resumable.line === null || carried !== null);
 					if (intact && resumable.ready && resumable.offset === stat.size) {
-						if (output.size > resumable.bytes) await target.truncate(resumable.bytes);
-						await target.sync();
+						if (output.size > resumable.bytes) {
+							await target.truncate(resumable.bytes);
+							await target.sync();
+						}
 						await input.onReplace?.();
 						await replaceContainedTranscriptFile(input.basePath, tmp, path);
 						return { done: true, checkpoint: resumable };
@@ -383,7 +435,8 @@ export async function redactTranscriptFileBatch(input: {
 								prefixHash: TRANSCRIPT_PREFIX_SEED,
 							};
 					const open = intact ? carried : null;
-					const buffer = Buffer.alloc(Math.min(BATCH_BYTES, stat.size - base.offset));
+					const bytes = input.maintenance ? 256 * 1024 : BATCH_BYTES;
+					const buffer = Buffer.alloc(Math.min(bytes, stat.size - base.offset));
 					let length = 0;
 					while (length < buffer.length) {
 						const { bytesRead } = await source.read(buffer, length, buffer.length - length, base.offset + length);
@@ -403,7 +456,7 @@ export async function redactTranscriptFileBatch(input: {
 					let segment = 0;
 					let cursor = 0;
 					const finish = (end: number): void => {
-						if (owns(scan, input.agentId, input.sessionKey)) {
+						if (owns(scan, input.agentId, sessionKeys)) {
 							records++;
 							const hash = scan.kinds[3] === TEXT ? scan.texts[3] : undefined;
 							if (hash !== undefined && HASH.test(hash) && scan.kinds[4] === TEXT) {
@@ -412,8 +465,7 @@ export async function redactTranscriptFileBatch(input: {
 								positions.push({ position: prefixCount, hash: prefixHash });
 							}
 							if (continued) writeAt = lineOut;
-						}
-						if (!owns(scan, input.agentId, input.sessionKey)) {
+						} else {
 							buffer.copy(kept, keptLength, segment, end);
 							keptLength += end - segment;
 						}
@@ -440,6 +492,11 @@ export async function redactTranscriptFileBatch(input: {
 							line = JSON.stringify({ outStart: lineOut, scan });
 						}
 					}
+					if (eof && records === 0) {
+						await input.onPrefix?.([], !intact);
+						unchanged = true;
+						return { done: true, checkpoint: null };
+					}
 					if (output.size > writeAt) await target.truncate(writeAt);
 					let written = 0;
 					while (written < keptLength) {
@@ -447,7 +504,7 @@ export async function redactTranscriptFileBatch(input: {
 						if (result.bytesWritten === 0) throw new Error("Transcript cleanup write made no progress");
 						written += result.bytesWritten;
 					}
-					await target.sync();
+					unsynced.add(target);
 					if (input.onPrefix) {
 						await input.onPrefix([], !intact);
 						for (let i = 0; i < positions.length; i += 512) {
@@ -471,12 +528,20 @@ export async function redactTranscriptFileBatch(input: {
 						},
 					};
 				} finally {
-					await target.close();
+					if (!unsynced.has(target)) await target.close();
+					if (unchanged) await removeContainedTranscriptPath(input.basePath, tmp, { force: true });
 				}
 			} finally {
 				await source.close();
 			}
 		},
-		{ timeoutMs: 250 },
+		{ timeoutMs: 250, signal: input.signal },
 	);
+	try {
+		const result = await batch;
+		for (const file of unsynced) await file.sync();
+		return result;
+	} finally {
+		for (const file of unsynced) await file.close();
+	}
 }

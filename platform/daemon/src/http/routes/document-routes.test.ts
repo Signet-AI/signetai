@@ -6,6 +6,7 @@ import { join } from "node:path";
 import type { Hono } from "hono";
 import { createIdentityMiddleware } from "../../auth/identity-middleware";
 import type { DbAccessor } from "../../db/owner/accessor";
+import { ensureEmbeddingIndexState } from "../../embeddings/index/state";
 import { type TelemetryCollector, type TelemetryEvent, setActiveTelemetry } from "../../telemetry/usage/telemetry";
 
 const previousSignetPath = process.env.SIGNET_PATH;
@@ -195,6 +196,7 @@ describe("document routes", () => {
 			const classification = `cls_request_${chunked}`;
 			const session = `request-session-${chunked}`;
 			getDbAccessor().withWriteTx((db) => {
+				ensureEmbeddingIndexState(db, loadMemoryConfig(agentsDir).embedding);
 				db.prepare("INSERT INTO classifications(id,name,created_at,updated_at) VALUES (?,?,'now','now')").run(
 					classification,
 					classification,
@@ -332,10 +334,20 @@ describe("document routes", () => {
 		try {
 			await waitFor(() =>
 				getDbAccessor().withReadDb((db) => {
-					const row = db.prepare("SELECT attempts FROM memory_jobs WHERE id = 'job-invalid'").get() as {
-						attempts: number;
-					};
-					return row.attempts >= 1;
+					const row: unknown = db
+						.prepare("SELECT attempts, status, error FROM memory_jobs WHERE id = 'job-invalid'")
+						.get();
+					return (
+						typeof row === "object" &&
+						row !== null &&
+						"attempts" in row &&
+						typeof row.attempts === "number" &&
+						row.attempts >= 1 &&
+						"status" in row &&
+						row.status === "dead" &&
+						"error" in row &&
+						row.error === "missing document"
+					);
 				}),
 			);
 		} finally {

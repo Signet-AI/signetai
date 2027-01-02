@@ -6,6 +6,8 @@ import { z } from "zod";
 import { command, finish, root } from "./core-guardrails.ts";
 
 const readOperations = new Set([
+	"DomainReadRequest",
+
 	"queue.next_runnable",
 	"OfflineInspectRequest",
 	"OfflineVectorInspectRequest",

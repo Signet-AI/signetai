@@ -1494,6 +1494,43 @@ describe("organization HTTP flows", () => {
 		}
 	});
 
+	test("archive and restore preserve the agent and cannot restore through a purge fence", async () => {
+		await claim();
+		const group = await (await call("/api/org/groups", "POST", { name: "archive-team" })).json();
+		const other = await (await call("/api/org/groups", "POST", { name: "other-team" })).json();
+		const { agentId } = await (
+			await call("/api/agents", "POST", { name: "archive-target", kind: "team", ownerGroupId: group.id })
+		).json();
+		const path = `/api/agents/${agentId}`;
+		const row = () =>
+			organizationQuery(
+				statement("SELECT name,kind,owner_group_id,archived_at FROM agents WHERE id=?", [agentId], "get"),
+			);
+		expect(
+			(await call(path, "PATCH", { archived: true, name: "Archived target", ownerGroupId: other.id })).status,
+		).toBe(200);
+		expect(await row()).toMatchObject({
+			name: "Archived target",
+			kind: "team",
+			owner_group_id: other.id,
+			archived_at: expect.any(String),
+		});
+		expect((await call(path, "PATCH", { archived: false })).status).toBe(200);
+		expect(await row()).toEqual({ name: "Archived target", kind: "team", owner_group_id: other.id, archived_at: null });
+		expect((await call(path, "PATCH", { archived: true })).status).toBe(200);
+		const archived = await row();
+		await organizationWrite([
+			statement(
+				"INSERT INTO agent_purge_progress(agent_id,job_id,generation,phase,updated_at) VALUES (?,'restore-fence-fixture',1,'fenced',?)",
+				[agentId, new Date().toISOString()],
+			),
+		]);
+		expect((await call(path, "PATCH", { archived: false, name: "Lost update", ownerGroupId: group.id })).status).toBe(
+			409,
+		);
+		expect(await row()).toEqual(archived);
+	});
+
 	test("agent purge is an audited owner job and refuses narrowed credentials", async () => {
 		await claim();
 		const alice = await member("purge-alice");
@@ -1528,11 +1565,79 @@ describe("organization HTTP flows", () => {
 		}
 		expect(job.status).toBe("complete");
 		expect(
+			await organizationQuery(
+				statement("SELECT agent_id,generation,phase FROM agent_purge_progress WHERE job_id=?", [started.jobId], "get"),
+			),
+		).toEqual({ agent_id: agent.agentId, generation: 1, phase: "complete" });
+		expect(
 			(await (await call("/api/agents")).json()).agents.some((row: { id: string }) => row.id === agent.agentId),
 		).toBe(false);
 		const events = (await (await call("/api/org/audit?action=agent.created")).json()).events;
 		expect(events.some((row: { target_id: string }) => row.target_id === agent.agentId)).toBe(true);
 		expect((await (await call("/api/org/audit?action=agent.purged")).json()).events.length).toBe(1);
+	});
+
+	test("a member keeps account access after their personal agent is purged", async () => {
+		await claim();
+		const alice = await member("personal-purge-fixture");
+		const route = `/api/agents/${alice.agentId}`;
+		expect((await call(route, "PATCH", { archived: true })).status).toBe(200);
+		const response = await call(`/api/org/agents/${alice.agentId}/purge`, "POST", {});
+		expect(response.status).toBe(202);
+		const { jobId } = await response.json();
+		let status = "running";
+		for (let i = 0; i < 100 && status === "running"; i++) {
+			status = (await (await call(`/api/org/jobs/${jobId}`)).json()).status;
+			if (status === "running") await Bun.sleep(20);
+		}
+		expect(status).toBe("complete");
+		const identity = await call("/api/auth/whoami", "GET", undefined, alice.token);
+		expect(identity.status).toBe(200);
+		const after = await identity.json();
+		expect(after.user.id).toBe(alice.userId);
+		expect(after.agents.defaultWrite).toEqual(expect.any(String));
+		expect(after.agents.defaultWrite).not.toBe(alice.agentId);
+		expect(await organizationQuery(statement("SELECT id FROM agents WHERE id=?", [alice.agentId], "get"))).toBeNull();
+	});
+
+	test("an operator retries the same failed native agent purge without clearing its fence", async () => {
+		const root = await claim();
+		const group = await (await call("/api/org/groups", "POST", { name: "purge-retry-team" })).json();
+		const agent = await (
+			await call("/api/agents", "POST", { name: "purge-retry", kind: "team", ownerGroupId: group.id })
+		).json();
+		const path = `/api/org/agents/${agent.agentId}/purge`;
+		expect((await call(`/api/agents/${agent.agentId}`, "PATCH", { archived: true })).status).toBe(200);
+		await organizationWrite([
+			statement(
+				`INSERT INTO org_jobs(id,kind,status,params_json,progress_json,created_by,created_at)
+			           VALUES('failed-native-job','agent_purge','incomplete',?,'{"resumePhase":"transcripts"}',?,?)`,
+				[JSON.stringify({ agentId: agent.agentId, removeRoster: true }), root.user.id, new Date().toISOString()],
+			),
+			statement(
+				`INSERT INTO agent_purge_progress(agent_id,job_id,generation,phase,cursor,error,updated_at)
+			           VALUES(?,'failed-native-job',1,'failed','first-page','purge_incomplete',?)`,
+				[agent.agentId, new Date().toISOString()],
+			),
+		]);
+		const other = await member("non-admin-retry");
+		expect((await call(path, "POST", {}, other.token)).status).toBe(403);
+		const result = await call(path, "POST", {});
+		expect(result.status).toBe(202);
+		expect(await result.json()).toEqual({ jobId: "failed-native-job" });
+		const row = await organizationQuery(
+			statement("SELECT job_id,generation FROM agent_purge_progress WHERE agent_id=?", [agent.agentId], "get"),
+		);
+		expect(row).toEqual({ job_id: "failed-native-job", generation: 2 });
+		let status: string | undefined;
+		for (let i = 0; i < 100; i++) {
+			const job = await call("/api/org/jobs/failed-native-job");
+			expect(job.status).toBe(200);
+			status = (await job.json()).status;
+			if (status !== "running") break;
+			await Bun.sleep(20);
+		}
+		expect(["incomplete", "complete"]).toContain(status);
 	});
 
 	test("host bootstrap requires the setup nonce and preserves the checked public URL", async () => {
@@ -2067,6 +2172,17 @@ describe("organization HTTP flows", () => {
 		).json();
 		expect((await call(path, "GET", undefined, key.secret)).status).toBe(403);
 	});
+	test("the admin directory treats wildcard characters in display names as literal", async () => {
+		await claim();
+		const exact = await member("a-b");
+		await member("axb");
+		const { organizationWrite } = await import("./organization-store");
+		await organizationWrite([statement("UPDATE users SET display_name=? WHERE id=?", ["a_b", exact.userId])]);
+		const result = await call("/api/org/users?q=a_b");
+		expect(result.status).toBe(200);
+		expect((await result.json()).users).toEqual([expect.objectContaining({ id: exact.userId })]);
+	});
+
 	test("compliance lookup requires two characters and limits each principal", async () => {
 		await claim();
 		const alice = await member("lookup-alice");
@@ -3137,7 +3253,7 @@ describe("organization HTTP flows", () => {
 			await Bun.sleep(25);
 			status = await (await call(`/api/org/jobs/${purged.jobId}`)).json();
 		}
-		expect(status.status).toBe("incomplete");
+		expect(status).toMatchObject({ status: "incomplete", error: null });
 		expect(JSON.parse(status.progress_json).reason).toBe("hidden_material_remains");
 		expect(JSON.parse(status.progress_json).removed).toMatchObject({
 			memories: 1,
@@ -3148,6 +3264,11 @@ describe("organization HTTP flows", () => {
 		expect(
 			await organizationQuery(statement("SELECT id FROM memories WHERE author_user_id=?", [bob.userId], "all")),
 		).toEqual([{ id: "memory-hr" }]);
+		expect(
+			await organizationQuery(
+				statement("SELECT id FROM memories WHERE agent_id=? ORDER BY id", [hrAgent.agentId], "all"),
+			),
+		).toEqual([{ id: "hr-child" }, { id: "hr-grandchild" }, { id: "memory-hr" }]);
 	});
 	test("agent transfer changes organizational ownership without retaining the old owner", async () => {
 		await claim();
@@ -3969,7 +4090,7 @@ describe("organization HTTP flows", () => {
 		);
 		const departing = await accepted.json();
 		const { getDbAccessor, runWriteTxAsync } = await import("../db/owner/accessor");
-		const { txIngestEnvelope } = await import("../memory/transactions");
+		const { txIngestEnvelope } = await import("../../test-support/memory-fixture");
 		const { organizationWrite } = await import("./organization-store");
 		await runWriteTxAsync(getDbAccessor(), (db) => {
 			for (const [memoryId, owner] of [
@@ -4163,7 +4284,7 @@ describe("organization HTTP flows", () => {
 			);
 			const departing = await accepted.json();
 			const { getDbAccessor, runWriteTxAsync } = await import("../db/owner/accessor");
-			const { txIngestEnvelope } = await import("../memory/transactions");
+			const { txIngestEnvelope } = await import("../../test-support/memory-fixture");
 			const { organizationWrite } = await import("./organization-store");
 			await runWriteTxAsync(getDbAccessor(), (db) => {
 				for (const [memoryId, owner] of [

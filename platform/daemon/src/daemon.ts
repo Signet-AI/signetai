@@ -23,6 +23,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
 	type AgentDefinition,
+	attemptAsync,
 	buildArchitectureDoc,
 	configuredRoutingTargetRefs,
 	DAEMON_RUNTIME_ENV,
@@ -38,7 +39,10 @@ import {
 } from "@signet/core";
 import { watch } from "chokidar";
 import { Hono } from "hono";
+import { startBoardProjectionWake } from "./agents/board/board";
 import { resolveDaemonAgentId } from "./agents/identity/agent-id";
+import { resumeAgentPurges } from "./agents/identity/purge-recovery";
+import { resumeAgentArchives } from "./agents/identity/removal";
 import { yieldEvery } from "./runtime/concurrency/async-yield";
 import { createAuthMiddleware, createToken, requirePermission } from "./auth";
 import {
@@ -51,6 +55,7 @@ import { internalSelfHost, planDaemonListen, recordDaemonListen } from "./http/s
 import { refuseOutsideLocalAuthority } from "./http/server/local-authority";
 import { migrateAgentConfig } from "./config/migration";
 import { openRuntimeConfig, reloadRuntimeConfig } from "./config/runtime-config-store";
+import { pruneAgentRosterProjection } from "./config/runtime-file";
 import { clearAllPresence, reconcileAcpDeliveries } from "./agents/cross-agent/messages";
 import { createIntegritySweepScheduler } from "./db/integrity/sweep-scheduler";
 import { retainedMigrationNeedsOperator } from "./db/integrity/migration-startup";
@@ -106,7 +111,7 @@ import {
 } from "./db/maintenance/maintenance";
 import {
 	closeDbOwner,
-	dbOwnerBatch,
+	dbOwnerTransaction,
 	dbOwnerQuery,
 	getDbOwnerForAccessor,
 	registerDbOwnerClient,
@@ -196,6 +201,7 @@ import {
 	registerParkedMigrationReverify,
 	runMigrationIntegrityVerifyGate,
 } from "./db/integrity/migration-verify";
+import { stopMigrationVerifier } from "./db/integrity/migration-verifier-process";
 import { type NativeMemoryBridgeHandle, startNativeMemoryBridge } from "./sources/providers/native-memory/provider";
 import { materializeEmbeddedWasmAssets, resolveEmbeddedWorkerPath } from "./runtime/update/native-runtime-assets";
 import {
@@ -369,6 +375,7 @@ let localEndpoint: Awaited<ReturnType<typeof bindLocalEndpoint>> | null = null;
 let dbOwnerClient: DbOwnerClient | null = null;
 let dbOwnerMaintenanceHandle: DbOwnerMaintenance | null = null;
 let globalVerifyInFlight = false;
+const migrationVerifierShutdown = new AbortController();
 let migrationIntegrityWritesBlocked = false;
 let recallDbOwner: DbOwnerClient | null = null;
 let dreamingWorkerHandle: DreamingWorkerHandle | null = null;
@@ -376,6 +383,7 @@ let reflectionWorkerHandle: ReflectionWorkerHandle | null = null;
 let embeddingTrackerHandle: EmbeddingTrackerHandle | null = null;
 let embeddingIndexMigrationHandle: EmbeddingIndexMigrationHandle | null = null;
 let vectorProjectionMaintenanceHandle: VectorProjectionMaintenanceHandle | null = null;
+let stopBoardProjectionWake: (() => Promise<void>) | null = null;
 let classificationResumption: ClassificationResumption | null = null;
 let vacuumConversionHandle: VacuumConversionHandle | null = null;
 let embeddingPromotionRestart: Promise<void> | null = null;
@@ -501,7 +509,10 @@ export function createRecallDbOwnerOptions(
 ): DbOwnerClientOptions {
 	return { dbPath: MEMORY_DB, sqlitePath, migrationControl };
 }
-const recallOwner = createDbOwnerClient(createRecallDbOwnerOptions(undefined, daemonMigrationControl));
+const recallOwner = createDbOwnerClient({
+	...createRecallDbOwnerOptions(undefined, daemonMigrationControl),
+	onRetire: () => stopMigrationVerifier("Migration verifier owner retired"),
+});
 recallDbOwner = recallOwner;
 
 registerGlobalMiddleware(app);
@@ -1605,31 +1616,42 @@ async function syncAgentRoster(agentsDir: string): Promise<void> {
 	if (roster.length === 0) return;
 
 	const now = new Date().toISOString();
-	const statements = roster.flatMap((entry) => {
+	const entries = roster.flatMap((entry) => {
 		const normalized = normalizeAgentRosterEntry(entry);
-		if (!normalized) return [];
-		return [
-			ownerStatement(
-				`INSERT INTO agents (id, name, read_policy, policy_group, created_at, updated_at)
-				 VALUES (?, ?, ?, ?, ?, ?)
-				 ON CONFLICT(id) DO UPDATE SET
-				   name = excluded.name,
-				   read_policy = excluded.read_policy,
-				   policy_group = excluded.policy_group,
-				   updated_at = excluded.updated_at`,
-				[normalized.name, normalized.name, normalized.readPolicy, normalized.policyGroup, now, now],
-			),
-		];
+		return normalized ? [normalized] : [];
 	});
-	if (statements.length > 0) {
-		await dbOwnerBatch(statements, {
-			operation: "startup.sync-agent-roster",
-			lane: "write",
-			deadlineMs: 5_000,
-			estimatedWorkUnits: statements.length,
+	if (entries.length === 0) return;
+	const statements = entries.map(({ name, readPolicy, policyGroup }) =>
+		ownerStatement(
+			`INSERT INTO agents (id, name, read_policy, policy_group, created_at, updated_at)
+			 SELECT ?1, ?1, ?2, ?3, ?4, ?4
+			 WHERE NOT EXISTS (SELECT 1 FROM agent_purge_progress WHERE agent_id=?1)
+			 ON CONFLICT(id) DO UPDATE SET
+			   name = excluded.name,
+			   read_policy = excluded.read_policy,
+			   policy_group = excluded.policy_group,
+			   updated_at = excluded.updated_at RETURNING id`,
+			[name, readPolicy, policyGroup, now],
+			"get",
+		),
+	);
+	const results = await dbOwnerTransaction(statements, {
+		operation: "startup.sync-agent-roster",
+		lane: "write",
+		deadlineMs: 5_000,
+		estimatedWorkUnits: statements.length,
+	});
+	if (results.length !== entries.length) throw new Error("Agent roster sync returned incomplete results");
+	const retired = entries.filter((_, index) => results[index] == null).map((entry) => entry.name);
+	const projected = await attemptAsync(async () => {
+		await pruneAgentRosterProjection(agentsDir, retired);
+		return true;
+	});
+	if (projected) logger.info("daemon", "Agent roster synced", { count: entries.length - retired.length });
+	else
+		logger.warn("daemon", "Removed agents remain fenced; YAML roster reconciliation will retry at the next startup", {
+			pending: retired.length,
 		});
-	}
-	logger.info("daemon", "Agent roster synced", { count: roster.length });
 }
 
 function configuredInferenceMode(agentsDir: string): "local" | "remote" | "unknown" {
@@ -1747,9 +1769,7 @@ async function startPipelineRuntime(memoryCfg: ResolvedMemoryConfig, telemetry?:
 		async () => {
 			logger.info("dreaming", "Dreaming owns all semantic writes; legacy extraction is retired");
 			if (!pipelinePaused) {
-				const deadLettered = await retireLegacyExtractionJobsAsync({
-					reason: "Dreaming cutover: legacy extraction worker not started",
-				});
+				const deadLettered = await retireLegacyExtractionJobsAsync();
 				if (deadLettered > 0) {
 					logger.info("dreaming", "Retired legacy extraction jobs", {
 						count: deadLettered,
@@ -1859,7 +1879,6 @@ async function startPipelineRuntime(memoryCfg: ResolvedMemoryConfig, telemetry?:
 			memoryCfg.pipelineV2.repair,
 			fetchEmbedding,
 			checkEmbeddingProvider,
-			defaultAgentId,
 		);
 		setEmbeddingTrackerHandle(embeddingTrackerHandle);
 	}
@@ -1924,7 +1943,7 @@ async function cleanup() {
 	transcriptCaptureWorkerHandle = null;
 	const captureWorkerStop = captureWorker?.stop() ?? Promise.resolve();
 	await stopHarnessInstall();
-	await Promise.all([stopHarnessHealth(), endProcessTrees()]);
+	await Promise.all([stopHarnessHealth(), endProcessTrees(), stopMigrationVerifier()]);
 	logger.info("daemon", "Shutting down");
 
 	if (localEndpoint) {
@@ -2015,6 +2034,14 @@ async function cleanup() {
 	}
 	await stopContentCompute();
 	await stopPipelineRuntime();
+	let boardShutdownError: Error | null = null;
+	try {
+		await stopBoardProjectionWake?.();
+	} catch (error) {
+		boardShutdownError = error instanceof Error ? error : new Error(String(error));
+	} finally {
+		stopBoardProjectionWake = null;
+	}
 	await classificationResumption?.stop();
 	classificationResumption = null;
 
@@ -2072,7 +2099,11 @@ async function cleanup() {
 			unlinkSync(PID_FILE);
 		} catch {}
 	}
+	if (organizationShutdownError && boardShutdownError) {
+		throw new AggregateError([organizationShutdownError, boardShutdownError], "Daemon background shutdown failed");
+	}
 	if (organizationShutdownError) throw organizationShutdownError;
+	if (boardShutdownError) throw boardShutdownError;
 }
 
 let lifecycleStartedAt = "";
@@ -2158,6 +2189,7 @@ function requestShutdown(reason: string, exitCode: number, error?: unknown, runC
 		return;
 	}
 	setShuttingDown(true);
+	migrationVerifierShutdown.abort(new Error("Daemon is shutting down"));
 	cancelParkedMigrationReverify();
 	logger.info("daemon", `Received ${reason}; shutting down`, { exitCode });
 	if (!runCleanup) {
@@ -2469,6 +2501,7 @@ async function main() {
 
 	if (!migrationIntegrityWritesBlocked) await syncAgentRoster(AGENTS_DIR);
 	else logger.warn("startup-recovery", "Skipping agent roster sync because database writes are fail-closed");
+	if (!migrationIntegrityWritesBlocked && !shuttingDown) stopBoardProjectionWake ??= startBoardProjectionWake();
 
 	invalidateTraversalCache();
 
@@ -2827,7 +2860,7 @@ async function main() {
 	}
 
 	await initializeOperatorRestart(AGENTS_DIR, () => requestShutdown("operator_restart", 0));
-	const INCREMENTAL_INTEGRITY_TABLES_PER_RUN = 8;
+	const INCREMENTAL_INTEGRITY_OBJECTS_PER_SLICE = 12;
 	const INCREMENTAL_INTEGRITY_RUN_BUDGET_MS = 5_000;
 	const INCREMENTAL_INTEGRITY_OWNER_DEADLINE_MS = 1_000;
 
@@ -2852,6 +2885,24 @@ async function main() {
 				"Starting post-ready runtime without waiting for background integrity maintenance",
 			);
 		}
+		const stopAgentPurgeRecovery = () => shuttingDown || migrationIntegrityWritesBlocked;
+		void (async () => {
+			const resumed = await attemptAsync(async () => {
+				await resumeAgentArchives(AGENTS_DIR, stopAgentPurgeRecovery);
+				return true;
+			});
+			if (!resumed)
+				logger.error("startup-recovery", "Could not load pending agent archives; checkpoints remain durable");
+		})();
+		void (async () => {
+			await deferredRuntimeGate.waitForIntegrity();
+			if (stopAgentPurgeRecovery()) return;
+			const resumed = await attemptAsync(async () => {
+				await resumeAgentPurges(stopAgentPurgeRecovery);
+				return true;
+			});
+			if (!resumed) logger.error("startup-recovery", "Could not load pending agent purges; checkpoints remain durable");
+		})();
 		if (!migrationIntegrityWritesBlocked) {
 			deferredRuntimeScheduler.scheduleMaintenance(async (): Promise<void> => {
 				const integrityHealthy = await deferredRuntimeGate.waitForVerifiedIntegrity();
@@ -2952,6 +3003,11 @@ async function main() {
 				integritySweep.request();
 			};
 			let scheduledVerifyRuntimeGateReleased = false;
+			const releaseScheduledVerifyRuntimeGate = (): void => {
+				if (scheduledVerifyRuntimeGateReleased) return;
+				scheduledVerifyRuntimeGateReleased = true;
+				deferredRuntimeGate.completeIntegrity();
+			};
 			registerManualMigrationVerify(
 				() => {
 					globalVerifyInFlight = true;
@@ -2968,10 +3024,7 @@ async function main() {
 				repairGuidance?: string,
 			): void => {
 				publishDatabaseIntegrityStatus(state, messages, owner, repairGuidance ?? null);
-				if (state === "degraded" && !scheduledVerifyRuntimeGateReleased) {
-					scheduledVerifyRuntimeGateReleased = true;
-					deferredRuntimeGate.completeIntegrity();
-				}
+				if (state === "degraded") releaseScheduledVerifyRuntimeGate();
 			};
 			if (migrationBackupPending && migrationBackupPath !== null) {
 				migrationIntegrityGateActive = true;
@@ -2984,6 +3037,11 @@ async function main() {
 				const migrationVerifyGateOptions: Parameters<typeof runMigrationIntegrityVerifyGate>[0] = {
 					owner,
 					backupPath: migrationBackupPath,
+					supervisor: {
+						database: MEMORY_DB,
+						signal: migrationVerifierShutdown.signal,
+						onStart: releaseScheduledVerifyRuntimeGate,
+					},
 					databaseSizeBytes: currentDatabaseSizeBytes,
 					pruneBackup: () => releaseMigrationBackups(MEMORY_DB, migrationBackupPath),
 					publishStatus: publishMigrationVerifyStatus,
@@ -3053,7 +3111,8 @@ async function main() {
 				const result = await runIncrementalDatabaseIntegrityCheck({
 					owner,
 					checkpointKey: INTEGRITY_SWEEP_CHECKPOINT_KEY,
-					tablesPerRun: INCREMENTAL_INTEGRITY_TABLES_PER_RUN,
+					tablesPerRun: INCREMENTAL_INTEGRITY_OBJECTS_PER_SLICE,
+					maxWorkUnits: INCREMENTAL_INTEGRITY_OBJECTS_PER_SLICE,
 					runBudgetMs: INCREMENTAL_INTEGRITY_RUN_BUDGET_MS,
 					ownerDeadlineMs: INCREMENTAL_INTEGRITY_OWNER_DEADLINE_MS,
 					onProgress: (progress): void => {

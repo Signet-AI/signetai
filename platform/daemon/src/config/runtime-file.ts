@@ -1,8 +1,8 @@
-import { open, lstat } from "node:fs/promises";
-import { join } from "node:path";
+import { lstat, open, realpath } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import { atomicFileWrite, atomicPrivateWrite, withFileLock } from "@signet/core/private-state";
-import { AGENT_CONFIG_FILE, resolveAgentConfigFile } from "@signet/core";
-import { parseDocument } from "yaml";
+import { AGENT_CONFIG_FILE, attemptAsync, resolveAgentConfigFile } from "@signet/core";
+import { isMap, isSeq, parseDocument } from "yaml";
 import { IdentityError } from "../auth/organization-store";
 import { MemoryConfigValidationError, parseCandidateConfig, type ResolvedMemoryConfig } from "./memory-config";
 import { applyUpdateConfig, editUpdateConfig, type UpdateConfig } from "../runtime/update/system";
@@ -41,6 +41,10 @@ export function requireValidConfig(agentsDir: string, text: string): ResolvedMem
 	}
 }
 
+async function resolvePath(path: string): Promise<string> {
+	return (await attemptAsync(() => realpath(path))) ?? path;
+}
+
 export async function writeWorkspaceFile(file: string, text: string): Promise<void> {
 	if (Buffer.byteLength(text) > MAX_CONFIG_BYTES) throw new IdentityError(413, "config_too_large");
 	const info = await lstat(file).catch((error: unknown) => {
@@ -48,7 +52,7 @@ export async function writeWorkspaceFile(file: string, text: string): Promise<vo
 		throw error;
 	});
 	if (info?.isSymbolicLink()) throw new IdentityError(409, "config_symlink");
-	await atomicPrivateWrite(file, text);
+	await atomicPrivateWrite(join(await resolvePath(dirname(file)), basename(file)), text);
 }
 
 export async function publishRuntimeConfig(agentsDir: string, text: string, followSymlink = false): Promise<void> {
@@ -58,11 +62,12 @@ export async function publishRuntimeConfig(agentsDir: string, text: string, foll
 }
 
 export async function withConfigLock<T>(agentsDir: string, run: () => Promise<T>): Promise<T> {
+	const lock = join(await resolvePath(agentsDir), ".pipeline-config.lock");
 	const signal = AbortSignal.timeout(CONFIG_LOCK_WAIT_MS);
 	let acquired = false;
 	try {
 		return await withFileLock(
-			join(agentsDir, ".pipeline-config.lock"),
+			lock,
 			() => {
 				acquired = true;
 				return run();
@@ -77,6 +82,41 @@ export async function withConfigLock<T>(agentsDir: string, run: () => Promise<T>
 			"Another change to agent.yaml is still in progress. Nothing was saved; try again in a few seconds.",
 		);
 	}
+}
+
+async function readRosterWithout(agentsDir: string, names: readonly string[]) {
+	if (resolveAgentConfigFile(agentsDir) === null) return null;
+	const { text } = await readRuntimeConfigFile(agentsDir);
+	const document = parseDocument(text);
+	if (document.errors.length) throw new IdentityError(400, "invalid_config");
+	const roster = document.getIn(["agents", "roster"], true);
+	if (!isSeq(roster)) return null;
+	const retired = new Set(names);
+	const retained = roster.items.filter((entry) => {
+		const name = isMap(entry) ? entry.get("name") : undefined;
+		return typeof name !== "string" || !retired.has(name);
+	});
+	return retained.length === roster.items.length ? null : { document, roster, retained };
+}
+
+export async function pruneAgentRosterProjection(agentsDir: string, names: readonly string[]): Promise<void> {
+	if (names.length === 0) return;
+	await withConfigLock(agentsDir, async () => {
+		const stale = await readRosterWithout(agentsDir, names);
+		if (!stale) return;
+		stale.roster.items = stale.retained;
+		await publishRuntimeConfig(agentsDir, stale.document.toString(), true);
+	});
+}
+
+export async function removedAgentRosterWarning(agentsDir: string, name: string): Promise<string | undefined> {
+	const problem = await readRosterWithout(agentsDir, [name]).then(
+		(stale) => (stale ? "still lists it" : undefined),
+		(error: unknown) => `could not be checked (${error instanceof Error ? error.message : String(error)})`,
+	);
+	if (problem === undefined) return undefined;
+	const file = await resolvePath(join(agentsDir, AGENT_CONFIG_FILE));
+	return `Agent ${name} is removed, but ${file} ${problem}. Delete ${name} from agents.roster in that file, or let Signet edit the file and restart the daemon.`;
 }
 
 export async function saveUpdateConfig(agentsDir: string, patch: Partial<UpdateConfig>): Promise<void> {

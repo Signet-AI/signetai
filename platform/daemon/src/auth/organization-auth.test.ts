@@ -444,21 +444,35 @@ describe("organization credential boundary", () => {
 		).toEqual({ agent_id: agentId, author_user_id: userId });
 	});
 	test("R2 compaction summaries retain their explicit principal author", async () => {
-		const { commitCompactionSummary } = await import("../transcripts/store/session-transcripts");
+		const { commitCompactionFixture } = await import("../../test-support/compaction");
 		const { getDbAccessor } = await import("../db/owner/accessor");
+		const { getDbOwnerForAccessor } = await import("../db/owner/runtime");
+		const { isolationPrincipal } = await import("./principal");
+		const owner = await getDbOwnerForAccessor(getDbAccessor());
 		const agentId = `personal-${userId.slice(4)}`;
-		expect(
-			await commitCompactionSummary(getDbAccessor(), {
-				agentId,
-				author: { userId, credential: "session:review" },
-				sessionKey: null,
-				harness: "test",
-				project: WriteProject.fromSource(null),
-				summary: "An attributed summary",
-				summaryId: "review-summary",
-				now: new Date().toISOString(),
-			}),
-		).toBe(true);
+		app.post("/compaction-fixture", async (c) => {
+			const principal = c.get("principal");
+			if (!principal) return c.json({ saved: false }, 403);
+			return c.json({
+				saved: await commitCompactionFixture(owner, {
+					agentId,
+					principal: isolationPrincipal(principal),
+					author: c.get("author"),
+					sessionKey: null,
+					harness: "test",
+					project: null,
+					summary: "An attributed summary",
+					summaryId: "review-summary",
+					now: new Date().toISOString(),
+				}),
+			});
+		});
+		const response = await app.request("/compaction-fixture", {
+			method: "POST",
+			headers: { authorization: `Bearer ${token}` },
+		});
+		expect(response.status).toBe(200);
+		expect(await response.json()).toEqual({ saved: true });
 		expect(
 			await organizationQuery(statement("SELECT author_user_id FROM memories WHERE id='review-summary'", [], "get")),
 		).toEqual({ author_user_id: userId });
@@ -663,7 +677,7 @@ describe("organization credential boundary", () => {
 		).toEqual({ author_user_id: userId });
 	});
 	test("board projections retain their principal author across projection retries", async () => {
-		const { createBoardThread, projectBoardPost } = await import("../agents/board/board");
+		const { createBoardThread, drainBoardProjections } = await import("../agents/board/board");
 		const author = { userId, credential: "session:test" };
 		const result = await createBoardThread({
 			viewer: { kind: "operator" },
@@ -672,7 +686,7 @@ describe("organization credential boundary", () => {
 			title: "Authored thread",
 			body: "Principal-authored board evidence",
 		});
-		await projectBoardPost(result.post.id);
+		await drainBoardProjections();
 		expect(
 			await organizationQuery(
 				statement("SELECT author_user_id FROM memory_artifacts WHERE source_external_id = ?", [result.post.id], "get"),
@@ -893,7 +907,7 @@ describe("organization credential boundary", () => {
 		expect(await response.json()).toMatchObject({ reason: "revoked" });
 	});
 	test("evidence writes persist an explicit principal author", async () => {
-		const { txIngestEnvelope } = await import("../memory/transactions");
+		const { txIngestEnvelope } = await import("../../test-support/memory-fixture");
 		const { runWriteTxAsync } = await import("../db/owner/accessor");
 		const { getDbAccessor } = await import("../db/owner/accessor");
 		await runWriteTxAsync(getDbAccessor(), (db) =>
@@ -918,7 +932,12 @@ describe("organization credential boundary", () => {
 		expect(
 			await organizationQuery(statement("SELECT author_user_id FROM memories WHERE id = 'authored'", [], "get")),
 		).toEqual({ author_user_id: userId });
-		const { txForgetMemory } = await import("../memory/transactions");
+		const { txForgetMemory } = await import("../../test-support/memory-fixture");
+		const session = await organizationQuery<{ id: string }>(
+			statement("SELECT id FROM auth_sessions WHERE user_id=? ORDER BY id LIMIT 1", [userId], "get"),
+		);
+		if (!session) throw new Error("Missing claimed owner session");
+		const author = { userId, credential: `session:${session.id}` };
 		await runWriteTxAsync(getDbAccessor(), (db) =>
 			txForgetMemory(db, {
 				memoryId: "authored",
@@ -927,12 +946,31 @@ describe("organization credential boundary", () => {
 				changedAt: new Date().toISOString(),
 				force: false,
 				ctx: {
-					author: { userId, credential: "session:test" },
+					author,
 					readScope: {
 						organizationMode: true,
 						reach: { kind: "own", agentId: "default" },
 						compartments: [],
 						projects: null,
+						source: {
+							reader: {
+								principal: {
+									kind: "user",
+									userId,
+									credential: { kind: "session", id: session.id },
+									role: "admin",
+									permissions: ["forget"],
+									compliance: false,
+									sessionId: session.id,
+									sourceKeyId: null,
+									boundAgentId: null,
+									allowedProjects: null,
+								},
+								requestedReach: { kind: "own", agentId: "default" },
+								projects: null,
+								now: new Date().toISOString(),
+							},
+						},
 					},
 				},
 			}),
@@ -945,7 +983,7 @@ describe("organization credential boundary", () => {
 					"get",
 				),
 			),
-		).toEqual({ actor_user_id: userId, actor_credential: "session:test", agent_id: "default" });
+		).toEqual({ actor_user_id: userId, actor_credential: author.credential, agent_id: "default" });
 	});
 	test("a session resolves its user from server state and deactivation takes effect on the next request", async () => {
 		expect(await (await app.request("/private", { headers: { authorization: `Bearer ${token}` } })).json()).toEqual({

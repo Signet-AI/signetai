@@ -321,7 +321,7 @@ export function withFtsAdmissionWrites<T extends MigrationDb & { readonly inTran
 		},
 	});
 	ftsSynchronizedConnections.set(proxy, () => {
-		if (inside || (vectorWriterState() === vectorWriterStamp && !cached(FTS_TURN_DIRTY).get())) return;
+		if (inside || !cached(FTS_TURN_DIRTY).get()) return;
 		synchronized(() => undefined);
 	});
 	return proxy;

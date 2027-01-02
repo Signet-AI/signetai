@@ -421,15 +421,29 @@ export async function requireVisibleAgent(p: Principal, agentId: string) {
 }
 export async function bindAccess(p: Principal, u: UserRow | null, org: OrganizationRow): Promise<void> {
 	if (u && !u.personal_agent_id && org.agent_model === "personal" && org.personal_agents_self_service) {
-		const agentId = `personal-${u.id.slice(4)}`;
+		const original = `personal-${u.id.slice(4)}`;
+		const replacement = `personal-${id("agt").slice(4)}`;
 		const now = new Date().toISOString();
+		const candidate = `CASE WHEN EXISTS(SELECT 1 FROM agent_purge_progress WHERE agent_id=?1) THEN ?2 ELSE ?1 END`;
 		await organizationWrite([
 			statement(
-				"INSERT OR IGNORE INTO agents (id,name,kind,owner_user_id,read_policy,created_at,updated_at) VALUES (?,?,'personal',?,'isolated',?,?)",
-				[agentId, u.display_name, u.id, now, now],
+				`INSERT OR IGNORE INTO agents (id,name,kind,owner_user_id,read_policy,created_at,updated_at)
+				 SELECT ${candidate},display_name,'personal',id,'isolated',?4,?4 FROM users
+				 WHERE id=?3 AND status='active' AND personal_agent_id IS NULL`,
+				[original, replacement, u.id, now],
 			),
-			statement("UPDATE users SET personal_agent_id = ? WHERE id = ? AND personal_agent_id IS NULL", [agentId, u.id]),
-			auditStatement(p, "agent.personal_created", "agent", agentId),
+			statement(
+				`UPDATE users SET personal_agent_id=(SELECT a.id FROM agents a WHERE a.id=${candidate})
+				 WHERE id=?3 AND status='active' AND personal_agent_id IS NULL AND EXISTS(
+				 SELECT 1 FROM agents a WHERE a.id=${candidate} AND a.owner_user_id=?3 AND a.kind='personal' AND a.archived_at IS NULL)`,
+				[original, replacement, u.id],
+			),
+			statement(
+				`INSERT INTO audit_events(id,at,actor_user_id,actor_credential,action,target_kind,target_id,outcome,detail_json)
+				 SELECT ?1,?2,id,?3,'agent.personal_created','agent',personal_agent_id,'ok','null'
+				 FROM users WHERE id=?4 AND changes()=1`,
+				[id("aud"), now, `${p.credential.kind}:${p.credential.id}`, u.id],
+			),
 		]);
 		u = await readUser(u.id);
 	}

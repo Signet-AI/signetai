@@ -1,46 +1,12 @@
-import { z } from "zod";
-import { classificationCall, continuation, mutation } from "../memory/classifications/classifications";
-import { pruneSessionRecallEventsInTx } from "../db/owner/helpers";
-import { withWritePrincipal } from "@signet/core";
-import type { DbAccessor, WriteDb } from "../db/owner/accessor";
+import type { RetentionPageResult, RetentionPhase } from "@signet/core-binding";
 import type { DbOwnerMaintenance } from "../db/maintenance/maintenance";
-import { startDependencyHistoryCompaction } from "../ontology/history/compaction";
 import { refreshQueryPlannerStatisticsThroughOwner } from "../db/maintenance/query-planner-statistics";
-
-async function writeTx<T>(accessor: DbAccessor, fn: (db: WriteDb) => T): Promise<T> {
-	const writer = accessor.withWriteTxAsync;
-	if (!writer) throw new Error("async write API is unavailable");
-	return writer(fn);
-}
-interface MemoryRow {
-	readonly id: unknown;
-	readonly type: unknown;
-	readonly category: unknown;
-	readonly content: unknown;
-	readonly confidence: unknown;
-	readonly importance: unknown;
-	readonly source_id: unknown;
-	readonly source_type: unknown;
-	readonly tags: unknown;
-	readonly who: unknown;
-	readonly why: unknown;
-	readonly project: unknown;
-	readonly content_hash: unknown;
-	readonly normalized_content: unknown;
-	readonly extraction_status: unknown;
-	readonly embedding_model: unknown;
-	readonly extraction_model: unknown;
-	readonly update_count: unknown;
-	readonly created_at: unknown;
-	readonly agent_id: unknown;
-	readonly [key: string]: unknown;
-}
-import { countChanges, syncVecDeleteByEmbeddingIds } from "../db/owner/helpers";
+import type { DbAccessor } from "../db/owner/accessor";
+import { getDbOwnerForAccessor } from "../db/owner/runtime";
+import { classificationCall, continuation, mutation } from "../memory/classifications/classifications";
+import { startDependencyHistoryCompaction } from "../ontology/history/compaction";
 import { logger } from "../runtime/logging/logger";
-import { isSystemPressureHigh } from "../telemetry/pressure/system-pressure";
-import { txDecrementEntityMentions } from "../ontology/graph/transactions";
-import { runWriteBatches } from "../db/maintenance/yielding-writes";
-import { txDeleteMemoryTemporalEdges } from "../recall/temporal/edges";
+import { awaitPressureClear, isSystemPressureHigh } from "../telemetry/pressure/system-pressure";
 
 export interface RetentionConfig {
 	readonly intervalMs: number;
@@ -106,179 +72,6 @@ const EMPTY_RETENTION_RESULT: RetentionSweepResult = {
 	sessionRecallEventsPurged: 0,
 };
 
-function purgeGraphLinks(db: WriteDb, cutoff: string, limit: number): number {
-	const expiredIds = db
-		.prepare(
-			`SELECT id FROM memories
-			 WHERE is_deleted = 1 AND deleted_at IS NOT NULL AND deleted_at < ?
-			 LIMIT ?`,
-		)
-		.all(cutoff, limit) as Array<{ id: string }>;
-
-	if (expiredIds.length === 0) return 0;
-
-	const placeholders = expiredIds.map(() => "?").join(", ");
-	const ids = expiredIds.map((r) => r.id);
-	const affectedEntities = db
-		.prepare(
-			`SELECT DISTINCT entity_id FROM memory_entity_mentions
-			 WHERE memory_id IN (${placeholders})`,
-		)
-		.all(...ids) as Array<{ entity_id: string }>;
-
-	const result = db
-		.prepare(
-			`DELETE FROM memory_entity_mentions
-			 WHERE memory_id IN (${placeholders})`,
-		)
-		.run(...ids);
-	txDecrementEntityMentions(db, { entityIds: affectedEntities.map((r) => r.entity_id) });
-	return countChanges(result);
-}
-
-function purgeEmbeddings(db: WriteDb, cutoff: string, limit: number): number {
-	const expiredIds = db
-		.prepare(
-			`SELECT id FROM memories
-			 WHERE is_deleted = 1 AND deleted_at IS NOT NULL AND deleted_at < ?
-			 LIMIT ?`,
-		)
-		.all(cutoff, limit) as Array<{ id: string }>;
-
-	if (expiredIds.length === 0) return 0;
-
-	const placeholders = expiredIds.map(() => "?").join(", ");
-	const ids = expiredIds.map((r) => r.id);
-	const embRows = db
-		.prepare(
-			`SELECT id FROM embeddings
-			 WHERE source_type = 'memory' AND source_id IN (${placeholders})`,
-		)
-		.all(...ids) as Array<{ id: string }>;
-	const vectorsDeleted = syncVecDeleteByEmbeddingIds(
-		db,
-		embRows.map((r) => r.id),
-	);
-	if (!vectorsDeleted) {
-		throw new Error("failed to reconcile vec_embeddings before retention purge");
-	}
-
-	const result = db
-		.prepare(
-			`DELETE FROM embeddings
-			 WHERE source_type = 'memory' AND source_id IN (${placeholders})`,
-		)
-		.run(...ids);
-	return countChanges(result);
-}
-export function archiveToCold(
-	db: WriteDb,
-	memoryIds: ReadonlyArray<string>,
-	reason: string,
-	coldSourceId?: string,
-): void {
-	if (memoryIds.length === 0) return;
-	const tableExists = db
-		.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'memories_cold'`)
-		.get();
-	if (!tableExists) {
-		logger.warn("retention", "memories_cold table missing — skipping archival (run migrations)", {
-			count: memoryIds.length,
-		});
-		return;
-	}
-
-	const placeholders = memoryIds.map(() => "?").join(", ");
-	const now = new Date().toISOString();
-	const rows = db.prepare(`SELECT * FROM memories WHERE id IN (${placeholders})`).all(...memoryIds) as MemoryRow[];
-	const stmt = db.prepare(`
-		INSERT INTO memories_cold (
-			archive_id, memory_id, type, category, content, confidence, importance,
-			source_id, source_type, tags, who, why, project,
-			content_hash, normalized_content, extraction_status,
-			embedding_model, extraction_model, update_count,
-			original_created_at, archived_at, archived_reason,
-			cold_source_id, agent_id, original_row_json, compartment_id, author_user_id, provenance_resolved
-		)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`);
-
-	for (const row of rows) {
-		stmt.run(
-			crypto.randomUUID(),
-			row.id,
-			row.type,
-			row.category,
-			row.content,
-			row.confidence,
-			row.importance,
-			row.source_id,
-			row.source_type,
-			row.tags,
-			row.who,
-			row.why,
-			row.project,
-			row.content_hash,
-			row.normalized_content,
-			row.extraction_status,
-			row.embedding_model,
-			row.extraction_model,
-			row.update_count,
-			row.created_at,
-			now,
-			reason,
-			coldSourceId ?? null,
-			z.string().min(1).parse(row.agent_id),
-			JSON.stringify(row),
-			z.number().int().positive().nullable().parse(row.compartment_id),
-			z.string().nullable().parse(row.author_user_id),
-			1,
-		);
-	}
-}
-
-function purgeTombstones(db: WriteDb, cutoff: string, limit: number): number {
-	const expiredIds = db
-		.prepare(
-			`SELECT id FROM memories
-			 WHERE is_deleted = 1 AND deleted_at IS NOT NULL AND deleted_at < ?
-			 LIMIT ?`,
-		)
-		.all(cutoff, limit) as Array<{ id: string }>;
-
-	if (expiredIds.length === 0) return 0;
-
-	const placeholders = expiredIds.map(() => "?").join(", ");
-	const ids = expiredIds.map((r) => r.id);
-	archiveToCold(db, ids, "retention_decay");
-	txDeleteMemoryTemporalEdges(db, ids);
-	db.prepare(`DELETE FROM memories WHERE id IN (${placeholders})`).run(...ids);
-
-	return expiredIds.length;
-}
-function purgeExpiredRows(
-	db: WriteDb,
-	table: string,
-	where: string,
-	cutoff: string,
-	limit: number,
-	allowMissingTable = false,
-): number {
-	try {
-		const deleted = db
-			.prepare(
-				`DELETE FROM ${table}
-				 WHERE id IN (SELECT id FROM ${table} WHERE ${where} LIMIT ?)
-				 RETURNING id`,
-			)
-			.all(cutoff, limit) as Array<{ id: string }>;
-		return deleted.length;
-	} catch (error) {
-		if (allowMissingTable && error instanceof Error && error.message.includes("no such table")) return 0;
-		throw error;
-	}
-}
-
 function clampNumber(value: number, fallback: number, min: number, max: number): number {
 	if (!Number.isFinite(value)) return fallback;
 	return Math.max(min, Math.min(max, Math.trunc(value)));
@@ -321,21 +114,15 @@ function normalizeRetentionConfig(cfg: RetentionConfig): RetentionConfig {
 	};
 }
 
-export function runRetentionSweepOnce(
-	...args: Parameters<typeof executeRetentionSweep>
-): ReturnType<typeof executeRetentionSweep> {
-	return withWritePrincipal(undefined, () => executeRetentionSweep(...args));
-}
-
-async function executeRetentionSweep(
+export async function runRetentionSweepOnce(
 	accessor: DbAccessor,
 	cfg: RetentionConfig = DEFAULT_RETENTION,
 	ownerMaintenance?: DbOwnerMaintenance,
 ): Promise<RetentionSweepResult> {
 	if (ownerMaintenance && !(await ownerMaintenance.queueIsHealthy())) return EMPTY_RETENTION_RESULT;
 	const normalizedCfg = normalizeRetentionConfig(cfg);
+	const owner = ownerMaintenance?.owner ?? (await getDbOwnerForAccessor(accessor));
 	if (ownerMaintenance) {
-		const owner = ownerMaintenance.owner;
 		const pending = await classificationCall(
 			mutation({ op: "recover", principal: { kind: "local" }, cursor: null }),
 			owner,
@@ -353,89 +140,70 @@ async function executeRetentionSweep(
 		}
 	}
 	const now = Date.now();
-	const tombstoneCutoff = new Date(now - normalizedCfg.tombstoneRetentionMs).toISOString();
-	const historyCutoff = new Date(now - normalizedCfg.historyRetentionMs).toISOString();
-	const completedJobCutoff = new Date(now - normalizedCfg.completedJobRetentionMs).toISOString();
-	const deadJobCutoff = new Date(now - normalizedCfg.deadJobRetentionMs).toISOString();
-	const { graphLinksPurged, embeddingsPurged, tombstonesPurged } = await writeTx(accessor, (db) => {
-		const graphLinks = purgeGraphLinks(db, tombstoneCutoff, normalizedCfg.batchLimit);
-		const embeddings = purgeEmbeddings(db, tombstoneCutoff, normalizedCfg.batchLimit);
-		const tombstones = purgeTombstones(db, tombstoneCutoff, normalizedCfg.batchLimit);
-		return { graphLinksPurged: graphLinks, embeddingsPurged: embeddings, tombstonesPurged: tombstones };
-	});
-	const telemetryCutoff = new Date(
-		now - (normalizedCfg.telemetryRetentionMs ?? 90 * 24 * 60 * 60 * 1000),
-	).toISOString();
-	const sessionRecallEventsPurged = await writeTx(accessor, (db) =>
-		pruneSessionRecallEventsInTx(db, telemetryCutoff, normalizedCfg.batchLimit),
-	);
-	const steps = [
+	const cutoff = (age: number) => new Date(now - age).toISOString();
+	const limit = normalizedCfg.batchLimit;
+	const retain = async (phase: RetentionPhase, cutoff: string): Promise<RetentionPageResult> => {
+		await awaitPressureClear();
+		const deadlineMs = 5000;
+		return owner.submit<RetentionPageResult>(
+			{
+				kind: "domain",
+				ownerKind: "agent_remove",
+				command: {
+					op: "memory.retentionPage",
+					payload: {
+						requestId: crypto.randomUUID(),
+						now: new Date(now).toISOString(),
+						deadlineMs,
+						actor: { kind: "scheduler" },
+						target: { kind: "workspace" },
+						input: { phase, cutoff, page: { limit, cursor: null } },
+					},
+				},
+			},
+			{ operation: "memory.retentionPage", lane: "maintenance", deadlineMs, estimatedWorkUnits: limit },
+		).result;
+	};
+	const tombstones = await retain("tombstones", cutoff(normalizedCfg.tombstoneRetentionMs));
+	const telemetryCutoff = cutoff(normalizedCfg.telemetryRetentionMs ?? 90 * 24 * 60 * 60 * 1000);
+	const telemetry = await owner.submit<readonly { readonly rowid: number }[]>(
 		{
-			table: "memory_history",
-			where: "created_at < ? AND event NOT IN ('supersede_detached','supersede_restored')",
-			cutoff: historyCutoff,
-			allowMissingTable: false,
+			kind: "query",
+			statement: {
+				sql: "DELETE FROM session_recall_events WHERE rowid IN (SELECT rowid FROM session_recall_events WHERE created_at < ? ORDER BY rowid LIMIT ?) RETURNING rowid",
+				params: [telemetryCutoff, limit],
+				result: "all",
+				readonly: false,
+			},
 		},
-		{
-			table: "memory_jobs",
-			where: "status = 'completed' AND completed_at IS NOT NULL AND completed_at < ?",
-			cutoff: completedJobCutoff,
-			allowMissingTable: false,
-		},
-		{
-			table: "memory_jobs",
-			where: "status = 'dead' AND failed_at IS NOT NULL AND failed_at < ?",
-			cutoff: deadJobCutoff,
-			allowMissingTable: false,
-		},
-		{
-			table: "transcript_capture_jobs",
-			where: "status = 'completed' AND completed_at IS NOT NULL AND completed_at < ?",
-			cutoff: completedJobCutoff,
-			allowMissingTable: true,
-		},
-		{
-			table: "transcript_capture_jobs",
-			where: "status IN ('dead', 'dropped') AND updated_at IS NOT NULL AND updated_at < ?",
-			cutoff: deadJobCutoff,
-			allowMissingTable: true,
-		},
-	] as const;
-	const postRetention = await runWriteBatches(
-		accessor,
-		steps,
-		(db, step) =>
-			purgeExpiredRows(db, step.table, step.where, step.cutoff, normalizedCfg.batchLimit, step.allowMissingTable),
-		{ label: "retention sweep", maxPerTx: 1 },
-	);
-	if (postRetention.error) throw new Error(postRetention.error);
-	const [
-		historyPurged,
-		completedJobsPurged,
-		deadJobsPurged,
-		completedTranscriptCaptureJobsPurged,
-		deadTranscriptCaptureJobsPurged,
-	] = postRetention.items;
+		{ operation: "retention.recall-telemetry", lane: "maintenance", deadlineMs: 5000, estimatedWorkUnits: limit },
+	).result;
+	const history = await retain("history", cutoff(normalizedCfg.historyRetentionMs));
+	const completedJobCutoff = cutoff(normalizedCfg.completedJobRetentionMs);
+	const deadJobCutoff = cutoff(normalizedCfg.deadJobRetentionMs);
+	const completedJobs = await retain("completed_jobs", completedJobCutoff);
+	const deadJobs = await retain("dead_jobs", deadJobCutoff);
+	const completedCaptures = await retain("completed_captures", completedJobCutoff);
+	const deadCaptures = await retain("dead_captures", deadJobCutoff);
 	if (ownerMaintenance) {
 		try {
-			await refreshQueryPlannerStatisticsThroughOwner(ownerMaintenance.owner);
+			await refreshQueryPlannerStatisticsThroughOwner(owner);
 		} catch (error) {
 			logger.warn("retention", "Query planner statistics refresh failed (non-fatal)", {
 				error: error instanceof Error ? error.message : String(error),
 			});
 		}
 	}
-
 	return {
-		sessionRecallEventsPurged,
-		graphLinksPurged,
-		embeddingsPurged,
-		tombstonesPurged,
-		historyPurged,
-		completedJobsPurged,
-		deadJobsPurged,
-		completedTranscriptCaptureJobsPurged,
-		deadTranscriptCaptureJobsPurged,
+		sessionRecallEventsPurged: telemetry.length,
+		graphLinksPurged: tombstones.graphLinksPurged ?? 0,
+		embeddingsPurged: tombstones.embeddingsPurged ?? 0,
+		tombstonesPurged: tombstones.progress.changed,
+		historyPurged: history.progress.changed,
+		completedJobsPurged: completedJobs.progress.changed,
+		deadJobsPurged: deadJobs.progress.changed,
+		completedTranscriptCaptureJobsPurged: completedCaptures.progress.changed,
+		deadTranscriptCaptureJobsPurged: deadCaptures.progress.changed,
 	};
 }
 
@@ -451,7 +219,6 @@ export function startRetentionWorker(
 	async function doSweep(): Promise<RetentionSweepResult> {
 		const result = await runRetentionSweepOnce(accessor, normalizedCfg, ownerMaintenance);
 		const total = retentionPurged(result);
-
 		if (total > 0) {
 			logger.info("retention", "Sweep completed", { ...result });
 		}
@@ -475,7 +242,6 @@ export function startRetentionWorker(
 				queueIsHealthy: ownerMaintenance.queueIsHealthy,
 			})
 		: null;
-
 	logger.info("retention", "Worker started", {
 		intervalMs: normalizedCfg.intervalMs,
 		tombstoneDays: Math.round(normalizedCfg.tombstoneRetentionMs / 86400000),

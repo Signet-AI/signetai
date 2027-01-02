@@ -7,7 +7,7 @@ import { join } from "node:path";
 import type { Hono } from "hono";
 import type { Permission, TokenRole, TokenScope } from "../../auth";
 import { bindPrincipalAccess } from "../../auth/agent-access";
-import { legacyPrincipal, localPrincipal } from "../../auth/principal";
+import { legacyAuthor, legacyPrincipal, localPrincipal } from "../../auth/principal";
 import { localTestReadScope } from "../../recall/scope/test-support/local-read-scope";
 
 let transcriptTextSql: typeof import("../../transcripts/store/transcript-reader").transcriptTextSql;
@@ -119,6 +119,98 @@ function readOne(sql: string, ...params: readonly unknown[]): Promise<Record<str
 function readAll(sql: string, ...params: readonly unknown[]): Promise<readonly Record<string, unknown>[]> {
 	return getDbAccessor().withReadDbAsync((db) => db.prepare(sql).all(...params));
 }
+
+it("denies project-bound retry of a projectless capture", async () => {
+	const jobId = "projectless-retry";
+	const now = new Date().toISOString();
+	await getDbAccessor().withWriteTxAsync((db) => {
+		db.prepare(`INSERT INTO transcript_capture_jobs (
+			id,agent_id,harness,session_id,session_key,transcript,status,attempts,max_attempts,error,captured_at,created_at,updated_at
+		) VALUES (?, 'agent-a','codex','projectless','projectless','evidence','dead',3,3,'processor refused',?,?,?)`).run(
+			jobId,
+			now,
+			now,
+			now,
+		);
+	});
+	const app = teamApp();
+	const retry = (scope: TokenScope, project?: null) =>
+		hook(
+			app,
+			`transcript-capture/${jobId}/retry-dead`,
+			{
+				agentId: "agent-a",
+				sessionKey: "projectless",
+				expectedReason: "processor refused",
+				project,
+			},
+			bearer("admin", { scope }),
+		);
+	try {
+		for (const project of [undefined, null]) {
+			expect((await retry({ project: "proj-a" }, project)).status).toBe(403);
+			expect(await readOne("SELECT status, attempts FROM transcript_capture_jobs WHERE id=?", jobId)).toEqual({
+				status: "dead",
+				attempts: 3,
+			});
+		}
+		expect((await retry({ agent: "agent-a" })).status).toBe(200);
+		expect(await readOne("SELECT status, attempts FROM transcript_capture_jobs WHERE id=?", jobId)).toEqual({
+			status: "pending",
+			attempts: 0,
+		});
+	} finally {
+		await getDbAccessor().withWriteTxAsync((db) => {
+			db.prepare("DELETE FROM transcript_capture_jobs WHERE id=? AND agent_id='agent-a'").run(jobId);
+		});
+	}
+});
+
+it("retries only a dead capture in the requested scope and with the exact reason", async () => {
+	const jobId = "operator-retry";
+	const now = new Date().toISOString();
+	await getDbAccessor().withWriteTxAsync((db) => {
+		db.prepare(`INSERT INTO transcript_capture_jobs (
+			id, agent_id, harness, project, session_id, session_key, transcript, source_identity,
+			status, attempts, max_attempts, error, captured_at, created_at, updated_at
+		) VALUES (?, 'agent-a', 'codex', 'proj-a', 'retry-session', 'retry-session', 'evidence', 'retry-source',
+			'dead', 3, 3, 'processor refused', ?, ?, ?)`).run(jobId, now, now, now);
+	});
+	const app = teamApp();
+	const retry = (expectedReason: string, project: string, headers: Record<string, string>) =>
+		hook(
+			app,
+			`transcript-capture/${jobId}/retry-dead`,
+			{
+				agentId: "agent-a",
+				sessionKey: "retry-session",
+				project,
+				expectedReason,
+			},
+			headers,
+		);
+	try {
+		const admin = bearer("admin", { scope: { agent: "agent-a", project: "proj-a" } });
+		expect((await retry("processor refused", "proj-a", bearer("agent"))).status).toBe(403);
+		expect((await retry("processor refused", "proj-b", admin)).status).toBe(403);
+		expect((await retry("processor refused ", "proj-a", admin)).status).toBe(409);
+		expect(await readOne("SELECT status, attempts FROM transcript_capture_jobs WHERE id = ?", jobId)).toEqual({
+			status: "dead",
+			attempts: 3,
+		});
+		const response = await retry("processor refused", "proj-a", admin);
+		expect(response.status).toBe(200);
+		expect(await response.json()).toEqual({ jobId, status: "pending", reason: null, nextAttemptAt: null });
+		expect(await readOne("SELECT status, attempts FROM transcript_capture_jobs WHERE id = ?", jobId)).toEqual({
+			status: "pending",
+			attempts: 0,
+		});
+	} finally {
+		await getDbAccessor().withWriteTxAsync((db) => {
+			db.prepare("DELETE FROM transcript_capture_jobs WHERE id = ? AND agent_id = 'agent-a'").run(jobId);
+		});
+	}
+});
 
 beforeAll(async () => {
 	agentsDir = mkdtempSync(join(tmpdir(), "signet-session-control-"));
@@ -507,7 +599,11 @@ describe("session control permissions in team mode", () => {
 					capturedAt: new Date().toISOString(),
 					sourceFormat: "live",
 					turns: [{ role: "user", content: "current generation" }],
-					projection: { author: { userId: null, credential: "system" }, transcript: "User: current generation" },
+					projection: {
+						author: { userId: null, credential: "local" },
+						principal: { kind: "local" },
+						transcript: "User: current generation",
+					},
 				},
 			}),
 		).toBe(true);
@@ -1397,11 +1493,18 @@ describe("session control permissions in team mode", () => {
 			defaultReadAgentId: "agent-a",
 			agents: [{ id: "agent-a", kind: "legacy", owner_user_id: null, owner_group_id: null, archived_at: null }],
 		});
+		await getDbAccessor().withWriteTxAsync((db) =>
+			db
+				.prepare(
+					"INSERT INTO api_keys(id,prefix,name,key_hash,created_at,legacy,agent_id,role) VALUES(?1,?1,?1,'hash','2026-01-01T00:00:00.000Z',1,'agent-a','agent')",
+				)
+				.run(principal.credential.id),
+		);
 		const app = new appFactory();
 		app.use("*", async (c, next) => {
 			c.set("principal", principal);
 			c.set("organization", true);
-			c.set("author", { userId: null, credential: "system" });
+			c.set("author", legacyAuthor(principal));
 			c.set("auth", { authenticated: true, claims });
 			await next();
 		});

@@ -29,7 +29,7 @@ async function seed(text: string, target = session): Promise<void> {
 }
 
 function release(job: Job): Promise<unknown> {
-	return rows.run("UPDATE transcript_capture_jobs SET status='processing' WHERE id=?", job.lease.id);
+	return rows.reclaim(job);
 }
 
 const work = {
@@ -93,7 +93,8 @@ for (const [name, { kind, text, commit, targets }] of Object.entries(work))
 						await release(job);
 						expect(await commit(job, before)).toBe("stored");
 					}
-					await expect(commit(job, before)).rejects.toThrow("lease was lost");
+					if (kind === "live") expect(await commit(job, before)).toBe("stored");
+					else await expect(commit(job, before)).rejects.toThrow("lease was lost");
 					expect(await rows.text(session)).toBe(complete);
 					expect(await rows.jobStatus(job)).toBe(kind === "live" ? undefined : "completed");
 					await rows.clean();
@@ -105,6 +106,33 @@ for (const [name, { kind, text, commit, targets }] of Object.entries(work))
 					).toEqual([{ turn_storage: 1, turn_staging: null, turn_canceled: 0, counted: 1 }]);
 				}, 60_000);
 
+for (const [size, turns] of [
+	["inline", pair],
+	["staged", large],
+] as const)
+	for (const storage of ["rows", "text"])
+		test(`a spent ${size} commit answers only the request it stored (${storage})`, async () => {
+			if (storage === "text")
+				await rows.run(
+					"INSERT INTO session_transcripts(agent_id,session_key,harness,created_at,updated_at,content) VALUES (?,?,'test','2020-01-01','2020-01-01','User: earlier')",
+					session.agentId,
+					session.sessionKey,
+				);
+			const job = await rows.addJob(session, "live");
+			expect(await rows.live(job, turns)).toBe("stored");
+			const stored = await rows.text(session);
+			await rows.restart();
+			expect(await rows.live(job, turns)).toBe("stored");
+			const changed = [...turns.slice(0, -1), { role: "assistant" as const, content: "another reply" }];
+			const conflict = { code: "REQUEST_ID_CONFLICT" };
+			await expect(rows.live(job, changed)).rejects.toMatchObject(conflict);
+			await expect(rows.live(job, turns, { answered: true })).rejects.toMatchObject(conflict);
+			await expect(rows.live(job, turns, { userId: "another" })).rejects.toMatchObject(conflict);
+			expect(await rows.text(session)).toBe(stored);
+			expect(await rows.live(await rows.addJob(session, "live"), changed)).toBe("stored");
+			expect(await rows.text(session)).toContain("another reply");
+		});
+
 test("a stage of a session that never published leaves no trace once its job is gone", async () => {
 	const job = await rows.addJob(session, "live");
 	rows.intercept(async (request) => {
@@ -115,7 +143,7 @@ test("a stage of a session that never published leaves no trace once its job is 
 	expect(await rows.head(session)).toBeUndefined();
 	await rows.clean();
 	expect((await rows.all("SELECT 1 FROM session_transcript_turns")).length).toBeGreaterThan(0);
-	await rows.run("DELETE FROM transcript_capture_jobs WHERE id=?", job.lease.id);
+	await rows.run("DELETE FROM transcript_capture_jobs WHERE id=?", job.grant.lease.jobId);
 	await rows.clean();
 	expect(await rows.all("SELECT 1 FROM session_transcripts UNION ALL SELECT 1 FROM session_transcript_turns")).toEqual(
 		[],
@@ -222,7 +250,7 @@ for (const [lost, sql] of [
 		rows.intercept(async (request) => {
 			if (!isPublish(request)) return;
 			rows.intercept(undefined);
-			await rows.run(`${sql} WHERE id=?`, job.lease.id);
+			await rows.run(`${sql} WHERE id=?`, job.grant.lease.jobId);
 		});
 		await expect(rows.snapshot(job, "User: earlier\nUser: late")).rejects.toThrow("lease was lost");
 		expect(await rows.text(session)).toBe("User: earlier");
@@ -286,7 +314,10 @@ test("a conversation over the size limit is refused and nothing is stored or cut
 
 test("two agents, a classified session and a relabel while staging keep text in its own scope", async () => {
 	const other = { ...session, agentId: "agent-b" };
+	const compartment = 42;
 	await rows.run("INSERT INTO classifications(id,name) VALUES('cls_hr','HR')");
+	await rows.run("INSERT INTO compartments(id,key) VALUES(?,'cls_hr')", compartment);
+	await rows.run("INSERT INTO compartment_members VALUES(?,'cls_hr')", compartment);
 	const label = (agentId: string) =>
 		rows.run(
 			"INSERT INTO classification_assignments(target_kind,target_id,agent_id,classification_id) VALUES('session','key',?,'cls_hr')",
@@ -299,7 +330,10 @@ test("two agents, a classified session and a relabel while staging keep text in 
 	await label("agent-b");
 	await Promise.all([
 		rows.live(await rows.addJob(session, "live"), [{ role: "user", content: "public" }, ...large]),
-		rows.live(await rows.addJob(other, "live"), [{ role: "user", content: "secret" }, ...large]),
+		rows.live(await rows.addJob(other, "live", undefined, compartment), [
+			{ role: "user", content: "secret" },
+			...large,
+		]),
 	]);
 	const rest = canonicalSessionText(large);
 	expect(await rows.text(session)).toBe(`User: public\n${rest}`);
@@ -308,18 +342,21 @@ test("two agents, a classified session and a relabel while staging keep text in 
 		{ agent_id: "agent-a", labels: null },
 		{ agent_id: "agent-b", labels: "cls_hr" },
 	]);
-	const [compartment] = await rows.all<{ id: number }>(
-		"SELECT compartment_id AS id FROM session_transcripts WHERE agent_id='agent-b'",
-	);
-	if (!compartment) throw new Error("Missing classified session");
 	let publishes = 0;
 	rows.intercept(async (request) => {
 		if (!isPublish(request) || ++publishes > 1) return;
 		await label("agent-a");
-		await rows.run("UPDATE session_transcripts SET compartment_id=? WHERE agent_id='agent-a'", compartment.id);
+		await rows.run("UPDATE session_transcripts SET compartment_id=? WHERE agent_id='agent-a'", compartment);
+		await rows.run(
+			"UPDATE transcript_capture_jobs SET compartment_id=?,status='pending',lease_token=NULL,lease_expires_at=NULL WHERE agent_id='agent-a'",
+			compartment,
+		);
 	});
-	const job = await rows.addJob(session, "snapshot");
-	expect(await rows.snapshot(job, `User: public\n${rest}\nUser: now classified`)).toBe("stored");
+	const text = `User: public\n${rest}\nUser: now classified`;
+	await expect(rows.snapshot(await rows.addJob(session, "snapshot"), text)).rejects.toThrow("lease was lost");
+	expect(publishes).toBe(1);
+	expect(await rows.text(session)).toBe(`User: public\n${rest}`);
+	expect(await rows.snapshot(await rows.addJob(session, "snapshot", undefined, compartment), text)).toBe("stored");
 	expect(publishes).toBe(2);
 	expect(await rows.text(session)).toBe(`User: public\n${rest}\nUser: now classified`);
 	expect(await rows.text(other)).toBe(`User: secret\n${rest}`);

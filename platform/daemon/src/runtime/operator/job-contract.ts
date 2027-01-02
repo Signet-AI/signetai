@@ -60,14 +60,6 @@ export type OperatorRequest =
 			readonly expectedOidc?: unknown;
 			readonly runtimeId?: string;
 	  }
-	| {
-			readonly op: "agent-purge";
-			readonly stage: "create" | "next" | "finish" | "fail" | "read";
-			readonly actor: OperatorActor;
-			readonly agentId?: string;
-			readonly jobId?: string;
-			readonly runtimeId: string;
-	  }
 	| { readonly op: "authorize-global"; readonly actor: OperatorActor; readonly runtimeId?: string }
 	| {
 			readonly op: "create";

@@ -1,4 +1,11 @@
-import { rethrowCoreIsolationError } from "../../auth/write-destination";
+import {
+	isAgentKnownFenced,
+	isAgentKnownFencedWithin,
+	isAgentWriteFenceError,
+	isAgentWriteFenced,
+} from "../../agents/identity/removal";
+import { classifyCoreIsolationError, rethrowCoreIsolationError } from "../../auth/write-destination";
+import { failure } from "../../auth/identity-middleware";
 import type { ReadScope } from "../../recall/scope/read-scope";
 import { readPendingResponse } from "../../db/integrity/read-pending";
 import { principalMessageReadScope } from "../../auth/message-read-scope";
@@ -88,7 +95,10 @@ import {
 	wasWokenSince,
 } from "../../agents/cross-agent/wake";
 import { getDbAccessor } from "../../db/owner/accessor";
-import { isDbOwnerUnavailable } from "../../db/owner/client";
+import { DbOwnerError, isDbOwnerUnavailable } from "../../db/owner/client";
+import { getDbOwnerForAccessor } from "../../db/owner/runtime";
+import { isolationPrincipal } from "../../auth/principal";
+import { z } from "zod";
 import { fetchEmbedding } from "../../inference/embeddings/fetch";
 import type { EmbeddingRole } from "../../embeddings/index/profile";
 import {
@@ -132,7 +142,7 @@ import {
 } from "../../runtime/logging/pipeline-operation";
 import { effectiveRecallLimit, recordRecallAttempt, recordRecallOutcome } from "../../telemetry/search/recall";
 import { respondInvalid, respondOutcome } from "../server/outcome";
-import { jsonBody } from "../server/request-body";
+import { JsonBodyError, jsonBody } from "../server/request-body";
 import { reportReadResult } from "../server/request-read";
 import { isNoiseSession, isTempProject } from "../../sessions/noise";
 import { advanceRecallContextEpochAsync } from "../../recall/context/session-recall-dedupe";
@@ -153,16 +163,15 @@ import {
 } from "../../sessions/tracker.js";
 import { updateTranscriptLifecycle } from "../../transcripts/store/lifecycle";
 import {
-	commitCompactionSummary,
-	readStoredSessionScopesAsync,
 	readTranscriptCaptureJobScopeAsync,
+	readStoredSessionScopesAsync,
 	storedSessionScopeKey,
 } from "../../transcripts/store/session-transcripts";
 import { ensureAgentRegistered } from "../../agents/identity/agent-id";
 import { reportSkillInvocation } from "../../transcripts/capture/skill-invocations";
 import { openBoundedSse } from "../server/sse-stream.js";
 import { validateTemporalTimeOptions } from "../../recall/temporal/recall";
-import { getTranscriptCaptureJobStatus } from "../../transcripts/capture/worker";
+import { getTranscriptCaptureJobStatus, retryDeadCaptureJob } from "../../transcripts/capture/worker";
 import { scheduleTranscriptSkillScan } from "../../transcripts/capture/skill-transcript-scan";
 import { normalizeSessionBoundaryReason } from "../../sessions/end-state";
 import { isRetryableWritePressure, transcriptCapturePressureReason } from "../../db/maintenance/write-pressure";
@@ -541,6 +550,7 @@ function registerSessionStart(app: Hono): void {
 			});
 			const scopedAgent = resolveScopedAgentId(c, requestedAgentId, "default");
 			if (scopedAgent.error) return c.json({ error: scopedAgent.error }, 403);
+			if (await isAgentKnownFenced(scopedAgent.agentId)) return c.json({ error: "agent_write_fenced" }, 409);
 			body.agentId = scopedAgent.agentId;
 
 			const startContext = await resolveHookContext(
@@ -657,6 +667,16 @@ let promptSubmitAdmission: PromptSubmitAdmission = createPromptSubmitAdmission(P
 export function __setPromptSubmitAdmissionForTests(admission: PromptSubmitAdmission | null): void {
 	promptSubmitAdmission = admission ?? createPromptSubmitAdmission(PROMPT_SUBMIT_MAX_IN_FLIGHT);
 }
+function captureScopeDenial(c: Context, error: string): Response {
+	return c.json({ error, ...(error === "agent_binding_conflict" ? { code: error } : {}) }, 403);
+}
+
+function hookRefusal(c: Context, error: unknown): Response | undefined {
+	if (isAgentWriteFenceError(error)) return c.json({ error: "agent_write_fenced" }, 409);
+	const denied = classifyCoreIsolationError(error);
+	return denied && failure(c, denied);
+}
+
 function registerUserPromptSubmit(app: Hono): void {
 	app.post("/api/hooks/user-prompt-submit", async (c) => {
 		if (isInternalCall(c)) {
@@ -678,7 +698,8 @@ function registerUserPromptSubmit(app: Hono): void {
 			const sessionKey = parseOptionalString(body.sessionKey);
 			const requestedAgentId = resolveAgentId({ agentId: parseOptionalString(body.agentId), sessionKey });
 			const scopedAgent = resolveScopedAgentId(c, requestedAgentId, "default");
-			if (scopedAgent.error) return c.json({ error: scopedAgent.error }, 403);
+			if (scopedAgent.error) return captureScopeDenial(c, scopedAgent.error);
+			if (await isAgentKnownFenced(scopedAgent.agentId)) return c.json({ error: "agent_write_fenced" }, 409);
 			const agentId = scopedAgent.agentId;
 			body.agentId = agentId;
 			const promptContext = await resolveHookContext(c, body.context, sessionKey, agentId);
@@ -802,6 +823,8 @@ function registerNotifications(app: Hono): void {
 			const requestedAgentId = resolveAgentId({ agentId: parseOptionalString(payload.agentId), sessionKey });
 			const scopedAgent = resolveScopedAgentId(c, requestedAgentId, "default");
 			if (scopedAgent.error) return c.json({ error: scopedAgent.error }, 403);
+			if (await isAgentKnownFencedWithin(scopedAgent.agentId, NOTIFICATION_FENCE_WAIT_MS))
+				return c.json({ error: "agent_write_fenced" }, 409);
 			const sessionError = await validateSessionControl(c, sessionKey, scopedAgent.agentId, {
 				context: "sessionKey",
 				project: parseOptionalString(payload.project),
@@ -884,6 +907,7 @@ function registerDirectMessageWake(app: Hono): void {
 			return c.json({ wake: false, reason: "bypassed", retryAfterMs: 300_000 });
 		}
 
+		if (await isAgentKnownFenced(scopedAgent.agentId)) return c.json({ error: "agent_write_fenced" }, 409);
 		const wakeContext = await resolveHookContext(c, payload.context, sessionKey, scopedAgent.agentId);
 		if (!wakeContext.ok) return wakeContext.response;
 		const touched = touchAgentPresence(sessionKey, scopedAgent.agentId, { context: wakeContext.patch, persistent });
@@ -965,6 +989,7 @@ function registerDirectMessageWakeRelease(app: Hono): void {
 		const sessionError = await validateSessionControl(c, sessionKey, scopedAgent.agentId, { context: "sessionKey" });
 		if (!sessionError.ok) return c.json({ error: sessionError.error }, 403);
 		try {
+			if (await isAgentKnownFenced(scopedAgent.agentId)) return c.json({ error: "agent_write_fenced" }, 409);
 			const released = await releaseDirectMessageWakes({ agentId: scopedAgent.agentId, sessionKey, messageIds });
 			return c.json({ released });
 		} catch (error) {
@@ -1014,8 +1039,9 @@ function registerStop(app: Hono): void {
 					resolveAgentId({ agentId: parseOptionalString(body.agentId), sessionKey }),
 					"default",
 				);
-				if (scope.error) return c.json({ error: scope.error }, 403);
+				if (scope.error) return captureScopeDenial(c, scope.error);
 				const agentId = scope.agentId;
+				if (await isAgentWriteFenced(agentId)) return c.json({ error: "agent_write_fenced" }, 409);
 				const project = await validateSessionControl(c, sessionKey, agentId, {
 					context: "sessionKey",
 					project: parseOptionalString(body.cwd),
@@ -1041,6 +1067,7 @@ function registerStop(app: Hono): void {
 				}
 
 				const stopped = await handleStop({
+					principal: c.get("principal"),
 					author: c.get("author"),
 					harness,
 					sessionKey,
@@ -1061,6 +1088,8 @@ function registerStop(app: Hono): void {
 						code: isDbOwnerUnavailable(e) ? String(e.code) : undefined,
 					});
 				}
+				const refusal = hookRefusal(c, e);
+				if (refusal) return refusal;
 				logger.error("hooks", "Stop hook failed", e as Error);
 				return c.json({ error: "Hook execution failed" }, 500);
 			}
@@ -1130,7 +1159,11 @@ function registerSessionEnd(app: Hono): void {
 			}
 
 			try {
-				const result = await handleSessionEnd({ ...body, author: c.get("author") }, workspaceRoots(), upload);
+				const result = await handleSessionEnd(
+					{ ...body, principal: c.get("principal"), author: c.get("author") },
+					workspaceRoots(),
+					upload,
+				);
 				if (upload?.boundary === "turn") return c.json(result);
 				const boundary = normalizeSessionBoundaryReason(body.reason);
 				if (transcriptPath && !upload && (!result.queued || boundary === null || boundary === "clear"))
@@ -1175,8 +1208,11 @@ function registerSessionEnd(app: Hono): void {
 					code: isDbOwnerUnavailable(e) ? String(e.code) : undefined,
 				});
 			}
+			if (isAgentWriteFenceError(e)) return c.json({ error: "agent_write_fenced" }, 409);
 			if (isHookUploadCallerError(e)) return hookUploadErrorResponse(c, e);
 			if (e instanceof RangeError || e instanceof HookUploadBadRequest) return c.json({ error: e.message }, 400);
+			const refusal = hookRefusal(c, e);
+			if (refusal) return refusal;
 			logger.error("hooks", "Session end hook failed", e as Error);
 			return c.json({ error: "Hook execution failed" }, 500);
 		}
@@ -1201,6 +1237,61 @@ function registerSessionEnd(app: Hono): void {
 		return c.json(job);
 	});
 }
+function registerCaptureRetry(app: Hono): void {
+	const sessionKey = z.string().refine((value) => value.trim().length > 0);
+	const text = sessionKey.max(4096);
+	const payload = z
+		.object({
+			agentId: text,
+			project: text.nullable().optional(),
+			sessionKey: sessionKey.nullable().optional(),
+			compartmentId: z.number().int().positive().nullable().optional(),
+			expectedReason: z.string().max(65536),
+		})
+		.strict();
+	app.post("/api/hooks/transcript-capture/:jobId/retry-dead", bodyLimit({ maxSize: 400_000 }), async (c) => {
+		const denied = await requirePermission("admin", authConfig)(c, () => Promise.resolve());
+		if (denied) return denied;
+		const principal = c.get("principal");
+		if (!principal) return c.json({ error: "Principal required" }, 403);
+		try {
+			const jobId = text.safeParse(c.req.param("jobId"));
+			const body = payload.safeParse(await jsonBody(c)<unknown>());
+			if (!jobId.success || !body.success) return c.json({ error: "Invalid capture retry request" }, 400);
+			const { agentId, project, sessionKey, compartmentId, expectedReason } = body.data;
+			const result = await retryDeadCaptureJob(
+				getDbAccessor(),
+				isolationPrincipal(principal),
+				{ agentId, project: project ?? null, sessionKey: sessionKey ?? null, compartmentId: compartmentId ?? null },
+				{ jobId: jobId.data, expectedReason },
+			);
+			return c.json(result);
+		} catch (error) {
+			if (error instanceof JsonBodyError) return c.json({ error: error.reason }, error.status);
+			if (isDbOwnerUnavailable(error)) return c.json({ error: "Capture retry unavailable", code: error.code }, 503);
+			if (!(error instanceof DbOwnerError)) throw error;
+			const code = String(error.code);
+			if (code === "not_found") return c.json({ error: "Capture job not found in this scope", code }, 404);
+			if (code === "AUTHORITY_CHANGED") return c.json({ error: "Capture retry precondition changed", code }, 409);
+			if (code === "INVALID_REQUEST") return c.json({ error: "Invalid capture retry request", code }, 400);
+			if (
+				[
+					"permission",
+					"agent_not_permitted",
+					"agent_binding_conflict",
+					"project_not_permitted",
+					"compartment_mismatch",
+					"classified_destination",
+					"principal_required",
+				].includes(code)
+			) {
+				return c.json({ error: "Capture retry not permitted", code }, 403);
+			}
+			throw error;
+		}
+	});
+}
+
 function registerSkillInvocation(app: Hono): void {
 	app.post("/api/hooks/skill-invocation", async (c) => {
 		if (isInternalCall(c)) {
@@ -1261,6 +1352,8 @@ function registerSkillInvocation(app: Hono): void {
 				return c.json({ error: "Agent is missing or archived", code: "AGENT_UNAVAILABLE" }, 409);
 			return c.json({ recorded: true });
 		} catch (e) {
+			const refusal = hookRefusal(c, e);
+			if (refusal) return refusal;
 			logger.error("hooks", "Skill invocation hook failed", e as Error);
 			return c.json({ error: "Hook execution failed" }, 500);
 		}
@@ -1343,6 +1436,8 @@ function registerCheckpointExtract(app: Hono): void {
 		} catch (e) {
 			if (isHookUploadCallerError(e)) return hookUploadErrorResponse(c, e);
 			if (e instanceof HookUploadBadRequest) return c.json({ error: e.message }, 400);
+			const refusal = hookRefusal(c, e);
+			if (refusal) return refusal;
 			logger.error("hooks", "Checkpoint extract hook failed", e as Error);
 			return c.json({ error: "Hook execution failed" }, 500);
 		}
@@ -1366,6 +1461,7 @@ function registerRemember(app: Hono): void {
 			const sessionKey = parseOptionalString(c.req.header("x-signet-session-key")) ?? body.sessionKey;
 			const scopedAgent = resolveScopedAgentId(c, parseOptionalString(body.agentId));
 			if (scopedAgent.error) return c.json({ error: scopedAgent.error }, 403);
+			if (await isAgentKnownFenced(scopedAgent.agentId)) return c.json({ error: "agent_write_fenced" }, 409);
 			body.agentId = scopedAgent.agentId;
 			const requestedProject = parseOptionalString(body.project);
 			for (const key of new Set([sessionKey, body.sessionKey])) {
@@ -1661,6 +1757,9 @@ function registerCompactionComplete(app: Hono): void {
 			if (!body.harness || !body.summary) {
 				return c.json({ error: "harness and summary are required" }, 400);
 			}
+			if (body.sessionKey != null && typeof body.sessionKey !== "string") {
+				return c.json({ error: "sessionKey must be a string" }, 400);
+			}
 			const capturedAt = parseOptionalString(body.capturedAt);
 			if (body.capturedAt !== undefined && (capturedAt === undefined || Number.isNaN(Date.parse(capturedAt)))) {
 				return c.json({ error: "capturedAt must be an ISO timestamp" }, 400);
@@ -1681,6 +1780,12 @@ function registerCompactionComplete(app: Hono): void {
 				project: parseOptionalString(body.project),
 			});
 			if (!compactionBinding.ok) return c.json({ error: compactionBinding.error }, 403);
+			const principal = c.get("principal");
+			if (!principal) return c.json({ error: "Principal required" }, 403);
+			const owner = await getDbOwnerForAccessor(getDbAccessor());
+			if (await isAgentWriteFenced(agentId)) return c.json({ error: "agent_write_fenced" }, 409);
+			const sessionRef = { sessionKey: body.sessionKey ?? "", agentId };
+			const stored = (await readStoredSessionScopesAsync([sessionRef])).get(storedSessionScopeKey(sessionRef));
 			const duplicate = claimAutomaticSessionOrSkip(
 				body.sessionKey,
 				runtimePath,
@@ -1702,11 +1807,8 @@ function registerCompactionComplete(app: Hono): void {
 			}
 
 			const now = new Date().toISOString();
-			const ref = { sessionKey: body.sessionKey ?? "", agentId };
-			const stored = (await readStoredSessionScopesAsync([ref])).get(storedSessionScopeKey(ref));
 			const cwd = parseOptionalString(body.cwd);
-			const requestedProject = stored?.project ?? compactionBinding.project;
-			const assignedProject = resolveWriteProject(c, requestedProject ?? undefined);
+			const assignedProject = resolveWriteProject(c, stored?.project ?? compactionBinding.project);
 			const unassigned = assignedProject.error === undefined && assignedProject.project.value === null;
 			const live = body.sessionKey ? getAgentPresenceForSessionAgent(body.sessionKey, agentId) : null;
 			const fallback = live?.project ?? (cwd && posix.normalize(cwd));
@@ -1726,17 +1828,29 @@ function registerCompactionComplete(app: Hono): void {
 			});
 			const summaryId = noise ? null : crypto.randomUUID();
 			if (summaryId) {
-				const admitted = await commitCompactionSummary(getDbAccessor(), {
-					author: c.get("author"),
-					agentId,
-					sessionKey: body.sessionKey ?? null,
-					harness: body.harness,
-					project: scopedProject.project,
-					summary,
-					summaryId,
-					now,
-					capturedAt,
-				});
+				const deadlineMs = 5_000;
+				const operation = "memory.commitCompaction";
+				const admitted = await owner.submit<boolean>(
+					{
+						kind: "domain",
+						ownerKind: "session_compaction_summary",
+						command: {
+							op: operation,
+							payload: {
+								requestId: summaryId,
+								now,
+								deadlineMs,
+								actor: { kind: "principal", principal: isolationPrincipal(principal) },
+								target: {
+									kind: "agent",
+									scope: { agentId, sessionKey: body.sessionKey ?? null, project, compartmentId: null },
+								},
+								input: { input: { author: c.get("author"), harness: body.harness, summary, summaryId, capturedAt } },
+							},
+						},
+					},
+					{ lane: "write", operation, deadlineMs },
+				).result;
 				if (!admitted)
 					return respondOutcome(
 						c,
@@ -1791,6 +1905,11 @@ function registerCompactionComplete(app: Hono): void {
 				dedupeDegraded: epoch.failedOpen === true,
 			});
 		} catch (e) {
+			if (e instanceof DbOwnerError && e.code === "INVALID_REQUEST") {
+				return c.json({ error: "Invalid compaction request", code: e.code }, 400);
+			}
+			const refusal = hookRefusal(c, e);
+			if (refusal) return refusal;
 			logger.error("hooks", "Compaction complete failed", e as Error);
 			return c.json({ error: "Failed to save summary" }, 500);
 		}
@@ -1898,6 +2017,7 @@ function registerCrossAgentPresence(app: Hono): void {
 			runtimePathRaw === "plugin" || runtimePathRaw === "legacy" ? runtimePathRaw : owned?.runtimePath;
 
 		const project = sessionError.project ?? owned?.project;
+		if (await isAgentKnownFenced(scopedAgent.agentId)) return c.json({ error: "agent_write_fenced" }, 409);
 		const presence = upsertAgentPresence({
 			sessionKey,
 			agentId: scopedAgent.agentId,
@@ -2141,6 +2261,7 @@ function registerCrossAgentMessages(app: Hono): void {
 			const message = await relayClaimedAcpMessage(attempt);
 			return c.json({ message });
 		} catch (error) {
+			if (isAgentWriteFenceError(error)) return c.json({ error: "agent_write_fenced" }, 409);
 			rethrowCoreIsolationError(error);
 			if (error instanceof AgentMessageNotFoundError) return c.json({ error: error.message }, 404);
 			const message = error instanceof Error ? error.message : String(error);
@@ -2251,6 +2372,7 @@ function registerCrossAgentMessages(app: Hono): void {
 				acpMetadata: acpRequest?.metadata,
 			});
 		} catch (error) {
+			if (isAgentWriteFenceError(error)) return c.json({ error: "agent_write_fenced" }, 409);
 			if (error instanceof AgentMessageCapacityError) {
 				return c.json({ error: error.message }, 429);
 			}
@@ -2267,6 +2389,7 @@ function registerCrossAgentMessages(app: Hono): void {
 				});
 				message = await relayClaimedAcpMessage(attempt);
 			} catch (error) {
+				if (isAgentWriteFenceError(error)) return c.json({ error: "agent_write_fenced" }, 409);
 				rethrowCoreIsolationError(error);
 				logger.error(
 					"hooks",
@@ -2521,6 +2644,8 @@ const SESSION_LIFECYCLE_HOOKS = [
 	"/api/hooks/compaction-complete",
 ] as const;
 
+const NOTIFICATION_FENCE_WAIT_MS = 500;
+
 export function registerHooksRoutes(app: Hono): void {
 	for (const path of ["/api/hooks/*", "/api/cross-agent", "/api/cross-agent/*"]) {
 		app.use(path, async (c, next) => {
@@ -2561,6 +2686,7 @@ export function registerHooksRoutes(app: Hono): void {
 	registerDirectMessageWakeRelease(app);
 	registerHookUploadRoutes(app);
 	registerSessionEnd(app);
+	registerCaptureRetry(app);
 	registerStop(app);
 	registerSkillInvocation(app);
 	registerCheckpointExtract(app);

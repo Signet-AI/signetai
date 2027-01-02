@@ -511,21 +511,27 @@ async function syncPath(path: string): Promise<void> {
 	}
 }
 
-function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+const localTranscriptLocks = new Map<string, EventTarget>();
+
+function waitForTranscriptLock(ms: number, signal?: AbortSignal, release?: EventTarget): Promise<void> {
 	return new Promise((resolve, reject) => {
-		if (signal?.aborted) {
-			reject(signal.reason);
-			return;
-		}
-		const abort = () => {
+		const cleanup = () => {
 			clearTimeout(timer);
+			release?.removeEventListener("release", wake);
+			signal?.removeEventListener("abort", abort);
+		};
+		const abort = () => {
+			cleanup();
 			reject(signal?.reason);
 		};
-		const timer = setTimeout(() => {
-			signal?.removeEventListener("abort", abort);
+		const wake = () => {
+			cleanup();
 			resolve();
-		}, ms);
+		};
+		const timer = setTimeout(wake, ms);
+		release?.addEventListener("release", wake, { once: true });
 		signal?.addEventListener("abort", abort, { once: true });
+		if (signal?.aborted) abort();
 	});
 }
 
@@ -581,7 +587,13 @@ async function acquireTranscriptFileLock(
 	const lockPath = `${path}.lock`;
 	const deadline = performance.now() + timeoutMs;
 	while (true) {
-		if (performance.now() >= deadline) throw new TranscriptLockTimeoutError();
+		const remaining = deadline - performance.now();
+		if (remaining <= 0) throw new TranscriptLockTimeoutError();
+		const local = localTranscriptLocks.get(lockPath);
+		if (local) {
+			await waitForTranscriptLock(remaining, signal, local);
+			continue;
+		}
 		const token = randomUUID();
 		try {
 			mkdirSync(lockPath);
@@ -591,6 +603,7 @@ async function acquireTranscriptFileLock(
 				"utf8",
 			);
 			if (lockOwnerToken(lockPath) !== token) continue;
+			localTranscriptLocks.set(lockPath, new EventTarget());
 			return { lockPath, token };
 		} catch (error) {
 			const code = error instanceof Error && "code" in error ? error.code : null;
@@ -601,7 +614,7 @@ async function acquireTranscriptFileLock(
 				rmSync(lockPath, { recursive: true, force: true });
 				continue;
 			}
-			await sleep(LOCK_POLL_MS, signal);
+			await waitForTranscriptLock(Math.min(remaining, LOCK_POLL_MS), signal);
 		}
 	}
 }
@@ -628,7 +641,13 @@ export async function withTranscriptFileLock<T>(
 	try {
 		return await write();
 	} finally {
-		releaseTranscriptFileLock(lock.lockPath, lock.token);
+		const local = localTranscriptLocks.get(lock.lockPath);
+		localTranscriptLocks.delete(lock.lockPath);
+		try {
+			releaseTranscriptFileLock(lock.lockPath, lock.token);
+		} finally {
+			local?.dispatchEvent(new Event("release"));
+		}
 	}
 }
 

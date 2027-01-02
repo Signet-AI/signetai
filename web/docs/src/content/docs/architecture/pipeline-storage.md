@@ -67,7 +67,7 @@ Vector search applies visibility and lifecycle filters before its candidate limi
 
 ## Database Schema
 
-The core opens the database in WAL mode on local filesystems and in rollback-journal mode on network filesystems. Migrations are numbered Rust files in `platform/core/crates/signet-core/src/migrations/`. They run in order and are recorded in `schema_migrations`. The latest migration is `v205_transcript_turn_rows.rs`, which adds storage for transcript turns. It does not move existing text; the daemon does that later in the background.
+The core opens the database in WAL mode on local filesystems and in rollback-journal mode on network filesystems. Migrations are numbered Rust files in `platform/core/crates/signet-core/src/migrations/`. They run in order and are recorded in `schema_migrations`. Each one commits atomically; after an interruption, restart repeats only the version that did not commit. The latest migration is `v206_domain_lifecycle.rs`, which adds durable job leases and agent purge progress. It keeps stored content and marks an older agent purge without a checkpoint `incomplete`; an administrator can purge that agent again. `v205_transcript_turn_rows.rs` adds storage for transcript turns. It does not move existing text; the daemon does that later in the background.
 
 A schema change needs a new numbered migration. A database normally skips versions it has recorded, so editing an existing migration does not deliver schema changes to existing workspaces. A pull request that touches a migration must fill in the template's migration notes. New SQL outside migrations belongs in the owner modules listed in `scripts/sql-owners.json`.
 

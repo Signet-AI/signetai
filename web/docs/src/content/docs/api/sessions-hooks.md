@@ -38,7 +38,9 @@ rules are under [Transcript paths](#transcript-paths).
 | `recall` | `remember` when it saves an aggregate |
 
 **Agent and session scope.** `agentId` selects the Signet agent. A failed
-agent, session, or project scope check returns `403`.
+agent, session, or project scope check returns `403`. A hook that would write
+for an archived or removed agent returns `409` with
+`error: "agent_write_fenced"`. Neither is worth retrying.
 
 **Unavailable daemon.** `session-start`, `stop`, and `session-end` return `503`
 with `Retry-After` when the daemon is too busy. Retry the same request. A `503`
@@ -114,6 +116,8 @@ block's shape.
 runtime path; `503` (see [Common rules](#common-rules)); `500` hook failure.
 
 ### POST /api/hooks/user-prompt-submit
+
+A legacy admin credential bound to an agent cannot call the hooks for another agent. Supply the bound `agentId` (or an agent-qualified session key); if the resolved target differs, the hook returns `403`, and the prompt and stop hooks add `code: "agent_binding_conflict"`. Nothing is read or recorded.
 
 Called on each user message. Records the prompt as transcript evidence and
 returns memory context only when the prompt names a known entity.
@@ -388,13 +392,42 @@ transcript content.
 ```
 
 `status` is `pending`, `processing`, `completed`, `failed` (will retry),
-`dead` (attempts exhausted), `quarantined`, `deferred`, or `dropped`. A
+`dead` (permanent failure or attempts exhausted), `quarantined`, `deferred`, or `dropped`. A
 quarantined capture was interrupted and is not retried automatically. An
 administrator can retry it with the queue `requeue` action and
 `tables: ["capture"]`.
 
+A temporary source-lock obstruction remains `pending` and retries after a
+stored delay without spending an extraction attempt. The delay survives a
+restart. Re-sending the same capture does not re-arm a dead job with an
+unknown or processing-time failure.
+
 Returns `404` when the job does not exist or the caller cannot read its
 session.
+
+### POST /api/hooks/transcript-capture/:jobId/retry-dead
+
+After fixing the cause, retry one dead transcript capture. Requires `admin` in
+that capture's scope. Send `agentId`, the exact `expectedReason` from the status
+receipt, and the capture's `project`, `sessionKey`, and `compartmentId` when
+set. Omitted scope fields match only rows where those fields are unset. Do not
+trim or otherwise change the reason, and do not send transcript content. A
+credential with a project scope, or an organization credential with a project
+list, cannot retry a capture that has no project.
+
+A `200` means the retry was committed, not that the transcript was captured:
+
+```json
+{ "jobId": "job-id", "status": "pending", "reason": null, "nextAttemptAt": null }
+```
+
+Use the status endpoint above to follow capture. `400` means invalid input,
+`403` means the caller lacks permission, `404` means no job matches the supplied
+scope, and `409` means the job is no longer dead, the failure reason changed,
+or the capture is fenced. `503` means the owner is unavailable; check status
+before retrying. This route does not retry quarantined captures. The CLI command
+`signet repair queue retry-dead-capture` and MCP tool `signet_capture_retry_dead`
+submit the same scoped request.
 
 ### POST /api/hooks/session-end/uploads
 
@@ -662,7 +695,7 @@ before compaction can then be recalled again.
 
 `harness` and `summary` are required. `capturedAt` is the summary's original
 ISO timestamp; malformed values return `400`. `agentId` and `cwd` are
-optional.
+optional. `sessionKey` is preserved as provided.
 
 **Response**
 
@@ -724,6 +757,10 @@ select the agent.
 
 `prompt` holds the rendered markdown; it is not a model prompt. `indexBlock`
 repeats the `## Temporal Index` block from `prompt`.
+
+Dreaming commits the head before replacing the generated `MEMORY.md` file.
+The read is scoped to the caller and does not expose uncommitted content or
+write the file when a publication is pending.
 
 ### POST /api/hooks/synthesis/complete
 
@@ -855,9 +892,9 @@ zero.
 - Harness source files and user backups are not touched. Hard purge does not
   securely erase SQLite free pages or storage media.
 
-**`pending`.** `{ "status": "pending", "pendingReason": "..." }` means the
-deletion has not finished. Retry the same request with the returned
-`generation` to resume. While the generation is unchanged, a retry after
+**`pending`.** HTTP `200` with `status: "pending"` means deletion has not
+finished. Retry the same request with the returned `generation` if present.
+While the generation is unchanged, a retry after
 completion returns the same receipt. An admin can retry a completed soft
 deletion with `purge=hard` to purge its eligible soft-deleted memories.
 

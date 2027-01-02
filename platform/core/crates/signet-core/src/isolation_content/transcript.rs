@@ -11,9 +11,7 @@ pub(super) struct TranscriptHead {
     revision: String,
 }
 
-pub(super) fn readable(head: &str) -> String {
-    format!("{head}.turn_storage IN (0,1)")
-}
+pub(super) use crate::transcript_sql::readable;
 
 pub(super) fn bytes(head: &str) -> String {
     format!(

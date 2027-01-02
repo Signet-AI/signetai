@@ -8,6 +8,7 @@ import { createProviderTracker, getDiagnostics, getDuplicateHealth } from "./dia
 import {
 	enqueueTranscriptCaptureJob,
 	getTranscriptCaptureStatus,
+	retryDeadCaptureJob,
 	runTranscriptCaptureOnce,
 	type TranscriptCaptureStatusSummary,
 } from "../../transcripts/capture/worker";
@@ -229,7 +230,7 @@ describe("transcript capture status projection (#1670)", () => {
 		expect(projected.oldestPendingAt).toBe((earliest as { oldest: string | null }).oldest);
 	});
 
-	it("revives dead jobs through the enqueue upsert without corrupting counters", async () => {
+	it("retries a dead capture by reason without corrupting counters", async () => {
 		const input = {
 			basePath: dir,
 			workspaceRoots: [dir],
@@ -251,7 +252,15 @@ describe("transcript capture status projection (#1670)", () => {
 			).run(id);
 		});
 		expect((await getTranscriptCaptureStatus(getDbAccessor(), "agent-a")).dead).toBe(1);
-		expect(await enqueueTranscriptCaptureJob(getDbAccessor(), input)).toBe(id);
+		if (!id) throw new Error("expected capture job");
+		expect(
+			await retryDeadCaptureJob(
+				getDbAccessor(),
+				{ kind: "local" },
+				{ agentId: input.agentId, sessionKey: input.sessionKey, project: input.project, compartmentId: null },
+				{ jobId: id, expectedReason: "gave up" },
+			),
+		).toMatchObject({ jobId: id, status: "pending" });
 		const revived = await getTranscriptCaptureStatus(getDbAccessor(), "agent-a");
 		expect(revived).toEqual(await legacyStatusOracle("agent-a"));
 		expect(revived).toMatchObject({ dead: 0, pending: 1, lastError: null });

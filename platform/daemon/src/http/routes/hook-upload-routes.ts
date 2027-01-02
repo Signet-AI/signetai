@@ -1,3 +1,4 @@
+import { isAgentWriteFenceError } from "../../agents/identity/removal";
 import { IdentityError } from "../../auth/organization-store";
 import { failure } from "../../auth/identity-middleware";
 import { classifyCoreIsolationError } from "../../auth/write-destination";
@@ -38,6 +39,7 @@ import {
 
 export function isHookUploadCallerError(error: unknown): boolean {
 	return (
+		isAgentWriteFenceError(error) ||
 		(error instanceof DbOwnerError &&
 			(error.code === "transcript_base_mismatch" ||
 				error.code === "session_closed" ||
@@ -64,6 +66,8 @@ export function captureUnavailableResponse(
 	return c.json({ ...body, retryable: true }, 503);
 }
 export function hookUploadErrorResponse(c: Context, error: unknown): Response {
+	if (isAgentWriteFenceError(error))
+		return c.json({ error: "agent_write_fenced", reason: "agent_write_fenced", retryable: false }, 409);
 	const denied = error instanceof IdentityError ? error : classifyCoreIsolationError(error);
 	if (denied) return failure(c, denied);
 	if (

@@ -53,7 +53,8 @@ beforeEach(async () => {
 	previousAgent = process.env.SIGNET_AGENT_ID;
 	process.env.SIGNET_PATH = root;
 	process.env.SIGNET_AGENT_ID = AGENT;
-	const dbPath = join(root, "test.db");
+	const dbPath = resolveWorkspaceLayout(root).database;
+	mkdirSync(dirname(dbPath), { recursive: true });
 	owner = createDbOwnerClient({ dbPath });
 	await owner.initialize(root);
 	initDbAccessorLite(

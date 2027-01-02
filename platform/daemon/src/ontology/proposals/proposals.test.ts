@@ -9,7 +9,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
 import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
-import { linkDerivedMemorySourcesInTx } from "../../memory/derived-memory-provenance";
+import { domainParentCall } from "@signet/core-binding";
+import type { WriteDb } from "../../db/owner/accessor";
 import { listEpistemicAssertions } from "../claims/assertions";
 import { getOntologyClaimEvidence } from "../claims/evidence";
 import { consolidateOntologyProposals } from "./consolidation";
@@ -34,10 +35,43 @@ import {
 } from "./proposals";
 import { registerOntologyRoutes } from "../../http/routes/ontology-routes";
 import { resolveTemporalRecall as scopedResolveTemporalRecall } from "../../recall/temporal/recall";
-import { txIngestEnvelope } from "../../memory/transactions";
+import { txIngestEnvelope } from "../../../test-support/memory-fixture";
 import { type LocalScopeHint, withLocalReadScope } from "../../recall/scope/test-support/local-read-scope";
 import type { TemporalRecallParams } from "../../recall/temporal/recall";
 import { WriteProject } from "../../memory/write-project";
+
+function linkDerivedMemorySourcesInTx(
+	db: WriteDb,
+	input: {
+		readonly derivedMemoryId: string;
+		readonly agentId: string;
+		readonly createdAt: string;
+		readonly sources: readonly { readonly sourceKind: "memory" | "ontology_claim"; readonly sourceId: string }[];
+	},
+): void {
+	domainParentCall(
+		db,
+		"lineage.link",
+		{
+			requestId: crypto.randomUUID(),
+			now: input.createdAt,
+			deadlineMs: 5_000,
+			actor: { kind: "principal", principal: { kind: "local" } },
+			target: {
+				kind: "agent",
+				scope: { agentId: input.agentId, project: null, sessionKey: null, compartmentId: null },
+			},
+		},
+		{
+			memoryId: input.derivedMemoryId,
+			premises: input.sources.map((source) => ({
+				kind: source.sourceKind === "memory" ? "memory" : "attribute",
+				id: source.sourceId,
+				sourcePath: null,
+			})),
+		},
+	);
+}
 
 type ScopedResolveTemporalRecallRest =
 	Parameters<typeof scopedResolveTemporalRecall> extends [unknown, ...infer Rest] ? Rest : never;
@@ -1310,7 +1344,7 @@ describe("ontology proposals", () => {
 					],
 				}),
 			),
-		).toThrow("authorized agent scope");
+		).toThrow("not_found");
 		expect(
 			getDbAccessor().withReadDb((db) => db.prepare("SELECT COUNT(*) AS count FROM derived_memory_sources").get()),
 		).toEqual({ count: 0 });
@@ -1716,12 +1750,8 @@ describe("ontology proposals", () => {
 				}),
 			);
 
-		expect(() => link("missing-attribute")).toThrow(
-			"Derived memory provenance semantic premise is not in the authorized agent scope: missing-attribute",
-		);
-		expect(() => link("foreign-attribute")).toThrow(
-			"Derived memory provenance semantic premise is not in the authorized agent scope: foreign-attribute",
-		);
+		expect(() => link("missing-attribute")).toThrow("not_found");
+		expect(() => link("foreign-attribute")).toThrow("not_found");
 	});
 
 	it("rejects a deduped claim apply whose evidence source disappeared after creation", async () => {
@@ -5007,7 +5037,7 @@ describe("ontology proposals", () => {
 			return getDbAccessor().withReadDb((db) =>
 				db
 					.prepare(
-						`SELECT facet, start_at, end_at, metadata_json FROM temporal_edges
+						`SELECT facet, start_at, end_at, metadata_json, provenance_json FROM temporal_edges
 						 WHERE subject_type = 'memory' AND subject_id = ? ORDER BY facet`,
 					)
 					.all(memoryId),
@@ -5042,7 +5072,13 @@ describe("ontology proposals", () => {
 				start_at: "2023-03-19T00:00:00.000Z",
 				end_at: "2023-03-19T23:59:59.999Z",
 			});
-			expect(JSON.parse(String(edges[0]?.metadata_json))).toMatchObject({ attributeId: id, precision: "day" });
+			expect(JSON.parse(String(edges[0]?.metadata_json))).toEqual({
+				attributeId: id,
+				precision: "day",
+				proposalId: applied.proposal.id,
+				sourceId: null,
+			});
+			expect(JSON.parse(String(edges[0]?.provenance_json))).toEqual({ source: "dreaming.claim.occurred" });
 
 			const versions = await listClaimVersions(getDbAccessor(), {
 				agentId: "default",

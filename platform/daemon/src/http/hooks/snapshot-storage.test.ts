@@ -7,11 +7,12 @@ import { join } from "node:path";
 import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { readHookUploadTranscript } from "../../transcripts/capture/hook-uploads";
 import {
-	detachHookUploadSessionBatchInTx,
-	purgeHookUploadSessionBatchInTx,
-	transitionTranscriptCaptureInTx,
-	enqueueTranscriptCaptureInTx,
-} from "../../transcripts/capture/owner";
+	dbOwnerCaptureTransition,
+	dbOwnerEnqueueTranscriptCapture,
+	getDbOwnerForAccessor,
+} from "../../db/owner/runtime";
+import type { CaptureLease } from "@signet/core-binding";
+import { detachHookUploadSessionBatchInTx, purgeHookUploadSessionBatchInTx } from "../../transcripts/capture/owner";
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 
@@ -20,6 +21,8 @@ test("pending and failed hook snapshots retain each byte once until canonical co
 	try {
 		await initTestDbAccessor(join(directory, "data/signet.db"), { agentsDir: directory });
 		const accessor = getDbAccessor();
+		const owner = await getDbOwnerForAccessor(accessor);
+		const options = { operation: "capture.fixture", deadlineMs: 5_000 };
 		let base = "";
 		let id = "";
 		let jobId: string | null = null;
@@ -36,7 +39,7 @@ test("pending and failed hook snapshots retain each byte once until canonical co
 				sessionKey: "pending-session",
 			};
 			const at = new Date().toISOString();
-			jobId = await accessor.withWriteTxAsync((db) => {
+			await accessor.withWriteTxAsync((db) => {
 				db.prepare(
 					"INSERT INTO hook_transcript_uploads (id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,boundary,base_offset,base_sha256,upload_size,upload_offset,storage_state,reserved_bytes) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'sealed',?)",
 				).run(
@@ -61,8 +64,13 @@ test("pending and failed hook snapshots retain each byte once until canonical co
 				db.prepare(
 					"INSERT INTO hook_transcript_chunks (agent_id,file_id,generation,byte_offset,checksum,content) VALUES (?,?,0,0,?,?)",
 				).run(upload.agentId, id, hash(delta), Buffer.from(delta));
-				return enqueueTranscriptCaptureInTx(db, {
+			});
+			jobId = await dbOwnerEnqueueTranscriptCapture(
+				owner,
+				{
 					input: {
+						basePath: directory,
+						workspaceRoots: [directory],
 						agentId: upload.agentId,
 						harness: upload.harness,
 						sessionKey: upload.sessionKey,
@@ -76,12 +84,12 @@ test("pending and failed hook snapshots retain each byte once until canonical co
 					source: { path: `signet-upload:${id}`, sizeBytes: Buffer.byteLength(delta), mtimeMs: 0 },
 					sourceIdentity: "pending-hook-session",
 					sourceSha256: hash(delta),
-					stored: null,
 					id: crypto.randomUUID(),
 					createdAt: at,
 					maxAttempts: 3,
-				});
-			});
+				},
+				options,
+			);
 			base += delta;
 			const storage = await accessor.withReadDbAsync((db) =>
 				db.prepare("SELECT SUM(length(content)) AS bytes FROM hook_transcript_chunks").get(),
@@ -90,43 +98,62 @@ test("pending and failed hook snapshots retain each byte once until canonical co
 		}
 		if (!jobId) throw new Error("Capture was not admitted");
 		const captureId = jobId;
-		await accessor.withWriteTxAsync((db) => {
-			const generation = db
-				.prepare(
-					"SELECT source_sha256,source_size_bytes,source_mtime_ms,lifecycle_token FROM transcript_capture_jobs WHERE id = ?",
-				)
-				.get(captureId);
-			if (
-				!generation ||
-				typeof generation.source_sha256 !== "string" ||
-				typeof generation.source_size_bytes !== "number" ||
-				typeof generation.source_mtime_ms !== "number" ||
-				typeof generation.lifecycle_token !== "string"
-			)
-				throw new Error("Missing capture generation");
-			db.prepare("UPDATE transcript_capture_jobs SET status = 'processing' WHERE id = ?").run(captureId);
-			transitionTranscriptCaptureInTx(db, {
-				action: "fail",
-				job: {
-					id: captureId,
-					lifecycleToken: generation.lifecycle_token,
-					agentId: "agent-a",
-					sourceSha256: generation.source_sha256,
-					sourceSizeBytes: generation.source_size_bytes,
-					sourceMtimeMs: generation.source_mtime_ms,
+		const token = crypto.randomUUID();
+		const at = new Date().toISOString();
+		const grant = await owner.submit<CaptureLease | null>(
+			{
+				kind: "domain",
+				ownerKind: "transcript_capture_transition",
+				command: {
+					op: "capture.lease",
+					payload: {
+						requestId: token,
+						now: at,
+						deadlineMs: 5_000,
+						actor: { kind: "scheduler" },
+						target: { kind: "workspace" },
+						input: { lease: { token, expiresAt: new Date(Date.now() + 60_000).toISOString() } },
+					},
 				},
-				at: new Date().toISOString(),
-				terminal: true,
-				error: "fixture canonical commit failed",
-			});
-		});
+			},
+			{ ...options, lane: "write" },
+		).result;
+		if (!grant || grant.lease.jobId !== captureId) throw new Error("Missing fixture lease");
+		await owner.submit<number>(
+			{
+				kind: "domain",
+				ownerKind: "transcript_capture_transition",
+				command: {
+					op: "capture.fail",
+					payload: {
+						requestId: `fail-${token}`,
+						now: at,
+						deadlineMs: 5_000,
+						actor: {
+							kind: "continuation",
+							continuation: {
+								kind: "capture",
+								lease: grant.lease,
+								source: grant.source,
+								lifecycleToken: grant.lifecycleToken,
+							},
+						},
+						target: { kind: "agent", scope: grant.scope },
+						input: { terminal: true, error: "fixture canonical commit failed" },
+					},
+				},
+			},
+			{ ...options, lane: "write" },
+		).result;
 		expect(
 			await accessor.withReadDbAsync((db) =>
 				db.prepare("SELECT SUM(length(content)) AS bytes FROM hook_transcript_chunks").get(),
 			),
 		).toEqual({ bytes: Buffer.byteLength(base) });
-		await accessor.withWriteTxAsync((db) =>
-			transitionTranscriptCaptureInTx(db, { action: "settle", idleBefore: new Date(Date.now() + 1000).toISOString() }),
+		await dbOwnerCaptureTransition(
+			owner,
+			{ action: "settle", idleBefore: new Date(Date.now() + 1000).toISOString() },
+			options,
 		);
 		expect(
 			await accessor.withReadDbAsync((db) => db.prepare("SELECT reserved_bytes FROM source_import_capacity").get()),

@@ -1,11 +1,10 @@
+import { isAgentWriteFenceError } from "../../agents/identity/removal";
 import { rethrowCoreIsolationError } from "../../auth/write-destination";
 import { registerPublicReadResponse } from "../../recall/scope/public-response";
 import { resolveKnowledgeReadScope } from "./read-scope";
 import type { Context, Hono } from "hono";
 import { requirePermission } from "../../auth";
 import { getDbAccessor } from "../../db/owner/accessor";
-import { audienceSubjectFromPrincipal, resolveReadScope } from "../../recall/scope/read-scope";
-import type { Principal } from "../../auth/principal";
 import { listEntityAliases } from "../../ontology/graph/knowledge-graph";
 import { getInferenceProviderOrNull } from "../../inference/router/llm";
 import { graphWriteCaps, loadMemoryConfig } from "../../config/memory-config";
@@ -108,6 +107,7 @@ async function readJsonRecord(c: Context): Promise<Record<string, unknown>> {
 }
 
 function statusForError(err: unknown): 400 | 403 | 404 | 409 | 500 {
+	if (isAgentWriteFenceError(err)) return 409;
 	if (err instanceof OntologyProposalError) return err.status;
 	if (err instanceof OntologyClaimEvidenceError) return err.status;
 	if (err instanceof OntologyClaimTraceError) return err.status;

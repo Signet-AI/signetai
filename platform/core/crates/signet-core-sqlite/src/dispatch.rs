@@ -48,6 +48,7 @@ impl From<Error> for WireError {
             Error::AuthorityChanged => "AUTHORITY_CHANGED",
             Error::Isolation(code) => code.code(),
             Error::Conflict(_) => "CONFLICT",
+            Error::TranscriptStageRequired => "TRANSCRIPT_STAGE_REQUIRED",
             Error::Invalid(_) => "INVALID_REQUEST",
             Error::Unsupported(_) => "UNSUPPORTED",
             Error::Deadline => "DEADLINE",
@@ -196,6 +197,14 @@ pub const OPERATIONS: &[Operation] = &[
         mutating: true,
     },
     Operation {
+        name: "recovery.agentPurgeCheckpoints",
+        mutating: false,
+    },
+    Operation {
+        name: "recovery.agentPurgeRetryPlan",
+        mutating: false,
+    },
+    Operation {
         name: "telemetry.cliEnqueue",
         mutating: true,
     },
@@ -326,6 +335,9 @@ fn request_fingerprint(op: &str, payload: &serde_json::Value) -> Result<String> 
     let mut identity = payload.clone();
     if let Some(fields) = identity.as_object_mut() {
         fields.remove("now");
+        if signet_core::domain_contract::DomainOperation::from_name(op).is_some() {
+            fields.remove("deadlineMs");
+        }
     }
     let encoded = rmp_serde::to_vec_named(&identity).map_err(|e| Error::Invalid(e.to_string()))?;
     let mut hash = Sha256::new();
@@ -370,6 +382,26 @@ pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
         if let Err(error) = instance.admit_import_call(&envelope.op) {
             abort_on_error = false;
             return Err(error);
+        }
+        if let Some(operation) =
+            signet_core::domain_contract::DomainOperation::from_name(&envelope.op)
+        {
+            use signet_core::domain_contract::DomainRequest;
+            let payload = rmpv::ext::from_value::<serde_json::Value>(envelope.payload)
+                .map_err(|error| Error::Invalid(error.to_string()))?;
+            let fingerprint = if operation.mutating() {
+                request_fingerprint(&envelope.op, &payload)?
+            } else {
+                String::new()
+            };
+            let request =
+                DomainRequest::decode(operation, payload, envelope.request_id.as_deref())?;
+            return crate::helpers::value(instance.domain_call(
+                &request,
+                &fingerprint,
+                envelope.admission.as_ref(),
+            )?)
+            .map(CallOutput::Value);
         }
         if let Some(operation) =
             signet_core::isolation_contract::IsolationOperation::from_name(&envelope.op)
@@ -441,6 +473,17 @@ pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
                         .iter()
                         .map(|name| serde_json::json!({"name":name,"mutating":true})),
                 );
+                operations.extend(
+                    signet_core::domain_contract::registrations()
+                        .filter(|registration| registration.enabled())
+                        .map(|registration| {
+                            serde_json::json!({
+                                "name": registration.operation.name(),
+                                "mutating": registration.operation.mutating(),
+                                "ownerKind": registration.owner_kind,
+                            })
+                        }),
+                );
                 operations.push(serde_json::json!({"name":"compartments.vector_admission_state","mutating":false}));
                 operations.extend(signet_core::offline_store::OPERATIONS.iter().map(|(name,mutating)| serde_json::json!({"name":format!("offline_store.{name}"),"mutating":mutating})));
                 Ok(serde_json::Value::Array(operations))
@@ -483,6 +526,8 @@ pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
                     | "integrity.fullCheck"
                     | "integrity.telemetryRepair"
                     | "recovery.startupStep"
+                    | "recovery.agentPurgeCheckpoints"
+                    | "recovery.agentPurgeRetryPlan"
                     | "telemetry.cliEnqueue"
                     | "telemetry.cliClaim"
                     | "telemetry.cliFinish"

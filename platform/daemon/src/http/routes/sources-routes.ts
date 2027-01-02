@@ -1,3 +1,4 @@
+import { isolationPrincipal } from "../../auth/principal";
 import type { SourceChunkHealthRow } from "@signet/core-binding";
 import { readPointerMiddleware } from "../../recall/scope/pointers";
 import {
@@ -31,7 +32,7 @@ import type { Context, Hono } from "hono";
 import { resolveDaemonAgentId } from "../../agents/identity/agent-id";
 import { type Permission, requirePermission } from "../../auth";
 import { getPeerAddress } from "../../auth/middleware";
-import { type dbOwnerQuery, dbOwnerSourceEvidenceEligibility } from "../../db/owner/runtime";
+import { dbOwnerSourceEvidenceEligibility } from "../../db/owner/runtime";
 import { type ImportExtractionOutcome, readImportedSourceOutcome } from "../../sources/lifecycle/imported-outcome";
 import { logger } from "../../runtime/logging/logger";
 import {
@@ -770,8 +771,11 @@ export function registerSourcesRoutes(app: Hono, deps: RegisterSourcesRoutesDeps
 		const sourceAgentId = writeScope.identity.agentId;
 		if (source.kind === "import" && source.providerSettings?.agentId !== sourceAgentId)
 			return c.json({ error: "Source not found" }, 404);
+		const principal = c.get("principal");
+		if (!principal || principal.allowedProjects !== null) return c.json({ error: "permission" }, 403);
 		const removal = await removeConfiguredSource({
 			source,
+			principal: isolationPrincipal(principal),
 			agentId: sourceAgentId,
 			agentsDir,
 			runs,

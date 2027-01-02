@@ -11,6 +11,7 @@ import {
 	recordEvidenceCitationsInTx,
 	tableExists,
 } from "../../../db/owner/helpers";
+import { escapeLike } from "../../../db/owner/sql-utils";
 import { requireDependencyReason } from "../../../ontology/history/history";
 import { reconcileOntologyContradictionsInTx } from "../../../ontology/contradictions/state";
 import { purgeAttributeMemoryProjectionsInTx } from "../../lifecycle/semantic-memory-projection";
@@ -396,11 +397,11 @@ function resolveWikiLinkPath(
 				    AND source_root = ?
 				    AND source_kind = ?
 				    AND entity_type = 'source_document'
-				    AND (source_path = ? OR source_path LIKE ?)
+				    AND (source_path = ? OR source_path LIKE ? ESCAPE '\\')
 				  ORDER BY CASE WHEN source_path = ? THEN 0 ELSE 1 END, source_path ASC
 				  LIMIT 1`,
 			)
-			.get(agentId, sourceId, root, OBSIDIAN_SOURCE_KIND, targetPath, `%/${targetPath}`, targetPath) as
+			.get(agentId, sourceId, root, OBSIDIAN_SOURCE_KIND, targetPath, `%/${escapeLike(targetPath)}`, targetPath) as
 			| { sourcePath?: string }
 			| undefined;
 		if (row?.sourcePath) {

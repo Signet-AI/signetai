@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { addImportedSource, loadSourcesConfig } from "@signet/core";
+import { dirname, join } from "node:path";
+import { addImportedSource, loadSourcesConfig, resolveWorkspaceLayout } from "@signet/core";
 import { closeDbAccessor, initDbAccessorLite } from "../../db/owner/accessor";
 import { createDbOwnerClient, type DbOwnerClient } from "../../db/owner/client";
 import {
@@ -31,7 +31,8 @@ beforeEach(async () => {
 	previousAgent = process.env.SIGNET_AGENT_ID;
 	process.env.SIGNET_PATH = root;
 	process.env.SIGNET_AGENT_ID = scope.agentId;
-	const dbPath = join(root, "test.db");
+	const dbPath = resolveWorkspaceLayout(root).database;
+	mkdirSync(dirname(dbPath), { recursive: true });
 	owner = createDbOwnerClient({ dbPath });
 	await owner.initialize(root);
 	initDbAccessorLite(

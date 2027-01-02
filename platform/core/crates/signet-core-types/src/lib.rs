@@ -46,7 +46,42 @@ fn register<T: TS + JsonSchema>(output: &mut Output) {
 include!(concat!(env!("OUT_DIR"), "/registrations.rs"));
 
 pub fn write(directory: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    let output = generated();
+    let mut output = generated();
+    let types = Config::default().with_large_int("number");
+    use signet_core::domain_contract::{DomainOperation, registrations};
+    let mut records = BTreeMap::new();
+    for entry in registrations() {
+        let name = entry.operation.name();
+        assert!(
+            records.insert(name, entry).is_none(),
+            "Duplicate registration for {name}"
+        );
+    }
+    assert_eq!(
+        records.len(),
+        DomainOperation::ALL.len(),
+        "Missing domain registration"
+    );
+    let record_type =
+        |name: &str,
+         field: fn(&signet_core::domain_contract::DomainRegistration, &Config) -> String| {
+            let fields = records
+                .iter()
+                .map(|(op, entry)| format!("readonly {op:?}: {};", field(entry, &types)))
+                .collect::<Vec<_>>()
+                .join(" ");
+            format!("export type {name} = {{ {fields} }};")
+        };
+    output.declarations.insert(
+        "DomainOpOwnerKinds".into(),
+        record_type("DomainOpOwnerKinds", |entry, _| {
+            format!("{:?}", entry.owner_kind)
+        }),
+    );
+    output.declarations.insert(
+        "DomainResponses".into(),
+        record_type("DomainResponses", |entry, cfg| (entry.response_type)(cfg)),
+    );
     fs::create_dir_all(directory)?;
     fs::write(
         directory.join("index.ts"),

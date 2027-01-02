@@ -74,6 +74,51 @@ export function registerRepairQueueCommands(program: Command, deps: RepairQueueD
 		});
 
 	queue
+		.command("retry-dead-capture <jobId>")
+		.description("Retry one dead transcript capture after fixing the cause")
+		.requiredOption("--agent <id>", "capture agent ID")
+		.requiredOption("--expected-reason <text>", "exact stored capture failure reason")
+		.option("--project <project>", "capture project; omit only if none")
+		.option("--session <key>", "capture session key; omit only if none")
+		.option("--compartment <id>", "capture compartment ID; omit only if none", Number)
+		.action(
+			async (
+				jobId: string,
+				options: {
+					readonly agent: string;
+					readonly expectedReason: string;
+					readonly project?: string;
+					readonly session?: string;
+					readonly compartment?: number;
+				},
+			) => {
+				if (
+					options.compartment !== undefined &&
+					(!Number.isSafeInteger(options.compartment) || options.compartment <= 0)
+				) {
+					program.error("error: --compartment requires a positive integer");
+				}
+				const result = await deps.apiCall(
+					"POST",
+					`/api/hooks/transcript-capture/${encodeURIComponent(jobId)}/retry-dead`,
+					{
+						agentId: options.agent,
+						expectedReason: options.expectedReason,
+						...(options.project === undefined ? {} : { project: options.project }),
+						...(options.session === undefined ? {} : { sessionKey: options.session }),
+						...(options.compartment === undefined ? {} : { compartmentId: options.compartment }),
+					},
+				);
+				if (!result.ok) {
+					console.error(JSON.stringify(result.data));
+					process.exitCode = 1;
+					return;
+				}
+				console.log(JSON.stringify(result.data));
+			},
+		);
+
+	queue
 		.command("cancel")
 		.description("Cancel obsolete dead/completed jobs (audit-preserving). Default: dry-run.")
 		.option("--ids <list>", "comma-separated ids")

@@ -330,7 +330,10 @@ export async function verifyApiKey(token: string): Promise<AuthResult> {
 		return { authenticated: false, claims: null, error: "api key expired", verifiedKeyId: row.id };
 	}
 	const role = normalizeRole(current.role);
-	const scope = safeJsonObject(current.scope_json);
+	const stored = safeJsonObject(current.scope_json);
+	if (current.agent_id && stored.agent && current.agent_id !== stored.agent)
+		return { authenticated: false, claims: null, error: "api key names two agents", verifiedKeyId: row.id };
+	const scope = current.agent_id ? { ...stored, agent: current.agent_id } : stored;
 	const iat = Math.floor(new Date(current.created_at).getTime() / 1000);
 	const exp = current.expires_at ? Math.floor(new Date(current.expires_at).getTime() / 1000) : 2 ** 31 - 1;
 	const permissions = normalizePermissions(safeStringArray(current.permissions_json), []);

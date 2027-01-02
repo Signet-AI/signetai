@@ -40,6 +40,10 @@ impl RepairTurn {
         self.remaining() > 0 && (self.used == 0 || !self.expired())
     }
 
+    pub(crate) fn spend(&mut self, rows: i64) {
+        self.used += rows;
+    }
+
     pub(crate) fn take(&mut self) -> bool {
         if !self.has_work() {
             return false;
@@ -386,6 +390,37 @@ pub fn run_authorized_write<R: Serialize + DeserializeOwned>(
     authorize: impl FnOnce(&mut Tx<'_>) -> Result<()>,
     f: impl FnOnce(&mut Tx<'_>) -> Result<R>,
 ) -> Result<R> {
+    run_permitted_write(
+        conn,
+        epoch,
+        request_id,
+        op,
+        fingerprint,
+        now,
+        authorize,
+        |_, (), result| Ok(result),
+        |tx, ()| f(tx).map(WriteResult::Reply),
+    )
+}
+
+pub enum WriteResult<R> {
+    Reply(R),
+    Separate { reply: R, receipt: R },
+    Unrecorded(R),
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn run_permitted_write<A, R: Serialize + DeserializeOwned>(
+    conn: &mut dyn Connection,
+    epoch: u64,
+    request_id: Option<&str>,
+    op: &str,
+    fingerprint: &str,
+    now: &str,
+    authorize: impl FnOnce(&mut Tx<'_>) -> Result<A>,
+    replay: impl FnOnce(&mut Tx<'_>, A, R) -> Result<R>,
+    f: impl FnOnce(&mut Tx<'_>, A) -> Result<WriteResult<R>>,
+) -> Result<R> {
     if op.is_empty() || request_id.is_some_and(str::is_empty) {
         return Err(Error::Invalid(
             "operation and request id must not be empty".into(),
@@ -400,7 +435,7 @@ pub fn run_authorized_write<R: Serialize + DeserializeOwned>(
     };
     transaction(conn, mode, |conn| {
         crate::ordering::check_epoch(conn, epoch)?;
-        authorize(&mut Tx {
+        let permit = authorize(&mut Tx {
             conn,
             validity: None,
         })?;
@@ -426,23 +461,91 @@ pub fn run_authorized_write<R: Serialize + DeserializeOwned>(
                 &cutoff,
             )?
         {
-            return Ok(result);
+            return replay(
+                &mut Tx {
+                    conn,
+                    validity: None,
+                },
+                permit,
+                result,
+            );
         }
-        let result = f(&mut Tx {
-            conn,
-            validity: None,
-        })?;
+        let result = f(
+            &mut Tx {
+                conn,
+                validity: None,
+            },
+            permit,
+        )?;
+        let (reply, receipt) = match result {
+            WriteResult::Reply(reply) => (reply, None),
+            WriteResult::Separate { reply, receipt } => (reply, Some(receipt)),
+            WriteResult::Unrecorded(reply) => return Ok(reply),
+        };
         if let Some(id) = request_id {
-            let encoded =
-                rmp_serde::to_vec_named(&result).map_err(|e| Error::Invalid(e.to_string()))?;
             let epoch = i64::try_from(epoch).map_err(|e| Error::Invalid(e.to_string()))?;
-            conn.execute(
-                "INSERT INTO core_request_results(request_id, op, fingerprint, result, epoch, committed_at) VALUES(?, ?, ?, ?, ?, ?)",
-                Params::Positional(&[Value::from(id), Value::from(op), Value::from(fingerprint), Value::Blob(encoded), Value::Integer(epoch), Value::from(now.as_str())]),
+            store_reply(
+                &mut Tx {
+                    conn,
+                    validity: None,
+                },
+                id,
+                op,
+                fingerprint,
+                epoch,
+                &now,
+                receipt.as_ref().unwrap_or(&reply),
             )?;
         }
-        Ok(result)
+        Ok(reply)
     })
+}
+
+impl Tx<'_> {
+    pub(crate) fn kept_reply<R: DeserializeOwned>(
+        &mut self,
+        id: &str,
+        op: &str,
+        fingerprint: &str,
+        now: &str,
+    ) -> Result<Option<R>> {
+        let (_, cutoff) = receipt_window(now)?;
+        recorded(self, id, op, fingerprint, &cutoff)
+    }
+
+    pub(crate) fn keep_reply<R: Serialize>(
+        &mut self,
+        id: &str,
+        op: &str,
+        fingerprint: &str,
+        now: &str,
+        reply: &R,
+    ) -> Result<()> {
+        let (now, _) = receipt_window(now)?;
+        let epoch = self
+            .query("SELECT epoch FROM core_owner WHERE id=1", Params::None)?
+            .first("epoch")
+            .and_then(Value::as_i64)
+            .ok_or(Error::AuthorityChanged)?;
+        store_reply(self, id, op, fingerprint, epoch, &now, reply)
+    }
+}
+
+fn store_reply<R: Serialize>(
+    tx: &mut Tx<'_>,
+    id: &str,
+    op: &str,
+    fingerprint: &str,
+    epoch: i64,
+    now: &str,
+    reply: &R,
+) -> Result<()> {
+    let encoded = rmp_serde::to_vec_named(reply).map_err(|e| Error::Invalid(e.to_string()))?;
+    tx.execute(
+        "INSERT INTO core_request_results(request_id, op, fingerprint, result, epoch, committed_at) VALUES(?, ?, ?, ?, ?, ?)",
+        Params::Positional(&[id.into(), op.into(), fingerprint.into(), Value::Blob(encoded), epoch.into(), now.into()]),
+    )?;
+    Ok(())
 }
 
 fn receipt_window(now: &str) -> Result<(String, String)> {

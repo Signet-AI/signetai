@@ -22,6 +22,7 @@ const statuses = new Map<string, IdentityError["status"]>([
 	["classification_pending", 503],
 	["classification_failed", 503],
 	["AUTHORITY_CHANGED", 409],
+	["REQUEST_ID_CONFLICT", 409],
 ]);
 
 export function classifyCoreIsolationError(error: unknown): IdentityError | undefined {
@@ -32,6 +33,11 @@ export function classifyCoreIsolationError(error: unknown): IdentityError | unde
 
 export function rethrowCoreIsolationError(error: unknown): void {
 	if (classifyCoreIsolationError(error)) throw error;
+}
+
+export function isCredentialRefusal(error: unknown): boolean {
+	const status = classifyCoreIsolationError(error)?.status;
+	return status === 401 || status === 403;
 }
 
 export async function admitWriteDestination(

@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { purgeAndRemoveAgent } from "../../agents/identity/purge";
 import { LOCAL_AUTHOR } from "../../auth/audit-owner";
+import { localPrincipal } from "../../auth/principal";
 import { DEFAULT_PIPELINE_V2 } from "../../config/memory-config";
 import {
 	closeRegisteredDbOwnerMaintenance,
@@ -8,12 +10,7 @@ import {
 } from "../../db/maintenance/maintenance";
 import { closeDbAccessor, getDbAccessor, initDbAccessorLite } from "../../db/owner/accessor";
 import type { DbOwnerRequest } from "../../db/owner/protocol";
-import {
-	dbOwnerAgentRemove,
-	dbOwnerCleanTurnRows,
-	dbOwnerConvertTranscript,
-	dbOwnerForgetDeletedWords,
-} from "../../db/owner/runtime";
+import { dbOwnerCleanTurnRows, dbOwnerConvertTranscript, dbOwnerForgetDeletedWords } from "../../db/owner/runtime";
 import { logger } from "../../runtime/logging/logger";
 import { createProviderTracker } from "../../telemetry/diagnostics/diagnostics";
 import { startMaintenanceWorker } from "../../workers/maintenance";
@@ -23,7 +20,7 @@ import { buildCompletedTranscriptCommit } from "../import/commit";
 import { TURN_INDEX_TABLES, variedTurns, wordInTable } from "./__tests__/varied-text";
 import { getTranscriptHealthReport } from "./health";
 import { canonicalSessionText, type TranscriptTurn } from "./jsonl";
-import { countDeletionFailures } from "./deletion-failures";
+import { reportDeletionFailures } from "./deletion-failures";
 import { deleteSessionTranscript } from "./lifecycle";
 import { purgeSessionTranscript } from "./purge";
 import { resumeSessionTranscriptDeletions } from "./session-transcripts";
@@ -150,7 +147,13 @@ test.each(["clear", "stage", "page", "publish"])(
 	async (op) => {
 		const target = session("s");
 		await seed(target, long);
-		const input = { basePath: rows.root, ...target, hard: false, changedBy: "test" };
+		const input = {
+			basePath: rows.root,
+			...target,
+			hard: false,
+			changedBy: "test",
+			principal: { kind: "local" } as const,
+		};
 		let started = false;
 		rows.intercept(async (request) => {
 			if (started || !isConversion(request, op)) return;
@@ -440,10 +443,7 @@ test("an agent purge removes its index entries and keeps those of another agent 
 	expect(before.index).toBe(600);
 	expect((await left()).index).toBe(600);
 	openAccessor();
-	const removal = { agentId: "agent-a", mode: "purge", changedBy: "test", changedAt: "2020" } as const;
-	expect(
-		await dbOwnerAgentRemove(removal, { operation: "test.agent-purge", lane: "write", deadlineMs: 30_000 }),
-	).toMatchObject({ status: "removed" });
+	expect(await purgeAndRemoveAgent(localPrincipal(), "agent-a")).toMatchObject({ status: "removed" });
 	expect(await left()).toEqual(NOTHING);
 	expect(await kept()).toEqual(before);
 }, 60_000);
@@ -458,21 +458,88 @@ test("an index that cannot be cleaned keeps the purge pending with its reason un
 		"CREATE TRIGGER broken_index BEFORE DELETE ON fts_shard_members BEGIN SELECT RAISE(ABORT,'index is broken'); END",
 	);
 	openAccessor();
-	const input = { ...target, hard: false, changedBy: "test" };
+	const input = { ...target, hard: false, changedBy: "test", principal: { kind: "local" } as const };
 	expect(await deleteSessionTranscript(input)).toMatchObject({
 		status: "pending",
 		pendingReason: expect.stringContaining("index is broken"),
 	});
 	expect((await left()).members).toBe(2);
 	expect(await rows.text(target)).toBeUndefined();
-	expect(await purgeSessionTranscript({ ...target, changedBy: "test" }, Date.now() + 60_000)).toBe(false);
+	expect(
+		await purgeSessionTranscript(
+			{ ...target, changedBy: "test", principal: { kind: "local" } as const },
+			Date.now() + 60_000,
+		),
+	).toBe(false);
 	await resumeSessionTranscriptDeletions(getDbAccessor(), ["", ""]);
-	expect(countDeletionFailures("agent-a")).toBe(1);
+	expect(reportDeletionFailures("agent-a").cannotResume).toBe(1);
 	await rows.run("DROP TRIGGER broken_index");
 	await resumeSessionTranscriptDeletions(getDbAccessor(), ["", ""]);
-	expect(countDeletionFailures("agent-a")).toBe(0);
+	expect(reportDeletionFailures("agent-a").cannotResume).toBe(0);
 	expect(await deleteSessionTranscript(input)).toMatchObject({ status: "complete" });
 	expect(await left()).toEqual(NOTHING);
+}, 90_000);
+
+test("a scoped deletion started without a recorded requester resumes on its stored authority", async () => {
+	const target = session("s");
+	const peer = session("s", "agent-b");
+	const read = "$.request.readScope";
+	for (const one of [target, peer]) {
+		await seed(one, "User: one\nAssistant: two");
+		expect(await convert()).toBe("converted");
+	}
+	await rows.run("UPDATE session_transcripts SET project='alpha' WHERE agent_id='agent-a' AND session_key='s'");
+	await rows.run(`INSERT INTO memories(id,agent_id,content,type,project,source_type,source_id,created_at,updated_at) VALUES
+		('included','agent-a','in scope','fact','alpha','transcript','s','2020','2020'),
+		('excluded','agent-a','out of scope','fact','beta','transcript','s','2020','2020')`);
+	const input = {
+		...target,
+		project: "alpha",
+		hard: true,
+		changedBy: "user:audra",
+		principal: { kind: "local" } as const,
+	};
+	expect(
+		await rows.owner.submit(
+			{ kind: "session_transcript_delete", input: { ...input, basePath: rows.root } },
+			{ operation: "test.delete", lane: "write", deadlineMs: 10_000 },
+		).result,
+	).toMatchObject({ status: "pending" });
+	await rows.run(
+		"UPDATE session_transcript_deletions SET counts=json_set(json_remove(counts,'$.request.principal'),?,json(?))",
+		read,
+		JSON.stringify({ reach: { kind: "own", agentId: "agent-a" }, projects: ["alpha"], compartments: [] }),
+	);
+	openAccessor();
+	const pending = () =>
+		rows.all(
+			"SELECT phase,json_extract(counts,'$.request.principal.kind') AS requester FROM session_transcript_deletions",
+		);
+	const before = await pending();
+	expect(before).toEqual([{ phase: expect.not.stringMatching("complete"), requester: null }]);
+	const deletionHealth = async (agentId: string) =>
+		(await getTranscriptHealthReport(getDbAccessor(), rows.root, agentId)).deletions;
+	expect(await deletionHealth("agent-a")).toEqual({ pending: true, cannotResume: 0, failures: [] });
+	expect(await deletionHealth("agent-b")).toEqual({ pending: false, cannotResume: 0, failures: [] });
+
+	const refused = {
+		kind: "legacy",
+		credential: { kind: "token", id: "reader" },
+		role: "readonly",
+		permissions: ["recall"],
+		boundAgentId: "agent-a",
+		allowedProjects: null,
+	} as const;
+	await expect(deleteSessionTranscript({ ...input, principal: refused })).rejects.toThrow("permission");
+	expect(await pending()).toEqual(before);
+
+	for (let pass = 0; pass < 2; pass++) await resumeSessionTranscriptDeletions(getDbAccessor(), ["", ""]);
+	expect(await pending()).toEqual([{ phase: "complete", requester: null }]);
+	expect(await deletionHealth("agent-a")).toEqual({ pending: false, cannotResume: 0, failures: [] });
+	expect(await rows.text(target)).toBeUndefined();
+	expect(await rows.all("SELECT id FROM memories ORDER BY id")).toEqual([{ id: "excluded" }]);
+	expect(await rows.all("SELECT agent_id FROM session_transcripts")).toEqual([{ agent_id: "agent-b" }]);
+	expect(await rows.text(peer)).toBe("User: one\nAssistant: two");
 }, 90_000);
 
 const lease = { jobId: "import", generation: 0, leaseToken: "lease", sourceId: "source", agentId: "agent-a" };
@@ -590,7 +657,12 @@ test("a purge finishes a converted session that needs more steps than it may be 
 	);
 	expect(await convert()).toBe("converted");
 	openAccessor();
-	expect(await purgeSessionTranscript({ ...target, changedBy: "test" }, Date.now() + 30_000)).toBe(true);
+	expect(
+		await purgeSessionTranscript(
+			{ ...target, changedBy: "test", principal: { kind: "local" } as const },
+			Date.now() + 30_000,
+		),
+	).toBe(true);
 	expect(await rows.all("SELECT 1 FROM session_transcripts UNION ALL SELECT 1 FROM session_transcript_turns")).toEqual(
 		[],
 	);
@@ -658,7 +730,13 @@ test("after a restart with an open conversion, import stage, first capture stage
 		"stopped before publishing",
 	);
 	rows.intercept(undefined);
-	const input = { basePath: rows.root, ...deleting, hard: false, changedBy: "test" };
+	const input = {
+		basePath: rows.root,
+		...deleting,
+		hard: false,
+		changedBy: "test",
+		principal: { kind: "local" } as const,
+	};
 	const admitted = await rows.owner.submit(
 		{ kind: "session_transcript_delete", input },
 		{ operation: "test.delete", lane: "write", deadlineMs: 10_000 },
@@ -718,7 +796,7 @@ test("after a restart with an open conversion, import stage, first capture stage
 	]);
 	expect(await importText(commit)).toMatchObject([{ outcome: "imported" }]);
 	expect((await rows.head(imported))?.turnCount).toBe(40);
-	await rows.run("UPDATE transcript_capture_jobs SET status='processing' WHERE id=?", job.lease.id);
+	await rows.reclaim(job);
 	expect(await rows.live(job, turns)).toBe("stored");
 	expect(await rows.text(capturing)).toBe(canonicalSessionText(turns));
 }, 120_000);

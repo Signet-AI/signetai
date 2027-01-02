@@ -456,8 +456,8 @@ embeddings for it. Source files are not modified.
 | Status | `removal` | Meaning |
 |--------|-----------|---------|
 | `200` | `removed` | The source and its data are gone. |
-| `200` | `cleanup_pending` | The daemon is finishing cleanup in the background. |
-| `202` | `pending` | A cleanup step failed. The daemon retries until the removal finishes, also after a restart. |
+| `200` | `cleanup_pending` | The daemon is finishing cleanup in the background. The response includes `cleanupPending: true`. |
+| `202` | `pending` | A cleanup step failed. The response includes `pending: true`. The daemon retries until the removal finishes, also after a restart. |
 
 `GET /api/sources` leaves the source out from the start. To retry a `pending`
 removal at once, send the same `DELETE` again; `404` means the removal has

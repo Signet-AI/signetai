@@ -4,12 +4,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	coreCall,
+	domainCall,
 	isolationCall,
 	open,
 	type CoreHandle,
 	type IsolationPrincipal,
 	type ReaderInput,
 } from "@signet/core-binding";
+
+import { unwiredDomain } from "./domain-registry-fixture";
 
 const now = "2026-12-19T12:00:00.000Z";
 const later = "2027-06-01T00:00:00.000Z";
@@ -158,6 +161,66 @@ const token: LegacyPrincipal = legacy("forged", {
 	permissions: ["remember", "recall", "admin"],
 });
 const host: IsolationPrincipal = { kind: "hostOperator", uid: 1000, username: "op" };
+
+test("domain reads admit only a target within the current binding and requested reach", () => {
+	const { handle } = workspace(true);
+	const bound = keyUser("u1", "k-ub", { boundAgentId: "agent-a", allowedProjects: ["p1"] });
+	const admin = user("boss", "s-boss", {
+		role: "admin",
+		compliance: true,
+		permissions: ["recall", "admin"],
+	});
+	const all: ReaderInput["requestedReach"] = { kind: "all" };
+	const ownAgent: ReaderInput["requestedReach"] = { kind: "own", agentId: "agent-a" };
+	const invoke = (principal: IsolationPrincipal, requestedReach: ReaderInput["requestedReach"], agentId: string) =>
+		domainCall(handle, "head.read", {
+			reader: { principal, requestedReach, now, projects: ["p1"] },
+			target: { agentId, project: "p1", compartmentId: null, sessionKey: null },
+			input: { revision: null, passId: null },
+		});
+	const denied = (call: () => unknown, code: string) => expect(call).toThrow(expect.objectContaining({ code }));
+	denied(() => invoke(bound, ownAgent, "org-agent"), "agent_binding_conflict");
+	denied(() => invoke({ kind: "local" }, ownAgent, "agent-b"), "agent_not_permitted");
+	if (unwiredDomain(handle, "head.read")) {
+		denied(() => invoke(bound, ownAgent, "agent-a"), "UNSUPPORTED");
+		denied(() => invoke({ kind: "local" }, all, "agent-b"), "UNSUPPORTED");
+		denied(() => invoke(admin, all, "org-other"), "UNSUPPORTED");
+	}
+});
+
+test.each([
+	[999999, "session-a", "session-a", "compartment_mismatch"],
+	[101, "session-a", "session-a", "compartment_mismatch"],
+	[100, "session-b", "session-a", "permission"],
+	[100, "session-a", null, "permission"],
+] as const)(
+	"domain reads reject target compartment %s and session %s outside reader session %s",
+	(compartmentId, sessionKey, readerSession, denied) => {
+		const { handle, exec } = workspace(false);
+		exec("INSERT INTO compartments(id,key) VALUES (100,'allowed'),(101,'excluded')");
+		const invoke = (targetCompartment: number, targetSession: string, session: string | null, compartments: number[]) =>
+			domainCall(handle, "head.read", {
+				reader: {
+					principal: { kind: "local" },
+					requestedReach: { kind: "own", agentId: "agent-a" },
+					now,
+					projects: null,
+					sessionKey: session,
+					restrictions: { compartments },
+				},
+				target: { agentId: "agent-a", project: null, compartmentId: targetCompartment, sessionKey: targetSession },
+				input: {},
+			});
+		expect(() => invoke(compartmentId, sessionKey, readerSession, [100, 999999])).toThrow(
+			expect.objectContaining({ code: denied }),
+		);
+		if (unwiredDomain(handle, "head.read")) {
+			expect(() => invoke(100, "session-a", "session-a", [100])).toThrow(
+				expect.objectContaining({ code: "UNSUPPORTED" }),
+			);
+		}
+	},
+);
 
 function code(run: () => unknown): string {
 	try {
@@ -318,6 +381,35 @@ describe("F5: a user API key's stored binding and projects bound the principal",
 		expect(
 			code(() => read(db, own(keyUser("u1", "k-ub", { boundAgentId: "agent-a", allowedProjects: ["p2"] }), "agent-a"))),
 		).toBe("unauthorized");
+	});
+});
+
+describe("a legacy API key's stored row outside an organization", () => {
+	test.each([
+		'{"agent":"agent-a","user":5}',
+		'{"agent":"agent-a","user":{"id":"u1"}}',
+		'{"agent":"agent-a","project":5}',
+		'{"agent":["agent-a"],"user":"u1"}',
+		"[]",
+		"not json",
+	])("scope %s does not refuse the key", (scope) => {
+		const { db, handle, exec } = workspace(false);
+		exec("UPDATE api_keys SET scope_json=? WHERE id='k-legacy'", scope);
+		const principal = legacy("k-legacy", { boundAgentId: "agent-a" });
+		expect(code(() => writeAs(handle, principal, "agent-a"))).toBe("ok");
+		expect(code(() => read(db, own(principal, "agent-a")))).toBe("ok");
+		expect(code(() => writeAs(handle, principal, "agent-b"))).toBe("agent_binding_conflict");
+	});
+	test("an omitted agent claim narrows to the stored agent", () => {
+		const { db, handle, exec } = workspace(false);
+		exec("UPDATE api_keys SET agent_id='agent-a' WHERE id='k-legacy'");
+		expect(code(() => writeAs(handle, legacy("k-legacy"), "agent-a"))).toBe("ok");
+		expect(code(() => read(db, own(legacy("k-legacy"), "agent-a")))).toBe("ok");
+		expect(code(() => writeAs(handle, legacy("k-legacy"), "agent-b"))).toBe("agent_binding_conflict");
+		expect(code(() => read(db, own(legacy("k-legacy"), "agent-b")))).toBe("agent_binding_conflict");
+		expect(code(() => writeAs(handle, legacy("k-legacy", { boundAgentId: "agent-b" }), "agent-b"))).toBe(
+			"unauthorized",
+		);
 	});
 });
 

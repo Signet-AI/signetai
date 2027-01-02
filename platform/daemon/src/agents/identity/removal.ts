@@ -1,231 +1,204 @@
-import { purgeFtsAgentPartitionsInTx } from "@signet/core";
-import type { WriteDb } from "../../db/owner/accessor";
-import { dbOwnerQuery, ownerStatement } from "../../db/owner/runtime";
-import { purgeSessionTranscript } from "../../transcripts/store/purge";
-import { syncVecDeleteByEmbeddingIds } from "../../db/owner/helpers";
-import { txDecrementEntityMentions } from "../../ontology/graph/transactions";
-import { z } from "zod";
+import { randomUUID } from "node:crypto";
+import type { AgentRemovalResult as NativeRemovalResult, DomainWriteHeader } from "@signet/core-binding";
+import { isolationPrincipal, localPrincipal, type Principal } from "../../auth/principal";
+import { IdentityError } from "../../auth/organization-store";
+import { pruneAgentRosterProjection } from "../../config/runtime-file";
+import type { ReadDb } from "../../db/owner/accessor";
+import { isDbOwnerUnavailable } from "../../db/owner/client";
+import { outlastOwnerOutage } from "../../db/owner/outage";
+import { dbOwnerQuery, getDbOwner } from "../../db/owner/runtime";
+import { logger } from "../../runtime/logging/logger";
 
-export type AgentRemovalMode = "archive" | "purge";
-
-export interface AgentRemovalInput {
-	readonly agentId: string;
-	readonly mode: AgentRemovalMode;
-	readonly changedBy: string;
-	readonly changedAt: string;
-}
-
-export type AgentRemovalResult =
-	| { readonly status: "not_found" }
-	| { readonly status: "removed"; readonly mode: AgentRemovalMode; readonly rows: Readonly<Record<string, number>> };
-
-const AGENT_MEMORIES = "SELECT id FROM memories WHERE agent_id = ?";
-const AGENT_ENTITIES = "SELECT id FROM entities WHERE agent_id = ?";
-const AGENT_SUMMARIES = "SELECT id FROM session_summaries WHERE agent_id = ?";
-
-const MEMORY_REFERENCES: ReadonlyArray<readonly [table: string, column: string]> = [
-	["memory_history", "memory_id"],
-	["memory_jobs", "memory_id"],
-	["memory_hints", "memory_id"],
-	["document_memories", "memory_id"],
-	["session_memories", "memory_id"],
-	["session_summary_memories", "memory_id"],
-	["path_feedback_events", "memory_id"],
-	["legacy_markdown_chunks", "memory_id"],
-	["aggregate_memory_sources", "aggregate_memory_id"],
-	["aggregate_memory_sources", "source_memory_id"],
-	["aggregate_evidence_sources", "aggregate_memory_id"],
-	["derived_memory_sources", "derived_memory_id"],
-];
-
-const ONTOLOGY_ARCHIVE_TABLES = ["entities", "entity_aspects", "entity_attributes", "entity_dependencies"] as const;
-
-const MAX_SWEEP_PASSES = 4;
-
-type Rows = Record<string, number>;
-
-const PENDING_TRANSCRIPT = `SELECT session_key FROM session_transcripts WHERE agent_id=?1 AND turn_storage IN (1,2)
-	UNION SELECT session_key FROM session_transcript_deletions WHERE agent_id=?1 AND phase<>'complete' LIMIT 1`;
-
-const pendingTranscript = z.object({ session_key: z.string() }).nullish();
-
-export async function drainAgentTranscriptRows(input: AgentRemovalInput, deadline: number): Promise<void> {
-	while (Date.now() < deadline) {
-		const pending = pendingTranscript.parse(
-			await dbOwnerQuery(ownerStatement(PENDING_TRANSCRIPT, [input.agentId], "get"), {
-				operation: "agents.purge.next-transcript",
-				lane: "read",
-				deadlineMs: Math.max(1, Math.min(5000, deadline - Date.now())),
-			}),
-		);
-		if (!pending) return;
-		if (
-			!(await purgeSessionTranscript(
-				{ agentId: input.agentId, sessionKey: pending.session_key, changedBy: input.changedBy },
-				deadline,
-			))
-		)
-			break;
-	}
-	throw new Error("Agent transcript purge is incomplete");
-}
-
-export function removeAgentInTx(db: WriteDb, input: AgentRemovalInput): AgentRemovalResult {
-	if (!db.prepare("SELECT 1 FROM agents WHERE id = ?").get(input.agentId)) return { status: "not_found" };
-	const rows: Rows = {};
-	if (input.mode === "purge") {
-		if (db.prepare(PENDING_TRANSCRIPT).get(input.agentId)) throw new Error("Agent transcript purge is incomplete");
-		purgeAgentRowsInTx(db, input, rows);
-	} else archiveAgentRowsInTx(db, input, rows);
-	deleteCounted(db, rows, "classification_assignments", "agent_id = ?", [input.agentId]);
-	deleteCounted(db, rows, "agents", "id = ?", [input.agentId]);
-	return { status: "removed", mode: input.mode, rows };
-}
-
-function countWhere(db: WriteDb, table: string, where: string, params: readonly unknown[]): number {
-	const row = db.prepare(`SELECT COUNT(*) AS n FROM "${table}" WHERE ${where}`).get(...params) as { n: number };
-	return row.n;
-}
-
-function record(rows: Rows, key: string, count: number): void {
-	if (count > 0) rows[key] = (rows[key] ?? 0) + count;
-}
-
-function deleteCounted(db: WriteDb, rows: Rows, table: string, where: string, params: readonly unknown[]): number {
-	const count = countWhere(db, table, where, params);
-	if (count > 0) db.prepare(`DELETE FROM "${table}" WHERE ${where}`).run(...params);
-	record(rows, table, count);
-	return count;
-}
-
-function recordHistoryInTx(
-	db: WriteDb,
-	rows: Rows,
-	input: AgentRemovalInput,
-	event: "archived" | "purged",
-	memoryFilter: string,
-): void {
-	const params = [input.agentId];
-	const count = countWhere(db, "memories", memoryFilter, params);
-	if (count === 0) return;
-	db.prepare(
-		`INSERT INTO memory_history (id, memory_id, event, old_content, new_content, changed_by, reason, metadata, created_at, actor_type)
-		 SELECT lower(hex(randomblob(16))), id, ?, NULL, NULL, ?, ?, ?, ?, 'operator'
-		 FROM memories WHERE ${memoryFilter}`,
-	).run(
-		event,
-		input.changedBy,
-		`agent ${input.agentId} ${event}`,
-		JSON.stringify({ agentId: input.agentId, mode: input.mode }),
-		input.changedAt,
-		...params,
+export async function retiredAgentPurgeTarget(agentId: string): Promise<boolean> {
+	const row = await dbOwnerQuery<{ readonly id: string } | null>(
+		{
+			sql: `SELECT p.agent_id AS id FROM agent_purge_progress p LEFT JOIN org_jobs j ON j.id=p.job_id
+			 WHERE p.agent_id=?1 AND p.phase<>'complete' AND (p.job_id='legacy-archive:'||?1
+			 OR (j.kind='agent_purge' AND json_extract(j.params_json,'$.agentId')=?1 AND json_extract(j.params_json,'$.rosterAlreadyRemoved')=1))`,
+			params: [agentId],
+			result: "get",
+		},
+		{ operation: "agent.retiredPurgeTarget", lane: "read", deadlineMs: 5_000 },
 	);
-	record(rows, `memory_history.${event}`, count);
+	return Boolean(row);
 }
 
-function archiveAgentRowsInTx(db: WriteDb, input: AgentRemovalInput, rows: Rows): void {
-	const unarchived = "agent_id = ? AND COALESCE(visibility, 'global') != 'archived'";
-	recordHistoryInTx(db, rows, input, "archived", unarchived);
-	const memories = countWhere(db, "memories", unarchived, [input.agentId]);
-	db.prepare(
-		`UPDATE memories SET visibility = 'archived', updated_at = ?, updated_by = ?, version = version + 1
-		 WHERE ${unarchived}`,
-	).run(input.changedAt, input.changedBy, input.agentId);
-	record(rows, "memories", memories);
-	const reason = "agent archived";
-	for (const table of ONTOLOGY_ARCHIVE_TABLES) {
-		const count = countWhere(db, table, "agent_id = ? AND status = 'active'", [input.agentId]);
-		db.prepare(
-			`UPDATE ${table}
-			 SET status = 'archived', archived_at = ?, archived_by = ?, archive_reason = ?, updated_at = ?
-			 WHERE agent_id = ? AND status = 'active'`,
-		).run(input.changedAt, input.changedBy, reason, input.changedAt, input.agentId);
-		record(rows, table, count);
-	}
+const agentWriteFence = "SELECT agent_id FROM agent_write_fence WHERE agent_id=? LIMIT 1";
+
+export function isAgentWriteFencedInTx(db: Pick<ReadDb, "prepare">, agentId: string): boolean {
+	return !agentId || Boolean(db.prepare(agentWriteFence).get(agentId));
 }
 
-function purgeAgentRowsInTx(db: WriteDb, input: AgentRemovalInput, rows: Rows): void {
-	const agentId = input.agentId;
-	const agentEmbeddings = `agent_id = ? OR (source_type = 'memory' AND source_id IN (${AGENT_MEMORIES}))`;
-	const embeddingIds = (
-		db.prepare(`SELECT id FROM embeddings WHERE ${agentEmbeddings}`).all(agentId, agentId) as Array<{ id: string }>
-	).map((row) => row.id);
-	if (!syncVecDeleteByEmbeddingIds(db, embeddingIds)) {
-		throw new Error("failed to reconcile vec_embeddings before agent purge");
-	}
-	deleteCounted(db, rows, "embeddings", agentEmbeddings, [agentId, agentId]);
+export async function isAgentWriteFenced(agentId: string): Promise<boolean> {
+	if (!agentId) return true;
+	const row = await dbOwnerQuery<{ readonly agent_id: string } | null>(
+		{ sql: agentWriteFence, params: [agentId], result: "get" },
+		{ operation: "agent.writeFence", lane: "read", deadlineMs: 5_000 },
+	);
+	return Boolean(row);
+}
 
-	const foreignEntityIds = (
-		db
-			.prepare(
-				`SELECT entity_id FROM memory_entity_mentions
-				 WHERE memory_id IN (${AGENT_MEMORIES}) AND entity_id NOT IN (${AGENT_ENTITIES})`,
-			)
-			.all(agentId, agentId) as Array<{ entity_id: string }>
-	).map((row) => row.entity_id);
-	deleteCounted(
-		db,
-		rows,
-		"memory_entity_mentions",
-		`memory_id IN (${AGENT_MEMORIES}) OR entity_id IN (${AGENT_ENTITIES})`,
-		[agentId, agentId],
-	);
-	txDecrementEntityMentions(db, { entityIds: foreignEntityIds });
-	deleteCounted(
-		db,
-		rows,
-		"relations",
-		`source_entity_id IN (${AGENT_ENTITIES}) OR target_entity_id IN (${AGENT_ENTITIES})`,
-		[agentId, agentId],
-	);
-	deleteCounted(
-		db,
-		rows,
-		"session_summary_children",
-		`parent_id IN (${AGENT_SUMMARIES}) OR child_id IN (${AGENT_SUMMARIES})`,
-		[agentId, agentId],
-	);
-	deleteCounted(db, rows, "session_summary_memories", `summary_id IN (${AGENT_SUMMARIES})`, [agentId]);
-	deleteCounted(db, rows, "document_memories", "document_id IN (SELECT id FROM documents WHERE agent_id = ?)", [
+export async function isAgentKnownFenced(agentId: string): Promise<boolean> {
+	const [outcome] = await Promise.allSettled([isAgentWriteFenced(agentId)]);
+	if (outcome.status === "fulfilled") return outcome.value;
+	const error: unknown = outcome.reason;
+	if (!isDbOwnerUnavailable(error) || error.code === "STALE_EPOCH") throw error;
+	logger.warn("hooks", "Agent removal state unavailable; the database still refuses writes for a removed agent", {
 		agentId,
-	]);
-	for (const [table, column] of MEMORY_REFERENCES) {
-		deleteCounted(db, rows, table, `${column} IN (${AGENT_MEMORIES})`, [agentId]);
-	}
-	const detached = countWhere(db, "entity_attributes", `memory_id IN (${AGENT_MEMORIES})`, [agentId]);
-	db.prepare(`UPDATE entity_attributes SET memory_id = NULL WHERE memory_id IN (${AGENT_MEMORIES})`).run(agentId);
-	record(rows, "entity_attributes.memory_detached", detached);
+		error: error.message,
+	});
+	return false;
+}
 
-	recordHistoryInTx(db, rows, input, "purged", "agent_id = ?");
-
-	const tables = agentScopedTables(db);
-	const swept = tables.filter((table) => table !== "fts_shard_keys");
-	for (let pass = 0; pass < MAX_SWEEP_PASSES; pass++) {
-		let changed = 0;
-		for (const table of swept) changed += deleteCounted(db, rows, table, "agent_id = ?", [agentId]);
-		if (changed === 0) break;
-	}
-	record(rows, "fts_shard_keys", purgeFtsAgentPartitionsInTx(db, agentId));
-	const remaining = tables.filter((table) => countWhere(db, table, "agent_id = ?", [agentId]) > 0);
-	if (remaining.length > 0) {
-		throw new Error(`agent purge left rows in: ${remaining.join(", ")}`);
+export async function isAgentKnownFencedWithin(agentId: string, waitMs: number): Promise<boolean> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		return await Promise.race([
+			isAgentKnownFenced(agentId),
+			new Promise<boolean>((resolve) => {
+				timer = setTimeout(resolve, waitMs, false);
+			}),
+		]);
+	} finally {
+		clearTimeout(timer);
 	}
 }
 
-function agentScopedTables(db: WriteDb): string[] {
-	const tables = db
-		.prepare(
-			`SELECT name FROM sqlite_master
-			 WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND sql NOT LIKE 'CREATE VIRTUAL TABLE%'
-			 ORDER BY name`,
-		)
-		.all() as Array<{ name: string }>;
-	return tables
-		.map((row) => row.name)
-		.filter((name) => name !== "audit_events")
-		.filter((name) =>
-			(db.prepare(`PRAGMA table_info("${name}")`).all() as Array<{ name: string }>).some(
-				(column) => column.name === "agent_id",
-			),
+export function isAgentWriteFenceError(error: unknown): boolean {
+	return error instanceof Error && error.message.includes("agent_write_fenced");
+}
+
+export function agentScope(agentId: string) {
+	return { agentId, project: null, compartmentId: null, sessionKey: null };
+}
+
+export function agentLifecycleHeader(p: Principal, agentId: string, deadlineMs = 5_000): DomainWriteHeader {
+	return {
+		requestId: randomUUID(),
+		now: new Date().toISOString(),
+		deadlineMs,
+		actor: { kind: "principal", principal: isolationPrincipal(p) },
+		target: { kind: "agent", scope: agentScope(agentId) },
+	};
+}
+
+export async function removeFromRosterFile(workspace: string, name: string): Promise<void> {
+	const [outcome] = await Promise.allSettled([pruneAgentRosterProjection(workspace, [name])]);
+	if (outcome.status === "rejected")
+		logger.warn("api", "Could not take a removed agent out of agent.yaml", { name, error: String(outcome.reason) });
+}
+
+interface ArchiveRun {
+	readonly first: Promise<NativeRemovalResult>;
+	readonly complete: Promise<NativeRemovalResult>;
+}
+
+function archiveResponse(run: ArchiveRun, respondAsync: boolean) {
+	return respondAsync
+		? run.first.then((result) => (result.status === "in_progress" ? result : run.complete))
+		: run.complete;
+}
+
+const archives = new Map<string, ArchiveRun>();
+
+const ARCHIVE_ADMISSION_WAIT_MS = 60_000;
+const ARCHIVE_STALL_LIMIT_MS = 30 * 60_000;
+
+async function archiveCheckpoint(agentId: string): Promise<"pending" | "complete" | null> {
+	const row = await dbOwnerQuery<{ readonly cursor: string | null } | null>(
+		{
+			sql: "SELECT cursor FROM agent_purge_progress WHERE agent_id=?1 AND job_id='legacy-archive:'||?1",
+			params: [agentId],
+			result: "get",
+		},
+		{ operation: "agent.archiveStatus", lane: "read", deadlineMs: 5_000 },
+	);
+	if (!row) return null;
+	return row.cursor === null ? "complete" : "pending";
+}
+
+export async function readAgentArchive(agentId: string): Promise<"running" | "paused" | "complete" | null> {
+	if (archives.has(agentId)) return "running";
+	const checkpoint = await archiveCheckpoint(agentId);
+	if (archives.has(agentId)) return "running";
+	return checkpoint === "pending" ? "paused" : checkpoint;
+}
+
+export async function archiveAndRemoveAgent(
+	p: Principal,
+	agentId: string,
+	name: string,
+	workspace: string,
+	respondAsync: boolean,
+	shouldStop: () => boolean = () => false,
+): Promise<NativeRemovalResult> {
+	const active = archives.get(agentId);
+	if (active) return archiveResponse(active, respondAsync);
+	if (archives.size >= 8) throw new IdentityError(429, "capacity", "Too many agent archives are running");
+	const op = "agent.archiveAndRemove";
+	const step = async (retried: boolean): Promise<NativeRemovalResult> => {
+		const header = agentLifecycleHeader(p, agentId);
+		const result = await (await getDbOwner()).submit<NativeRemovalResult>(
+			{
+				kind: "domain",
+				ownerKind: "agent_remove",
+				command: { op, payload: { ...header, input: { changedBy: "agents-api" } } },
+			},
+			{ operation: op, lane: "maintenance", deadlineMs: header.deadlineMs },
+		).result;
+		if (!retried || result.status !== "not_found") return result;
+		return (await archiveCheckpoint(agentId)) === "complete" ? { status: "removed", mode: "archive" } : result;
+	};
+	const first = outlastOwnerOutage(step, ARCHIVE_ADMISSION_WAIT_MS, shouldStop);
+	const complete = first
+		.then(async (initial) => {
+			if (initial.status === "not_found") return initial;
+			await removeFromRosterFile(workspace, name);
+			let result = initial;
+			while (result.status === "in_progress" && !shouldStop())
+				result = await outlastOwnerOutage(step, ARCHIVE_STALL_LIMIT_MS, shouldStop);
+			return result;
+		})
+		.finally(() => archives.delete(agentId));
+	const run = { first, complete };
+	archives.set(agentId, run);
+	void Promise.allSettled([complete]).then(([outcome]) => {
+		if (outcome.status === "rejected")
+			logger.warn("api", "Agent archive did not finish", { agentId, error: String(outcome.reason) });
+	});
+	return archiveResponse(run, respondAsync);
+}
+
+export async function resumeAgentArchives(workspace: string, shouldStop: () => boolean): Promise<void> {
+	let after = "";
+	while (!shouldStop()) {
+		const pending = await outlastOwnerOutage(
+			() =>
+				dbOwnerQuery<readonly { readonly id: string; readonly name: string }[]>(
+					{
+						sql: `SELECT a.id, a.name FROM agent_purge_progress p JOIN agents a ON a.id=p.agent_id
+						 WHERE p.agent_id>? AND p.job_id='legacy-archive:'||p.agent_id AND p.cursor IS NOT NULL
+						 ORDER BY p.agent_id LIMIT 32`,
+						params: [after],
+						result: "all",
+					},
+					{ operation: "agent.pendingArchives", lane: "read", deadlineMs: 5_000 },
+				),
+			ARCHIVE_STALL_LIMIT_MS,
+			shouldStop,
 		);
+		if (pending.length === 0) return;
+		for (const { id, name } of pending) {
+			if (shouldStop()) return;
+			after = id;
+			const [outcome] = await Promise.allSettled([
+				archiveAndRemoveAgent(localPrincipal(), id, name, workspace, false, shouldStop),
+			]);
+			if (outcome.status === "rejected")
+				logger.warn("startup-recovery", "Could not resume agent archive", {
+					agentId: id,
+					error: String(outcome.reason),
+				});
+		}
+	}
 }

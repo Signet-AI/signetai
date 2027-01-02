@@ -1,18 +1,13 @@
 import type { ReadScope } from "@signet/core";
 import type { CaptureEnqueueInput } from "../../transcripts/capture/owner";
-import type { AgentRemovalInput } from "../../agents/identity/removal";
 import type { WriteAuthor } from "../../auth/audit-owner";
 import type { MemoryHeadCommitInput, MemoryHeadRequest } from "../../dreaming/head/head";
-import type { ReflectionAnswerInput } from "../../workers/reflection-owner";
 import type {
 	TranscriptCaptureInput,
 	TranscriptDeleteInput,
 	TranscriptLifecycleInput,
 } from "../../transcripts/store/lifecycle";
-import type {
-	CompactionSummaryOwnerInput,
-	SessionTranscriptWriteInput,
-} from "../../transcripts/store/session-transcripts";
+import type { SessionTranscriptWriteInput } from "../../transcripts/store/session-transcripts";
 import type { InventoryRecord, TranscriptCheckpoint } from "../../transcripts/import/scan";
 
 export type DbOwnerLane = "read" | "write" | "maintenance" | "verify";
@@ -118,7 +113,14 @@ export interface DbOwnerSourceGraphPurge {
 	readonly root: string;
 }
 
+export interface SourcePurgeAdmission {
+	readonly workspace: string;
+	readonly generation: string;
+	readonly principal: unknown;
+}
+
 export interface DbOwnerSourcePurge {
+	readonly admission?: SourcePurgeAdmission;
 	readonly agentId?: string;
 	readonly sourceId: string;
 }
@@ -421,7 +423,7 @@ export type DbOwnerMaintenanceRequest =
 			readonly kind: "startup_recovery";
 			readonly command: Extract<
 				import("@signet/core-binding").MaintenanceCommand,
-				{ readonly op: "recovery.startupStep" }
+				{ readonly op: "recovery.startupStep" | "recovery.agentPurgeCheckpoints" | "recovery.agentPurgeRetryPlan" }
 			>;
 	  }
 	| {
@@ -435,6 +437,20 @@ export type DbOwnerMaintenanceRequest =
 			readonly kind: "storage_snapshot";
 			readonly command: Extract<import("@signet/core-binding").MaintenanceCommand, { readonly op: "storage.snapshot" }>;
 	  };
+
+type DomainOpOwnerKinds = import("@signet/core-binding").DomainOpOwnerKinds;
+
+export type DbOwnerDomainKinds = {
+	[Op in keyof DomainOpOwnerKinds as DomainOpOwnerKinds[Op]]: Op;
+};
+
+export type DbOwnerDomainRequest = {
+	[K in keyof DbOwnerDomainKinds]: {
+		readonly kind: "domain";
+		readonly ownerKind: K;
+		readonly command: Extract<import("@signet/core-binding").DomainCommand, { readonly op: DbOwnerDomainKinds[K] }>;
+	};
+}[keyof DbOwnerDomainKinds];
 
 export interface DbOwnerIsolationKinds {
 	readonly classification:
@@ -477,6 +493,7 @@ export type DbOwnerWiredIsolationOperation =
 	| "search.hybrid";
 
 export type DbOwnerRequest =
+	| DbOwnerDomainRequest
 	| DbOwnerMaintenanceRequest
 	| {
 			readonly kind: "content_read";
@@ -503,6 +520,12 @@ export type DbOwnerRequest =
 			readonly input: import("../../transcripts/capture/owner").CaptureTransitionInput;
 	  }
 	| { readonly kind: "operator_job"; readonly request: import("../../runtime/operator/job-contract").OperatorRequest }
+	| {
+			readonly kind: "queue_requeue";
+			readonly context: import("../maintenance/repair-actions").RepairContext;
+			readonly reader?: import("@signet/core-binding").ReaderInput;
+			readonly options: Omit<import("../maintenance/repair-actions").JobFilterOptions, "readScope">;
+	  }
 	| { readonly kind: "memory_head"; readonly request: MemoryHeadRequest }
 	| { readonly kind: "initialize"; readonly agentsDir?: string }
 	| {
@@ -515,8 +538,10 @@ export type DbOwnerRequest =
 			readonly kind: "batch";
 			readonly statements: readonly DbOwnerStatement[];
 			readonly requireChanges?: boolean;
+			readonly embeddingDeletes?: readonly string[];
 			readonly embeddingProjection?: import("../../embeddings/vectors/projection").EmbeddingProjectionRequest;
 			readonly vectorShardSwap?: DbOwnerVectorShardSwap;
+			readonly embeddingModelPromotion?: import("../../embeddings/index/model-owner").EmbeddingModelPromotion;
 	  }
 	| {
 			readonly kind: "recall";
@@ -524,15 +549,22 @@ export type DbOwnerRequest =
 	  }
 	| { readonly kind: "vector_repair"; readonly input: DbOwnerVectorRepairInput }
 	| { readonly kind: "source_snapshot_import"; readonly input: DbOwnerSourceSnapshotImport }
-	| {
-			readonly kind: "document_admission";
-			readonly input: import("../../sources/imports/document-admission").DocumentAdmissionInput;
-	  }
 	| { readonly kind: "source_graph_index"; readonly input: DbOwnerSourceGraphIndex }
 	| { readonly kind: "source_graph_file_purge"; readonly input: DbOwnerSourceGraphFilePurge }
 	| { readonly kind: "source_graph_purge"; readonly input: DbOwnerSourceGraphPurge }
-	| { readonly kind: "source_purge"; readonly input: DbOwnerSourcePurge }
-	| { readonly kind: "agent_remove"; readonly input: AgentRemovalInput }
+	| {
+			readonly kind: "source_purge";
+			readonly input:
+				| DbOwnerSourcePurge
+				| (import("../../sources/lifecycle/imported-lifecycle").MarkImportedSourceUnsupportedInput & {
+						readonly imported: true;
+				  });
+	  }
+	| {
+			readonly kind: "agent_purge_head";
+			readonly workspace: string;
+			readonly checkpoint: { readonly agentId: string; readonly jobId: string; readonly generation: number };
+	  }
 	| {
 			readonly kind: "reflection_list";
 			readonly scope: import("../../recall/scope/read-scope").ReadScope;
@@ -562,7 +594,11 @@ export type DbOwnerRequest =
 	  }
 	| { readonly kind: "connector_errors"; readonly input: import("../../auth/audit-owner").ConnectorErrorRequest }
 	| { readonly kind: "queue_diagnostics_read"; readonly scope: import("../../recall/scope/read-scope").ReadScope }
-	| { readonly kind: "reflection_answer"; readonly input: ReflectionAnswerInput }
+	| {
+			readonly kind: "board_thread_delete";
+			readonly threadId: string;
+			readonly principal: import("@signet/core-binding").IsolationPrincipal;
+	  }
 	| {
 			readonly kind: "reflection_generate";
 			readonly input: import("../../workers/reflection-owner").CreateDailyReflectionsInput;
@@ -575,10 +611,8 @@ export type DbOwnerRequest =
 	  }
 	| {
 			readonly kind: "organization_memory_purge";
-			readonly classificationId?: string;
-			readonly scope: import("../../recall/scope/read-scope").ReadScope;
-			readonly userId: string;
-			readonly author: WriteAuthor;
+			readonly header: import("@signet/core-binding").DomainWriteHeader;
+			readonly input: import("@signet/core-binding").PurgeAuthoredMemoryPagePayload;
 	  }
 	| { readonly kind: "source_artifact_index"; readonly input: DbOwnerSourceArtifactIndex }
 	| { readonly kind: "source_native_memory_index"; readonly input: DbOwnerNativeMemoryIndex }
@@ -622,10 +656,6 @@ export type DbOwnerRequest =
 	| {
 			readonly kind: "session_transcript_write";
 			readonly input: SessionTranscriptWriteInput;
-	  }
-	| {
-			readonly kind: "session_compaction_summary";
-			readonly input: CompactionSummaryOwnerInput;
 	  }
 	| { readonly kind: "dreaming_hygiene_attention"; readonly input: DbOwnerDreamingHygieneAttention }
 	| { readonly kind: "dreaming_surprisal_attention"; readonly input: DbOwnerDreamingSurprisalAttention }

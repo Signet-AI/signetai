@@ -1,3 +1,4 @@
+import { requireSourcePurgeGeneration } from "../../sources/lifecycle/source-deletion-receipts";
 import {
 	compartmentForWrite,
 	configureEvidencePurgeConnection,
@@ -5,6 +6,7 @@ import {
 	inFlightClassificationSql,
 } from "@signet/core-binding";
 import { indexProjectMode } from "../../embeddings/vectors/projection";
+import { settlePromotedModel, type EmbeddingModelPromotion } from "../../embeddings/index/model-owner";
 import { registerInlineIsolationCommand } from "./runtime";
 import { expandScopeSlots, hasScopeSlots } from "./statement-scope";
 import { DbOwnerFrameTooLargeError, DbOwnerLineBuffer, encodeDbOwnerMessage } from "./line-buffer";
@@ -21,13 +23,17 @@ import {
 	ownerOrphaned,
 	type Connection,
 	type CoreHandle,
+	type HeadInspection,
 	type MaintenanceCommand,
+	type DomainCommand,
 	type OwnerAdmission,
+	domainCall,
+	domainCommand,
 	maintenanceCall,
 } from "@signet/core-binding";
 import { DbOwnerEpochRetiredError, DbOwnerError } from "./errors";
 
-import { resolveWriteCompartmentParameterInTx } from "./helpers";
+import { deleteEmbeddingsInTx, resolveWriteCompartmentParameterInTx, vectorToBlob } from "./helpers";
 import { dirname, resolve } from "node:path";
 import {
 	attempt as attemptOrUndefined,
@@ -35,7 +41,6 @@ import {
 	TransactionRollbackError,
 	transactionActive,
 	withWritePrincipal,
-	deleteCompartmentVectors,
 	activeVectorProjectionTable,
 	resolveSqliteJournalConfig,
 	requireReadScope,
@@ -48,9 +53,7 @@ import {
 	repairFtsAdmissionStepInTx,
 	forgetDeletedTurnWordsInTx,
 } from "@signet/core";
-import { removeAgentInTx } from "../../agents/identity/removal";
-import type { ReadDb, WriteDb } from "./accessor";
-import { vectorToBlob } from "./helpers";
+import { type ReadDb, readVecEmbeddingDimensions, type WriteDb } from "./accessor";
 import type {
 	DbOwnerCommand,
 	DbOwnerEvent,
@@ -158,7 +161,7 @@ export function shouldRecordDbOwnerCancellation(
 }
 
 function ownerAdmission(
-	command: MaintenanceCommand,
+	command: MaintenanceCommand | DomainCommand,
 	job: Pick<DbOwnerJob, "deadlineAt" | "enqueuedAt">,
 ): OwnerAdmission {
 	const grantedMs = Math.max(1, Math.floor(job.deadlineAt - job.enqueuedAt));
@@ -205,6 +208,7 @@ export function runDbOwnerWorker(): void {
 	let readDb: SqliteDatabase | undefined;
 	let coreConnection: Connection;
 	let coreHandle: CoreHandle;
+	let domainRegistrations: ReadonlyMap<string, { readonly mutating: boolean; readonly ownerKind?: string }>;
 	const scopedHeads = new ScopedHeadCache((key) => {
 		writeTemporary(() => {
 			coreConnection.prepare("DELETE FROM temp.signet_head_dependencies WHERE cache_key=?").run(key);
@@ -422,6 +426,11 @@ export function runDbOwnerWorker(): void {
 			retirementPath,
 		});
 		coreConnection = coreHandle.connection();
+		domainRegistrations = new Map(
+			coreHandle
+				.call<readonly { name: string; mutating: boolean; ownerKind?: string }[]>("operations", {})
+				.map((entry) => [entry.name, entry]),
+		);
 		db = coreConnection;
 		registerInlineIsolationCommand((command) => isolationCommand(coreHandle, command));
 	} catch (error) {
@@ -703,12 +712,16 @@ export function runDbOwnerWorker(): void {
 		context?: JobExecutionContext,
 		embeddingProjection?: import("../../embeddings/vectors/projection").EmbeddingProjectionRequest,
 		vectorShardSwap?: import("./protocol").DbOwnerVectorShardSwap,
+		embeddingModelPromotion?: EmbeddingModelPromotion,
+		embeddingDeletes: readonly string[] = [],
 	): readonly unknown[] {
 		if (embeddingProjection?.repair && embeddingProjection.ftsBase === undefined)
 			throw new Error("Vector admission repair requires a standalone owner operation");
-		if (statements.length === 0) throw new Error("DB owner batch must contain at least one statement");
+		if (statements.length === 0 && embeddingDeletes.length === 0)
+			throw new Error("DB owner batch must contain at least one statement");
 		db.exec("BEGIN IMMEDIATE");
 		try {
+			deleteEmbeddingsInTx(db, embeddingDeletes);
 			const results: unknown[] = [];
 			for (const statement of statements) {
 				if (statement.result !== "run") throw new Error("DB owner batches only support run statements");
@@ -721,6 +734,11 @@ export function runDbOwnerWorker(): void {
 				results.push(result);
 			}
 			if (vectorShardSwap) coreCall(db, "shards.swap_vector_shards", vectorShardSwap);
+			if (embeddingModelPromotion) {
+				const remaining = context ? context.deadlineAt - Date.now() : 0;
+				if (remaining <= 0) throw new DbOwnerError("DB_OWNER_DEADLINE", "Embedding model promotion deadline exceeded");
+				settlePromotedModel(db, embeddingModelPromotion, remaining);
+			}
 			if (embeddingProjection)
 				coreCall(db, "shards.project", {
 					principal: { kind: "local" },
@@ -757,14 +775,6 @@ export function runDbOwnerWorker(): void {
 			rollbackActiveTransaction(db, error);
 			throw error;
 		}
-	}
-
-	async function executeSessionCompactionSummary(
-		request: Extract<DbOwnerJob["request"], { readonly kind: "session_compaction_summary" }>,
-		context: JobExecutionContext,
-	): Promise<boolean> {
-		const { commitCompactionSummaryInTx } = await import("../../transcripts/store/session-transcripts");
-		return withBusyRetry(() => commitCompactionSummaryInTx(db, request.input), context);
 	}
 
 	function executeTranscriptBulkCommit(
@@ -944,13 +954,8 @@ export function runDbOwnerWorker(): void {
 		}, context);
 		if (request.input.mode === "incremental-content") {
 			try {
-				const { executeMemoryHead } = await import("../../dreaming/head/owner");
-				const publication = withBusyRetry(() =>
-					executeMemoryHead(db, dirname(dirname(ownerDbPath)), {
-						action: "publish",
-						agentId: request.input.agentId,
-					}),
-				);
+				const { publishMemoryHead } = await import("../../dreaming/head/owner");
+				const publication = publishMemoryHead(db, coreHandle, dirname(dirname(ownerDbPath)), request.input.agentId);
 				if (publication.publication === "pending") {
 					console.warn(
 						`Dreaming pass ${request.input.passId} completed; MEMORY.md projection remains pending for agent ${request.input.agentId}`,
@@ -1136,8 +1141,7 @@ export function runDbOwnerWorker(): void {
 		const vecSchema = database
 			.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?")
 			.get(vecTable) as { sql?: string } | null;
-		const vecAvailable = vecSchema !== null;
-		const vecDimensions = vecSchema?.sql?.match(/float\s*\[\s*(\d+)\s*\]/i)?.[1];
+		const vecDimensions = readVecEmbeddingDimensions(vecSchema?.sql);
 		const currentHashes = new Set<string>();
 		let embedded = 0;
 		let skipped = 0;
@@ -1188,10 +1192,7 @@ export function runDbOwnerWorker(): void {
 			}
 			database.exec("BEGIN IMMEDIATE");
 			try {
-				if (existing !== null) {
-					if (vecAvailable) deleteCompartmentVectors(database, [existing.id]);
-					database.prepare("DELETE FROM embeddings WHERE id = ?").run(existing.id);
-				}
+				if (existing !== null) deleteEmbeddingsInTx(database, [existing.id]);
 				database
 					.prepare(
 						`INSERT INTO embeddings
@@ -1213,7 +1214,7 @@ export function runDbOwnerWorker(): void {
 						input.agentId,
 						compartmentForWrite(db, { agentId: input.agentId, sourceId: chunk.id }),
 					);
-				if (vecAvailable && vecDimensions === String(vector.length)) {
+				if (vecDimensions === vector.length) {
 					for (const stored of database.prepare("SELECT id FROM embeddings WHERE id=?").all(embeddingId))
 						if (typeof stored === "object" && stored !== null && "id" in stored && typeof stored.id === "string")
 							syncEmbeddingCompartment(db, "embeddings", stored.id, vecTable);
@@ -1226,21 +1227,23 @@ export function runDbOwnerWorker(): void {
 			}
 			embedded++;
 		}
-		const prefix = `${input.sourceId}:${input.sourceExternalId ?? input.sourcePath}#`;
-		const stale = database
-			.prepare(
-				"SELECT id, content_hash, source_type FROM embeddings WHERE source_type IN (?, ?) AND source_id LIKE ? AND agent_id = ?",
-			)
-			.all("source_chunk", "obsidian_chunk", `${prefix}%`, input.agentId) as Array<{
-			id: string;
-			content_hash: string;
-			source_type: string;
-		}>;
-		for (const row of stale) {
-			if (row.source_type === "obsidian_chunk" || currentHashes.has(row.content_hash)) continue;
-			if (vecAvailable) deleteCompartmentVectors(database, [row.id]);
-			database.prepare("DELETE FROM embeddings WHERE id = ?").run(row.id);
-		}
+		const fileKey = `${input.sourceId}:${input.sourceExternalId ?? input.sourcePath}`;
+		withBusyRetry(() => {
+			const stale = database
+				.prepare(
+					"SELECT id, content_hash FROM embeddings WHERE source_type = ? AND source_id >= ? AND source_id < ? AND agent_id = ?",
+				)
+				.all<{ readonly id: string; readonly content_hash: string }>(
+					"source_chunk",
+					`${fileKey}#`,
+					`${fileKey}$`,
+					input.agentId,
+				);
+			deleteEmbeddingsInTx(
+				database,
+				stale.filter((row) => !currentHashes.has(row.content_hash)).map((row) => row.id),
+			);
+		}, context);
 		return { embedded, skipped, providerUnavailable: false };
 	}
 
@@ -1606,6 +1609,58 @@ export function runDbOwnerWorker(): void {
 				code: "DB_OWNER_NOT_INITIALIZED",
 			});
 		}
+		if (job.request.kind === "board_thread_delete") {
+			if (job.lane !== "write") throw new Error("Board deletion requires the write owner lane");
+			const { deleteBoardThreadInTx } = await import("../../agents/board/board");
+			if (cancellationRequested(job.id)) throw new DbOwnerCancellationRequested();
+			const remaining = context.deadlineAt - Date.now();
+			if (remaining <= 0) throw new DbOwnerError("DB_OWNER_DEADLINE", "Board deletion deadline exceeded");
+			const { threadId, principal } = job.request;
+			coreConnection.exec("BEGIN IMMEDIATE");
+			try {
+				const result = deleteBoardThreadInTx(
+					coreConnection,
+					threadId,
+					principal,
+					job.id,
+					new Date().toISOString(),
+					remaining,
+				);
+				commit(context);
+				return result;
+			} catch (error) {
+				rollbackActiveTransaction(coreConnection, error);
+				throw error;
+			}
+		}
+		if (job.request.kind === "agent_purge_head") {
+			if (job.lane !== "maintenance") throw new Error("Agent head retirement requires the maintenance owner lane");
+			const { retireMemoryHead } = await import("../../dreaming/head/owner");
+			const check = () => {
+				if (cancellationRequested(job.id)) throw new DbOwnerCancellationRequested();
+				if (Date.now() >= context.deadlineAt)
+					throw new DbOwnerError("DB_OWNER_DEADLINE", "Agent head retirement deadline exceeded");
+				requireOwnerForExternalWrite();
+			};
+			check();
+			const root = bindTranscriptWorkspace(job.request.workspace);
+			const result = await retireMemoryHead(coreConnection, root, job.request.checkpoint, check);
+			if (result.outcome === "removed") context.committed = true;
+			return result;
+		}
+		if (job.request.kind === "domain") {
+			const { command, ownerKind } = job.request;
+			if (cancellationRequested(job.id)) throw new DbOwnerCancellationRequested();
+			if (Date.now() >= context.deadlineAt)
+				throw new DbOwnerError("DB_OWNER_DEADLINE", "Domain operation deadline exceeded");
+			const registration = domainRegistrations.get(command.op);
+			if (!registration || registration.ownerKind !== ownerKind) throw new DbOwnerError("UNSUPPORTED", command.op);
+			if (registration.mutating && (job.lane === "read" || job.lane === "verify"))
+				throw new Error("Mutating domain operation requires a writable owner lane");
+			const result = domainCommand(coreHandle, command, ownerAdmission(command, job));
+			if (registration.mutating) context.committed = true;
+			return result;
+		}
 		if (
 			job.request.kind === "offline" ||
 			job.request.kind === "integrity" ||
@@ -1634,12 +1689,19 @@ export function runDbOwnerWorker(): void {
 			if (!Number.isSafeInteger(limit) || limit < 0 || limit > 10000) throw new Error("Invalid candidate pool limit");
 			const { activeMemoryStateSql } = await import("../../recall/search/memory-search");
 			const visible = readScopeSql("m", scope, { current: true });
+			const orderIndex =
+				(scope.reach.kind === "shared" || scope.reach.kind === "all") &&
+				scope.projects === null &&
+				scope.compartments === "all" &&
+				!scope.inFlightUserId
+					? " INDEXED BY idx_memories_created"
+					: "";
 			return executeReadOnlyStatement({
 				readonly: true,
 				result: "all",
 				params: [...visible.args, limit],
 				sql: `WITH candidate_window AS MATERIALIZED (
-			 SELECT m.rowid AS candidate_rowid,m.created_at FROM memories m
+			 SELECT m.rowid AS candidate_rowid,m.created_at FROM memories m${orderIndex}
 			 WHERE 1=1${activeMemoryStateSql("m")}${visible.sql}
 			 ORDER BY m.created_at DESC LIMIT ?
 			) SELECT m.id,m.content,m.type,m.importance,m.tags,m.pinned,m.project,m.created_at,
@@ -1715,6 +1777,13 @@ export function runDbOwnerWorker(): void {
 			if (mutating) context.committed = true;
 			return result;
 		}
+		if (job.request.kind === "queue_requeue") {
+			if (job.lane !== "write" && job.lane !== "maintenance")
+				throw new Error("Queue repair requires a writable owner lane");
+			const { requeueDeadJobsInTx } = await import("../maintenance/repair-actions");
+			const request = job.request;
+			return withBusyRetry(() => requeueDeadJobsInTx(db, request.context, request.options, request.reader), context);
+		}
 		if (job.request.kind === "operator_job") {
 			const { executeOperatorJob } = await import("../../runtime/operator/jobs-owner");
 			const result = executeOperatorJob(db, job.request.request);
@@ -1726,13 +1795,33 @@ export function runDbOwnerWorker(): void {
 			return db.prepare("SELECT 1").get();
 		}
 		if (job.request.kind === "memory_head") {
-			const { executeMemoryHead, requireMemoryHeadAgentId } = await import("../../dreaming/head/owner");
+			const {
+				headReader,
+				headTarget,
+				memoryHeadInputError,
+				publishMemoryHead,
+				requireMemoryHeadAgentId,
+				nativeHeadCommitCommand,
+			} = await import("../../dreaming/head/owner");
 			const request = job.request.request;
+			if (request.action === "validate") return memoryHeadInputError(db, request.input);
 			if (request.action === "inspect") {
 				requireMemoryHeadAgentId(request.agentId);
 				if (Buffer.byteLength(request.content) > 262144) throw new Error("Memory file exceeds inspection budget");
 				const scope = requireReadScope(request.readScope);
 				if (scope.inFlightUserId === "") throw new Error("In-flight reader identity required");
+				const inspect = () =>
+					coreCall<{
+						readonly result: HeadInspection;
+						readonly dependencies: readonly (readonly [string, string])[];
+					}>(coreConnection, "head.inspectOwnerProjection", {
+						agentId: request.agentId,
+						content: request.content,
+						reach: scope.reach,
+						compartments: scope.compartments === "all" ? null : scope.compartments,
+						projects: scope.projects,
+						inFlightUserId: scope.inFlightUserId ?? null,
+					});
 				const version = db.prepare("PRAGMA data_version").get()?.data_version;
 				if (version !== headDataVersion) {
 					scopedHeads.clear();
@@ -1747,7 +1836,7 @@ export function runDbOwnerWorker(): void {
 				let classificationScope = "";
 				if (inFlightUserId !== undefined) {
 					const scopeKey = JSON.stringify([request.agentId, inFlightUserId, epoch]);
-					if (Buffer.byteLength(scopeKey) > 512) return executeMemoryHead(db, dirname(dirname(ownerDbPath)), request);
+					if (Buffer.byteLength(scopeKey) > 512) return inspect().result;
 					const known = headClassificationScopes.get(scopeKey);
 					if (known !== undefined) classificationScope = known;
 					else {
@@ -1760,7 +1849,7 @@ export function runDbOwnerWorker(): void {
 							blocked.length > 128 ||
 							blocked.some((row) => typeof row.id !== "string" || Buffer.byteLength(row.id) > 128)
 						)
-							return executeMemoryHead(db, dirname(dirname(ownerDbPath)), request);
+							return inspect().result;
 						classificationScope =
 							blocked.length === 0 ? "" : createHash("sha256").update(JSON.stringify(blocked)).digest("hex");
 						if (headClassificationScopes.size >= 2048) headClassificationScopes.clear();
@@ -1773,14 +1862,14 @@ export function runDbOwnerWorker(): void {
 				const fence = JSON.stringify([head, epoch, createHash("sha256").update(request.content).digest("hex")]);
 				const cached = scopedHeads.get(key, fence);
 				if (cached !== undefined) return cached;
-				const dependencies = new Set<string>();
-				const result = executeMemoryHead(db, dirname(dirname(ownerDbPath)), request, dependencies);
+				const { result, dependencies } = inspect();
 				if (
 					result.generated === true &&
 					(result.status === "current" || result.status === "stale") &&
 					(typeof result.content === "string" || result.content === null) &&
-					dependencies.size <= 12800 &&
-					[...dependencies].reduce((bytes, value) => bytes + Buffer.byteLength(value), 0) <= 262144 &&
+					dependencies.length <= 12800 &&
+					dependencies.reduce((bytes, [kind, id]) => bytes + Buffer.byteLength(JSON.stringify([kind, id, null])), 0) <=
+						262144 &&
 					Buffer.byteLength(JSON.stringify(scope)) <= 32768 &&
 					scope.projects === null
 				) {
@@ -1796,20 +1885,12 @@ export function runDbOwnerWorker(): void {
 									"INSERT INTO temp.signet_head_dependencies(cache_key,agent_id,kind,source_id) VALUES(?,?,'head',?)",
 								)
 								.run(key, request.agentId, request.agentId);
-							for (const reference of dependencies) {
-								const dependency: unknown = JSON.parse(reference);
-								if (
-									!Array.isArray(dependency) ||
-									typeof dependency[0] !== "string" ||
-									typeof dependency[1] !== "string" ||
-									!(dependency[2] === null || typeof dependency[2] === "number")
-								)
-									throw new Error("Invalid scoped head dependency");
+							for (const [kind, id] of dependencies) {
 								coreConnection
 									.prepare(
 										"INSERT INTO temp.signet_head_dependencies(cache_key,agent_id,kind,source_id,compartment_id) VALUES(?,?,?,?,?)",
 									)
-									.run(key, request.agentId, dependency[0], dependency[1], dependency[2]);
+									.run(key, request.agentId, kind, id, null);
 							}
 						});
 					} catch (error) {
@@ -1819,9 +1900,32 @@ export function runDbOwnerWorker(): void {
 				}
 				return result;
 			}
-			if (request.action === "read") return executeMemoryHead(db, dirname(dirname(ownerDbPath)), request);
+			const root = dirname(dirname(ownerDbPath));
+			const now = new Date().toISOString();
+			if (request.action === "read") {
+				const target = headTarget(request.agentId);
+				return domainCall(coreHandle, "head.read", {
+					reader: headReader(target.agentId, now),
+					target,
+					input: { passId: request.passId ?? null },
+				});
+			}
 			if (job.lane !== "write") throw new Error("Memory head mutation requires the write lane");
-			return withBusyRetry(() => executeMemoryHead(db, dirname(dirname(ownerDbPath)), request), context);
+			if (request.action === "publish") {
+				const result = publishMemoryHead(db, coreHandle, root, request.agentId);
+				context.committed = result.publication === "completed";
+				return result;
+			}
+			if (request.action !== "commit") throw new Error("Unsupported memory head action");
+			const command = nativeHeadCommitCommand(db, request.input, `${authorityInstance}:${job.id}`, now);
+			const committed = domainCall(coreHandle, command.op, command.payload, ownerAdmission(command, job));
+			context.committed = true;
+			if (committed.code === "INVALID_HEAD") return { ...committed, ...memoryHeadInputError(db, request.input) };
+			if (committed.code !== "COMMITTED" || command.payload.target.scope.compartmentId !== null) return committed;
+			const publication = publishMemoryHead(db, coreHandle, root, request.input.agentId, committed.revision);
+			return publication.ok
+				? committed
+				: { ...committed, ok: false, code: "PUBLICATION_PENDING", error: publication.publicationError };
 		}
 		if (job.request.kind === "transaction") return executeTransaction(job.request.transaction.statements, context);
 		if (job.request.kind === "batch")
@@ -1831,20 +1935,10 @@ export function runDbOwnerWorker(): void {
 				context,
 				job.request.embeddingProjection,
 				job.request.vectorShardSwap,
+				job.request.embeddingModelPromotion,
+				job.request.embeddingDeletes,
 			);
 		if (job.request.kind === "source_snapshot_import") return executeSourceSnapshotImport(job.request, context);
-		if (job.request.kind === "document_admission") {
-			const { admitDocumentInTx } = await import("./helpers");
-			db.exec("BEGIN IMMEDIATE");
-			try {
-				const result = admitDocumentInTx(db, job.request.input);
-				commit(context);
-				return result;
-			} catch (error) {
-				db.exec("ROLLBACK");
-				throw error;
-			}
-		}
 		if (job.request.kind === "vector_repair") return executeVectorRepair(job.request, context);
 		if (job.request.kind === "session_transcript_lifecycle") {
 			const { updateTranscriptLifecycleInTx } = await import("../../transcripts/store/session-transcripts");
@@ -1852,25 +1946,106 @@ export function runDbOwnerWorker(): void {
 			return withBusyRetry(() => updateTranscriptLifecycleInTx(db, input), context);
 		}
 		if (job.request.kind === "transcript_capture_transition") {
-			const { transitionTranscriptCaptureInTx } = await import("../../transcripts/capture/owner");
 			const input = job.request.input;
+			const { planLiveTurnInDb, transitionTranscriptCaptureInTx, waitingLiveTurnsInDb } = await import(
+				"../../transcripts/capture/owner"
+			);
+			if (input.action === "commit-turn" || input.action === "abandon-turn" || input.action === "defer-turn") {
+				if (job.lane !== "write") throw new Error("Capture commit requires a writable owner lane");
+				if (cancellationRequested(job.id)) throw new DbOwnerCancellationRequested();
+				const remaining = context.deadlineAt - Date.now();
+				if (remaining <= 0) throw new DbOwnerError("DB_OWNER_DEADLINE", "Capture commit deadline exceeded");
+				const { lease, source, scope, lifecycleToken } = input.job;
+				const header = {
+					requestId: `capture:${input.action}:${lease.leaseToken}`,
+					now: input.action === "abandon-turn" ? new Date().toISOString() : input.at,
+					deadlineMs: remaining,
+					actor: { kind: "continuation", continuation: { kind: "capture", lease, source, lifecycleToken } },
+					target: { kind: "agent", scope },
+				} as const;
+				try {
+					if (input.action === "commit-turn")
+						return withBusyRetry(() => transitionTranscriptCaptureInTx(db, input), context);
+					const command: DomainCommand =
+						input.action === "abandon-turn"
+							? { op: "capture.drop", payload: { ...header, input: {} } }
+							: { op: "capture.defer", payload: { ...header, input: {} } };
+					const result = domainCommand(coreHandle, command, ownerAdmission(command, job));
+					context.committed = true;
+					return result;
+				} catch (error) {
+					if (error instanceof Error && "code" in error && error.code === "AUTHORITY_CHANGED")
+						throw new DbOwnerError("AUTHORITY_CHANGED", "Transcript capture lease was lost before its turn committed");
+					throw error;
+				}
+			}
+			if (input.action === "plan-turn") {
+				if (job.lane !== "write") throw new Error("Capture plan requires a writable owner lane");
+				if (cancellationRequested(job.id)) throw new DbOwnerCancellationRequested();
+				const deadlineMs = context.deadlineAt - Date.now();
+				if (deadlineMs <= 0) throw new DbOwnerError("DB_OWNER_DEADLINE", "Capture plan deadline exceeded");
+				const { lease, source, scope, lifecycleToken } = input.grant;
+				const command = {
+					op: "capture.dropConflictingTurn",
+					payload: {
+						requestId: `capture:plan:${lease.leaseToken}`,
+						now: new Date().toISOString(),
+						deadlineMs,
+						actor: { kind: "continuation", continuation: { kind: "capture", lease, source, lifecycleToken } },
+						target: { kind: "agent", scope },
+						input: { jobId: lease.jobId },
+					},
+				} as const satisfies DomainCommand;
+				const dropped = domainCall(coreHandle, command.op, command.payload, ownerAdmission(command, job));
+				context.committed = dropped !== null;
+				return planLiveTurnInDb(db, input.grant, dropped);
+			}
+			if (input.action === "waiting-turns") return waitingLiveTurnsInDb(db, input);
 			return withBusyRetry(() => transitionTranscriptCaptureInTx(db, input), context);
 		}
 		if (job.request.kind === "transcript_capture_enqueue") {
-			const { enqueueTranscriptCaptureInTx, discardRejectedHookSnapshotInTx } = await import(
-				"../../transcripts/capture/owner"
-			);
+			if (job.lane !== "write") throw new Error("Capture enqueue requires a writable owner lane");
+			const { prepareCaptureAdmission, discardRejectedHookSnapshotInTx, TranscriptCaptureBacklogFullError } =
+				await import("../../transcripts/capture/owner");
 			const input = job.request.input;
-			const result = withBusyRetry(() => {
-				try {
-					return { ok: true, value: enqueueTranscriptCaptureInTx(db, input) } as const;
-				} catch (error) {
+			try {
+				const ready = prepareCaptureAdmission(db, input);
+				if (ready.kind === "receipt") return ready.id;
+				if (cancellationRequested(job.id)) throw new DbOwnerCancellationRequested();
+				const deadlineMs = context.deadlineAt - Date.now();
+				if (deadlineMs <= 0) throw new DbOwnerError("DB_OWNER_DEADLINE", "Capture enqueue deadline exceeded");
+				const prepared = {
+					...ready.prepared,
+					comparison: ready.prepared.comparison ?? null,
+					input: {
+						...ready.prepared.input,
+						workspaceRoots: [...ready.prepared.input.workspaceRoots],
+					},
+				};
+				const { agentId, project, sessionKey } = prepared.input;
+				const payload = {
+					requestId: job.id,
+					now: new Date().toISOString(),
+					deadlineMs,
+					actor: { kind: "principal", principal: { kind: "local" } },
+					target: { kind: "agent", scope: { agentId, project, sessionKey, compartmentId: null } },
+					input: { prepared },
+				} as const;
+				const command: DomainCommand = prepared.input.upload
+					? { op: "capture.enqueueHook", payload }
+					: { op: "capture.enqueue", payload };
+				const result = domainCommand(coreHandle, command, ownerAdmission(command, job));
+				context.committed = true;
+				return result;
+			} catch (error) {
+				if (error instanceof Error && error.message === "inline transcript capture budget exceeded (67108864 bytes)")
+					throw new TranscriptCaptureBacklogFullError(64 * 1024 * 1024);
+				const discarded = withBusyRetry(() => {
 					if (!discardRejectedHookSnapshotInTx(db, input, error)) throw error;
-					return { ok: false, error } as const;
-				}
-			}, context);
-			if (!result.ok) throw result.error;
-			return result.value;
+					return error;
+				}, context);
+				throw discarded;
+			}
 		}
 
 		if (job.request.kind === "session_transcript_capture") {
@@ -1944,8 +2119,6 @@ export function runDbOwnerWorker(): void {
 		}
 		if (job.request.kind === "session_transcript_write")
 			return await executeSessionTranscriptWrite(job.request, context);
-		if (job.request.kind === "session_compaction_summary")
-			return await executeSessionCompactionSummary(job.request, context);
 		if (job.request.kind === "dreaming_hygiene_attention") return executeDreamingHygieneAttention(job.request, context);
 		if (job.request.kind === "dreaming_surprisal_attention")
 			return executeDreamingSurprisalAttention(job.request, context);
@@ -2034,9 +2207,24 @@ export function runDbOwnerWorker(): void {
 		if (job.request.kind === "source_artifact_upsert" || job.request.kind === "source_artifact_upsert_batch")
 			return executeSourceArtifactUpsert(job.request, context);
 		if (job.request.kind === "source_purge") {
+			const input = job.request.input;
+			if ("imported" in input) {
+				const { markImportedSourceUnsupportedInTx } = await import("../../sources/lifecycle/imported-lifecycle");
+				return withBusyRetry(() => markImportedSourceUnsupportedInTx(db, input), context);
+			}
+			const admission = input.admission;
+			if (admission) {
+				if (!input.agentId) throw new Error("Source deletion requires a resolved agent");
+				requireSourcePurgeGeneration(
+					bindTranscriptWorkspace(admission.workspace),
+					input.agentId,
+					input.sourceId,
+					admission.generation,
+				);
+			}
 			db.exec("BEGIN IMMEDIATE");
 			try {
-				const result = purgeSourceBatchInTx(db, job.request.input);
+				const result = purgeSourceBatchInTx(db, input);
 				commit(context);
 				return result;
 			} catch (error) {
@@ -2081,11 +2269,6 @@ export function runDbOwnerWorker(): void {
 			const { readReflectionInOwner } = await import("../../workers/reflection-owner");
 			return readReflectionInOwner(db, job.request.scope, job.request.id);
 		}
-		if (job.request.kind === "reflection_answer") {
-			const { txAnswerReflection } = await import("../../workers/reflection-owner");
-			const input = job.request.input;
-			return withBusyRetry(() => txAnswerReflection(db, input), context);
-		}
 		if (job.request.kind === "connector_errors") {
 			const { connectorErrorsInOwner } = await import("../../auth/audit-owner");
 			return connectorErrorsInOwner(db, ownerDbPath, job.request.input);
@@ -2095,22 +2278,9 @@ export function runDbOwnerWorker(): void {
 			return planOffboardPurgeInTx(db, job.request.userId, job.request.scope, job.request.classificationId);
 		}
 		if (job.request.kind === "organization_memory_purge") {
-			const { purgeAuthoredMemoryBatchInTx } = await import("../../auth/organization-purge");
-			const userId = job.request.userId;
-			const author = job.request.author;
-			const options = { scope: job.request.scope, classificationId: job.request.classificationId };
-			return withBusyRetry(() => purgeAuthoredMemoryBatchInTx(db, userId, author, options), context);
-		}
-		if (job.request.kind === "agent_remove") {
-			db.exec("BEGIN IMMEDIATE");
-			try {
-				const result = removeAgentInTx(db as never, job.request.input);
-				commit(context);
-				return result;
-			} catch (error) {
-				rollbackActiveTransaction(db, error);
-				throw error;
-			}
+			const { purgeAuthoredPageInTx } = await import("../../auth/organization-purge");
+			const { header, input } = job.request;
+			return withBusyRetry(() => purgeAuthoredPageInTx(db, header, input), context);
 		}
 		if (job.request.kind === "source_evidence_eligibility") return executeSourceEvidenceEligibility(job.request);
 		if (job.request.kind === "dreaming_evidence_coverage") return await executeDreamingEvidenceCoverage(job.request);
@@ -2461,10 +2631,15 @@ export function runDbOwnerWorker(): void {
 
 const entrypoint = process.argv[1] ?? "";
 if (
-	process.env.SIGNET_DB_OWNER_DB_PATH !== undefined &&
-	(entrypoint.endsWith("db-owner-worker.ts") ||
-		entrypoint.endsWith("db-owner-worker.js") ||
-		entrypoint.endsWith("db-owner-worker.mjs"))
+	entrypoint.endsWith("db-owner-worker.ts") ||
+	entrypoint.endsWith("db-owner-worker.js") ||
+	entrypoint.endsWith("db-owner-worker.mjs")
 ) {
-	runDbOwnerWorker();
+	if (process.env.SIGNET_MIGRATION_VERIFIER !== undefined) {
+		void import("../integrity/migration-verifier-process").then(({ runMigrationVerifierWorker }) =>
+			runMigrationVerifierWorker(),
+		);
+	} else if (process.env.SIGNET_DB_OWNER_DB_PATH !== undefined) {
+		runDbOwnerWorker();
+	}
 }

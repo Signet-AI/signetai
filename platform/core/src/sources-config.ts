@@ -188,6 +188,7 @@ export type RemoveSourceResult =
 	| { readonly ok: false; readonly error: string };
 
 export interface SourceRemovalMarker {
+	readonly principal?: unknown;
 	readonly id: string;
 	readonly source: SignetSourceEntry;
 	readonly agentId: string;

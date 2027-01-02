@@ -42,6 +42,8 @@ The embedding tracker finds memories that have no embedding, whose content chang
 
 After you change the embedding model and restart, the daemon builds a new index in the background. Recall uses the old index until the new one is ready. Settings are under [Embedding tracker](/configuration/pipeline/#embedding-tracker).
 
+If migration shows `blocked-ownerless`, some stored vectors have no agent identity. Signet keeps the old index active and does not assign these vectors to another agent. To finish the migration without them, set `skipOwnerlessMigrationRows: true` under `embedding` in `agent.yaml`. The new index omits these vectors; the old generation is retained until another rebuild replaces it. Memories and source files are not deleted. Remove the setting after promotion if you want future migrations to stop for operator review again.
+
 ## Other workers
 
 - **Documents** splits each submitted document into chunks that recall can find. See [Documents](/documents/).

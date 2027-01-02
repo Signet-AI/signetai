@@ -18,6 +18,7 @@ import { workspaceLayoutFilePath } from "@signet/core";
 import { Hono } from "hono";
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { parseAuthConfig } from "../../auth";
+import { localPrincipal } from "../../auth/principal";
 import { closeDbAccessor, getDbAccessor, prepareTypedStatement } from "../../db/owner/accessor";
 import { registerRepairRoutes } from "../../http/routes/repair-routes";
 import { enqueueTranscriptCaptureJob, runTranscriptCaptureOnce } from "../capture/worker";
@@ -98,6 +99,10 @@ async function stored(): Promise<readonly string[]> {
 
 async function repair(body: object): Promise<unknown> {
 	const app = new Hono();
+	app.use("*", async (c, next) => {
+		c.set("principal", localPrincipal());
+		await next();
+	});
 	registerRepairRoutes(app, { authConfig: parseAuthConfig(undefined, workspace), getDbAccessor });
 	const response = await app.request("/api/repair/background-sessions", {
 		method: "POST",

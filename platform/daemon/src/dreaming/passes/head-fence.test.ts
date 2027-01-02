@@ -5,8 +5,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import type { DbOwnerDreamingPassFinalize } from "../../db/owner/protocol";
-import { commitCuratedMemoryHeadInDb, executeMemoryHead } from "../head/owner";
-import { MEMORY_HEAD_MAX_TOKENS, type MemoryHeadCommitInput, type MemoryHeadCommitter } from "../head/head";
+import {
+	MEMORY_HEAD_MAX_TOKENS,
+	requestMemoryHead,
+	type MemoryHeadCommitInput,
+	type MemoryHeadCommitter,
+} from "../head/head";
 import { countTokens } from "../../recall/text/tokenizer";
 import { finalizeDreamingPassInDb } from "./dreaming";
 import { getDreamingCapability, searchDreamingEvidenceInDb } from "../operations/capabilities";
@@ -70,6 +74,21 @@ describe("content pass memory-head fence", () => {
 		return { agentId: "agent-a", passId, entries };
 	}
 
+	function commit(passId: string, entries: MemoryHeadCommitInput["entries"]) {
+		return requestMemoryHead<{ ok: boolean; code: string; error: string; tokens: number; maxTokens: number }>({
+			action: "commit",
+			input: input(passId, entries),
+		});
+	}
+
+	function readHead(passId?: string) {
+		return requestMemoryHead<{ committedEntries?: MemoryHeadCommitInput["entries"] }>({
+			action: "read",
+			agentId: "agent-a",
+			...(passId === undefined ? {} : { passId }),
+		});
+	}
+
 	const acme = { entryId: "acme", text: quote, support: [{ source_ref: "memory:mem-1", quote }] };
 
 	const committer: MemoryHeadCommitter = {
@@ -108,7 +127,7 @@ describe("content pass memory-head fence", () => {
 		await supersede("pass-own");
 		expect(head().revision).toBeGreaterThan(0);
 
-		const result = getDbAccessor().withWriteTx((db) => commitCuratedMemoryHeadInDb(db, input("pass-own", [acme])));
+		const result = await commit("pass-own", [acme]);
 
 		expect(result).toMatchObject({ ok: true, code: "COMMITTED" });
 		expect(head()).toMatchObject({ isCurrent: 1, content: `- ${quote}` });
@@ -121,13 +140,13 @@ describe("content pass memory-head fence", () => {
 		});
 		await supersede("pass-ext");
 
-		const result = getDbAccessor().withWriteTx((db) => commitCuratedMemoryHeadInDb(db, input("pass-ext", [acme])));
+		const result = await commit("pass-ext", [acme]);
 
 		expect(result).toMatchObject({ ok: false, code: "STALE_HEAD" });
 		expect(head().isCurrent).toBe(0);
 	});
 
-	it("refuses an unfinished artifact as evidence and as head support until it ends", () => {
+	it("refuses an unfinished artifact as evidence and as head support until it ends", async () => {
 		const first = "User: Acme moved to edge runtime.";
 		getDbAccessor().withWriteTx((db) => {
 			db.prepare(
@@ -156,58 +175,37 @@ describe("content pass memory-head fence", () => {
 			text: "Acme moved to edge runtime.",
 			support: [{ source_ref: "artifact:live.md", quote: first }],
 		};
-		expect(
-			getDbAccessor().withWriteTx((db) => commitCuratedMemoryHeadInDb(db, input("pass-live", [cite]))),
-		).toMatchObject({ ok: false, code: "INVALID_PROVENANCE" });
+		expect(await commit("pass-live", [cite])).toMatchObject({ ok: false, code: "INVALID_PROVENANCE" });
 
 		getDbAccessor().withWriteTx((db) => {
 			db.prepare("UPDATE memory_artifacts SET ended_at = datetime('now') WHERE source_path = 'live.md'").run();
 		});
 		expect(read()).toMatchObject({ ok: true });
-		expect(
-			getDbAccessor().withWriteTx((db) => commitCuratedMemoryHeadInDb(db, input("pass-live", [cite]))),
-		).toMatchObject({ ok: true, code: "COMMITTED" });
+		expect(await commit("pass-live", [cite])).toMatchObject({ ok: true, code: "COMMITTED" });
 	});
 
 	it("does not let a caller-supplied pass id absorb writes made outside the pass", async () => {
 		start("pass-route");
 		await supersede("pass-route", false);
 
-		const result = getDbAccessor().withWriteTx((db) => commitCuratedMemoryHeadInDb(db, input("pass-route", [acme])));
+		const result = await commit("pass-route", [acme]);
 
 		expect(result).toMatchObject({ ok: false, code: "STALE_HEAD" });
 	});
 
-	it("reports head token use against its budget and rejects an over-budget head with its count", () => {
-		const read = (passId?: string) =>
-			getDbAccessor().withWriteTx((db) =>
-				executeMemoryHead(
-					db,
-					dir,
-					passId === undefined
-						? { action: "read", agentId: "agent-a" }
-						: { action: "read", agentId: "agent-a", passId },
-				),
-			);
+	it("reports head token use against its budget and rejects an over-budget head with its count", async () => {
 		const acmeTokens = countTokens(`- ${quote}`);
 		start("pass-first");
-		expect(
-			getDbAccessor().withWriteTx((db) => commitCuratedMemoryHeadInDb(db, input("pass-first", [acme]))),
-		).toMatchObject({ ok: true, code: "COMMITTED" });
+		expect(await commit("pass-first", [acme])).toMatchObject({ ok: true, code: "COMMITTED" });
 		getDbAccessor().withWriteTx((db) => {
 			db.prepare("UPDATE dreaming_passes SET status = 'completed' WHERE id = 'pass-first'").run();
 		});
 		start("pass-second");
 
-		expect(read()).toMatchObject({ maxTokens: MEMORY_HEAD_MAX_TOKENS, tokens: acmeTokens });
-		expect(read("pass-second")).toMatchObject({ committedEntries: [acme], committedTokens: acmeTokens });
+		expect(await readHead()).toMatchObject({ maxTokens: MEMORY_HEAD_MAX_TOKENS, tokens: acmeTokens });
+		expect(await readHead("pass-second")).toMatchObject({ committedEntries: [acme], committedTokens: acmeTokens });
 
-		const oversized = getDbAccessor().withWriteTx((db) =>
-			commitCuratedMemoryHeadInDb(
-				db,
-				input("pass-second", [{ ...acme, text: `${quote} ${"Acme ships weekly. ".repeat(250)}` }]),
-			),
-		) as { ok: boolean; code: string; error: string; tokens: number; maxTokens: number };
+		const oversized = await commit("pass-second", [{ ...acme, text: `${quote} ${"Acme ships weekly. ".repeat(250)}` }]);
 
 		expect(oversized).toMatchObject({ ok: false, code: "INVALID_HEAD", maxTokens: MEMORY_HEAD_MAX_TOKENS });
 		expect(oversized.tokens).toBeGreaterThan(MEMORY_HEAD_MAX_TOKENS);
@@ -222,34 +220,21 @@ describe("content pass memory-head fence", () => {
 			support: [{ source_ref: "memory:mem-2", quote: "Acme ships weekly." }],
 		};
 		start("pass-first");
-		getDbAccessor().withWriteTx((db) => commitCuratedMemoryHeadInDb(db, input("pass-first", [weekly, acme])));
+		await commit("pass-first", [weekly, acme]);
 		getDbAccessor().withWriteTx((db) => {
 			db.prepare("UPDATE dreaming_passes SET status = 'completed' WHERE id = 'pass-first'").run();
 		});
 		start("pass-second");
 		await supersede("pass-second");
-		const read = (passId?: string) =>
-			getDbAccessor().withWriteTx((db) =>
-				executeMemoryHead(
-					db,
-					dir,
-					passId === undefined
-						? { action: "read", agentId: "agent-a" }
-						: { action: "read", agentId: "agent-a", passId },
-				),
-			);
-
-		const general = read();
-		const own = read("pass-second");
+		const general = await readHead();
+		const own = await readHead("pass-second");
 
 		expect(general).toMatchObject({ status: "stale", content: null, entries: [] });
 		expect(general).not.toHaveProperty("committedEntries");
 		expect(own.committedEntries).toEqual([weekly, acme]);
-		expect(
-			getDbAccessor().withWriteTx((db) =>
-				commitCuratedMemoryHeadInDb(db, input("pass-second", own.committedEntries as MemoryHeadCommitInput["entries"])),
-			),
-		).toMatchObject({ ok: true, code: "COMMITTED" });
+		const carried = own.committedEntries;
+		if (carried === undefined) throw new Error("Missing committed entries");
+		expect(await commit("pass-second", carried)).toMatchObject({ ok: true, code: "COMMITTED" });
 		expect(head()).toMatchObject({ isCurrent: 1, content: `- Acme ships weekly.\n- ${quote}` });
 	});
 
@@ -260,12 +245,12 @@ describe("content pass memory-head fence", () => {
 			support: [{ source_ref: "memory:mem-2", quote: "Acme ships weekly." }],
 		};
 		start("pass-first");
-		getDbAccessor().withWriteTx((db) => commitCuratedMemoryHeadInDb(db, input("pass-first", [weekly])));
+		await commit("pass-first", [weekly]);
 		getDbAccessor().withWriteTx((db) => {
 			db.prepare("UPDATE dreaming_passes SET status = 'completed' WHERE id = 'pass-first'").run();
 		});
 		start("pass-lazy");
-		expect(getDbAccessor().withWriteTx((db) => commitCuratedMemoryHeadInDb(db, input("pass-lazy", [])))).toMatchObject({
+		expect(await commit("pass-lazy", [])).toMatchObject({
 			ok: false,
 			code: "INVALID_HEAD",
 		});
@@ -275,12 +260,8 @@ describe("content pass memory-head fence", () => {
 		});
 		start("pass-after-delete");
 
-		const own = getDbAccessor().withWriteTx((db) =>
-			executeMemoryHead(db, dir, { action: "read", agentId: "agent-a", passId: "pass-after-delete" }),
-		);
-		const cleared = getDbAccessor().withWriteTx((db) =>
-			commitCuratedMemoryHeadInDb(db, input("pass-after-delete", [])),
-		);
+		const own = await readHead("pass-after-delete");
+		const cleared = await commit("pass-after-delete", []);
 
 		expect(own.committedEntries).toEqual([]);
 		expect(JSON.stringify(own)).not.toContain("Acme ships weekly.");
@@ -298,21 +279,19 @@ describe("content pass memory-head fence", () => {
 			],
 		};
 		start("pass-first");
-		getDbAccessor().withWriteTx((db) => commitCuratedMemoryHeadInDb(db, input("pass-first", [both])));
+		await commit("pass-first", [both]);
 		getDbAccessor().withWriteTx((db) => {
 			db.prepare("UPDATE dreaming_passes SET status = 'completed' WHERE id = 'pass-first'").run();
 			db.prepare("DELETE FROM memories WHERE id = 'mem-2'").run();
 		});
 		start("pass-partial");
 
-		const own = getDbAccessor().withWriteTx((db) =>
-			executeMemoryHead(db, dir, { action: "read", agentId: "agent-a", passId: "pass-partial" }),
-		);
-		const empty = getDbAccessor().withWriteTx((db) => commitCuratedMemoryHeadInDb(db, input("pass-partial", [])));
+		const own = await readHead("pass-partial");
+		const empty = await commit("pass-partial", []);
 		getDbAccessor().withWriteTx((db) => {
 			db.prepare("UPDATE memory_head_revision_entries SET provenance_json = '{\"x\":1}'").run();
 		});
-		const unreadable = getDbAccessor().withWriteTx((db) => commitCuratedMemoryHeadInDb(db, input("pass-partial", [])));
+		const unreadable = await commit("pass-partial", []);
 
 		expect(own.committedEntries).toEqual([{ ...both, support: [{ source_ref: "memory:mem-1", quote }] }]);
 		expect(empty).toMatchObject({ ok: false, code: "INVALID_HEAD" });
@@ -371,15 +350,13 @@ describe("content pass memory-head fence", () => {
 	it("removes several retained entries in one commit", async () => {
 		start("pass-first");
 		const entries = ["one", "two", "three"].map((entryId) => ({ ...acme, entryId }));
-		expect(
-			getDbAccessor().withWriteTx((db) => commitCuratedMemoryHeadInDb(db, input("pass-first", entries))),
-		).toMatchObject({ ok: true, code: "COMMITTED" });
+		expect(await commit("pass-first", entries)).toMatchObject({ ok: true, code: "COMMITTED" });
 		getDbAccessor().withWriteTx((db) => {
 			db.prepare("UPDATE dreaming_passes SET status = 'completed' WHERE id = 'pass-first'").run();
 		});
 		start("pass-second");
 
-		const result = getDbAccessor().withWriteTx((db) => commitCuratedMemoryHeadInDb(db, input("pass-second", [acme])));
+		const result = await commit("pass-second", [acme]);
 
 		expect(result).toMatchObject({ ok: true, code: "COMMITTED" });
 		const removed = getDbAccessor().withReadDb(

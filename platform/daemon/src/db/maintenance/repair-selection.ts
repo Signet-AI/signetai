@@ -1,6 +1,6 @@
 import type { ReadDb, WriteDb } from "../owner/accessor";
 import { dbOwnerQuery, ownerStatement } from "../owner/runtime";
-import { enqueueHintsJob } from "../../workers/prospective-index.js";
+import { domainParentCall } from "@signet/core-binding";
 
 const UNLINKED = `FROM memories
 	 WHERE is_deleted = 0
@@ -8,7 +8,9 @@ const UNLINKED = `FROM memories
 	   AND id NOT IN (SELECT DISTINCT memory_id FROM memory_entity_mentions)`;
 
 const UNHINTED = `FROM memories m
-	 WHERE m.is_deleted = 0 AND m.scope IS NULL
+	 WHERE m.is_deleted = 0 AND m.scope IS NULL AND m.superseded_by IS NULL AND m.visibility<>'archived'
+	   AND EXISTS (SELECT 1 FROM agents a WHERE a.id=m.agent_id AND a.archived_at IS NULL)
+	   AND NOT EXISTS (SELECT 1 FROM agent_purge_progress p WHERE p.agent_id=m.agent_id)
 	   AND m.id NOT IN (SELECT DISTINCT memory_id FROM memory_hints)
 	   AND m.id NOT IN (
 	     SELECT memory_id FROM memory_jobs
@@ -53,10 +55,43 @@ export function enqueueHintBatch(
 	after: string,
 	limit: number,
 ): { readonly enqueued: number; readonly processed: number; readonly cursor: string } {
-	const batch = memoryRows(db, `SELECT m.id, m.content ${UNHINTED} AND m.id > ? ORDER BY m.id LIMIT ?`, after, limit);
+	const batch = db
+		.prepare(
+			`SELECT m.id,m.version,m.agent_id,m.project,m.compartment_id ${UNHINTED} AND m.id > ? ORDER BY m.id LIMIT ?`,
+		)
+		.all(after, limit);
+	const now = new Date().toISOString();
 	let enqueued = 0;
-	for (const memory of batch) if (enqueueHintsJob(db, memory.id, memory.content)) enqueued += 1;
-	return { enqueued, processed: batch.length, cursor: batch.at(-1)?.id ?? after };
+	let cursor = after;
+	for (const row of batch) {
+		if (
+			!isRecord(row) ||
+			typeof row.id !== "string" ||
+			typeof row.version !== "number" ||
+			typeof row.agent_id !== "string" ||
+			(row.project !== null && typeof row.project !== "string") ||
+			(row.compartment_id !== null && typeof row.compartment_id !== "number")
+		)
+			throw new Error("Invalid hint backfill row");
+		const result = domainParentCall(
+			db,
+			"job.enqueueHints",
+			{
+				requestId: crypto.randomUUID(),
+				now,
+				deadlineMs: 3_000,
+				actor: { kind: "principal", principal: { kind: "local" } },
+				target: {
+					kind: "agent",
+					scope: { agentId: row.agent_id, project: row.project, compartmentId: row.compartment_id, sessionKey: null },
+				},
+			},
+			{ memory: { id: row.id, version: row.version }, attemptCap: 3 },
+		);
+		if (!result.reused) enqueued++;
+		cursor = row.id;
+	}
+	return { enqueued, processed: batch.length, cursor };
 }
 
 export function countUnhinted(db: ReadDb, after: string): number {
@@ -64,6 +99,7 @@ export function countUnhinted(db: ReadDb, after: string): number {
 }
 
 export interface BackgroundRunSession {
+	readonly agentId: string;
 	readonly sessionKey: string;
 	readonly project: string;
 	readonly generation: number;
@@ -83,18 +119,6 @@ const CURRENT_EMBEDDING = `e.id = (SELECT n.id FROM embeddings n
 
 const nearSeed = (table: string): string => `${table} s CROSS JOIN ${table} v
 	WHERE s.id = ? AND v.embedding MATCH s.embedding AND v.k = ?`;
-
-export function semanticUnchangedSql(columns: string, table: string): string {
-	return `SELECT ${columns} FROM memories m
-		 WHERE m.id = ? AND ${DEDUP_MEMBER} AND ${DEDUP_UNPROTECTED} AND m.content IS ?
-		   AND EXISTS (
-			SELECT 1 FROM embeddings e
-			JOIN ${table} v ON v.id = e.id
-			JOIN ${table} s ON s.id = ?
-			WHERE e.id = ? AND e.source_id = m.id AND ${CURRENT_EMBEDDING}
-			  AND (v.id = s.id OR 1 - vec_distance_cosine(s.embedding, v.embedding) >= ?)
-		   )`;
-}
 
 export function semanticCandidatesSql(table: string): string {
 	return `SELECT m.id, m.content, m.created_at AS createdAt, e.id AS embeddingId, ${DEDUP_IDENTITY} AS identity
@@ -144,18 +168,18 @@ export async function backgroundRunSessions(
 ): Promise<{ readonly sessions: readonly BackgroundRunSession[]; readonly total: number }> {
 	const rows = await dbOwnerQuery(
 		ownerStatement(
-			`SELECT s.session_key, s.project, COALESCE(d.generation, 1) AS generation, COUNT(*) OVER () AS total
+			`SELECT s.agent_id, s.session_key, s.project, COALESCE(d.generation, 1) AS generation, COUNT(*) OVER () AS total
 			   FROM (
-			     SELECT session_key, project, MIN(unfinished) FROM (
-			       SELECT IIF(session_key GLOB 'session:*', substr(session_key, 9), session_key) AS session_key,
+			     SELECT agent_id, session_key, project, MIN(unfinished) FROM (
+			       SELECT agent_id, IIF(session_key GLOB 'session:*', substr(session_key, 9), session_key) AS session_key,
 			              project, 0 AS unfinished
 			         FROM session_transcripts
 			        WHERE +agent_id = ?1 AND turn_storage<>2 AND project IN (SELECT value FROM json_each(?2))
 			        UNION ALL
-			       SELECT session_key, project, 1 FROM session_transcript_deletions
+			       SELECT agent_id, session_key, project, 1 FROM session_transcript_deletions
 			        WHERE ?4 AND agent_id = ?1 AND hard = 1 AND phase <> 'complete'
 			          AND project IN (SELECT value FROM json_each(?2))
-			     ) GROUP BY session_key
+			     ) GROUP BY agent_id, session_key
 			   ) s
 			   LEFT JOIN session_transcript_deletions d ON d.agent_id = ?1 AND d.session_key = s.session_key
 			  ORDER BY s.session_key LIMIT ?3`,
@@ -166,11 +190,14 @@ export async function backgroundRunSessions(
 	);
 	const found = (Array.isArray(rows) ? rows : []).filter(isRecord);
 	return {
-		sessions: found.map(({ session_key, project, generation }) => ({
-			sessionKey: String(session_key),
-			project: String(project),
-			generation: Number(generation),
-		})),
+		sessions: found
+			.filter((row) => typeof row.agent_id === "string" && row.agent_id.length > 0)
+			.map(({ agent_id, session_key, project, generation }) => ({
+				agentId: String(agent_id),
+				sessionKey: String(session_key),
+				project: String(project),
+				generation: Number(generation),
+			})),
 		total: Number(found[0]?.total ?? 0),
 	};
 }

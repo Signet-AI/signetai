@@ -5,10 +5,8 @@ import {
 	syncEmbeddingCompartment,
 } from "@signet/core-binding";
 import { createRequire } from "node:module";
-import { auditAuthoredWriteInTx, type WriteAuthor } from "../../auth/audit-owner";
-import type { DocumentAdmissionInput, DocumentAdmissionResult } from "../../sources/imports/document-admission";
-import { readScopeSql, scopeReader } from "../../recall/scope/read-scope";
-import { nativeScopePredicates } from "./statement-scope";
+import type { WriteAuthor } from "../../auth/audit-owner";
+import { readScopeSql } from "../../recall/scope/read-scope";
 import {
 	attempt,
 	type CompartmentWriteScope,
@@ -35,7 +33,9 @@ export function countChanges(result: unknown): number {
 	return typeof row.changes === "number" ? row.changes : 0;
 }
 
-function invalidateUmapCache(db: WriteDb): void {
+type VectorDeleteDb = Parameters<typeof deleteCompartmentVectors>[0];
+
+function invalidateUmapCache(db: VectorDeleteDb): void {
 	try {
 		db.prepare("DELETE FROM umap_cache").run();
 	} catch {}
@@ -79,6 +79,13 @@ export function syncVecDeleteByEmbeddingIds(db: WriteDb, embeddingIds: readonly 
 		return false;
 	}
 }
+export function deleteEmbeddingsInTx(db: VectorDeleteDb, ids: readonly string[]): number {
+	if (ids.length === 0) return 0;
+	invalidateUmapCache(db);
+	deleteCompartmentVectors(db, ids);
+	const remove = db.prepare("DELETE FROM embeddings WHERE id = ?");
+	return ids.reduce((removed, id) => removed + countChanges(remove.run(id)), 0);
+}
 export function syncVecDeleteBySourceId(db: WriteDb, sourceType: string, sourceId: string): void {
 	invalidateUmapCache(db);
 	const table = activeVecTable(db);
@@ -87,26 +94,6 @@ export function syncVecDeleteBySourceId(db: WriteDb, sourceType: string, sourceI
 		const rows = db
 			.prepare("SELECT id FROM embeddings WHERE source_type = ? AND source_id = ?")
 			.all<{ id: string }>(sourceType, sourceId);
-		if (rows.length === 0) return;
-		deleteCompartmentVectors(
-			db,
-			rows.map((row) => row.id),
-		);
-	} catch {}
-}
-export function syncVecDeleteBySourceExceptHash(
-	db: WriteDb,
-	sourceType: string,
-	sourceId: string,
-	keepContentHash: string,
-): void {
-	invalidateUmapCache(db);
-	const table = activeVecTable(db);
-	if (table === null) return;
-	try {
-		const rows = db
-			.prepare("SELECT id FROM embeddings WHERE source_type = ? AND source_id = ? AND content_hash <> ?")
-			.all(sourceType, sourceId, keepContentHash) as Array<{ id: string }>;
 		if (rows.length === 0) return;
 		deleteCompartmentVectors(
 			db,
@@ -233,52 +220,6 @@ export function memoryWriteDedupeSql(
 	};
 }
 
-export function completeDerivedMemoryCitationsInTx(db: WriteDb, derivedMemoryId: string, agentId: string): void {
-	const parent = prepareTypedStatement<{ compartment_id: number | null }>(
-		db,
-		"SELECT compartment_id FROM memories WHERE id=? AND agent_id=?",
-	).get(derivedMemoryId, agentId);
-	if (!parent) throw new Error("derived_memory_not_in_agent");
-	const sources = prepareTypedStatement<{ source_kind: string; source_id: string }>(
-		db,
-		"SELECT source_kind,source_id FROM derived_memory_sources WHERE derived_memory_id=? AND agent_id=?",
-	).all(derivedMemoryId, agentId);
-	const evidence = sources.map(
-		(source): CitationEvidence => ({
-			kind: citationKind(source.source_kind),
-			id: source.source_id,
-		}),
-	);
-	const compartment = evidenceCompartmentInTx(db, agentId, evidence, parent.compartment_id);
-	recordEvidenceCitationsInTx(db, { agentId, derivedKind: "memory", derivedId: derivedMemoryId, evidence });
-	db.prepare("UPDATE memories SET compartment_id=? WHERE id=? AND agent_id=?").run(
-		compartment,
-		derivedMemoryId,
-		agentId,
-	);
-	for (const [table, parentKey] of [
-		["memory_hints", "memory_id"],
-		["derived_memory_sources", "derived_memory_id"],
-	] as const)
-		db.prepare(`UPDATE ${table} SET compartment_id=? WHERE ${parentKey}=? AND agent_id=?`).run(
-			compartment,
-			derivedMemoryId,
-			agentId,
-		);
-	for (const store of ["embeddings", "embeddings_staging"] as const) {
-		const embeddings = prepareTypedStatement<{ id: string }>(
-			db,
-			`SELECT id FROM ${store} WHERE source_type='memory' AND source_id=?`,
-		).all(derivedMemoryId);
-		for (const embedding of embeddings) syncEmbeddingCompartment(db, store, embedding.id);
-	}
-}
-export function citationKind(kind: string): CitationEvidence["kind"] {
-	if (kind === "ontology_claim") return "attribute";
-	if (kind === "memory" || kind === "artifact" || kind === "transcript" || kind === "summary") return kind;
-	throw new Error(`Unsupported evidence kind: ${kind}`);
-}
-
 export function recallResultEvidenceInTx(
 	db: WriteDb,
 	agentId: string,
@@ -336,14 +277,6 @@ export function readSessionFinalizerAuthorInTx(
 	).get(sessionKey, agentId);
 	return { userId: row?.speaker_user_id ?? null, credential: "system" };
 }
-export function pruneSessionRecallEventsInTx(db: WriteDb, cutoff: string, limit: number): number {
-	return db
-		.prepare(
-			"DELETE FROM session_recall_events WHERE rowid IN (SELECT rowid FROM session_recall_events WHERE created_at < ? ORDER BY rowid LIMIT ?) RETURNING rowid",
-		)
-		.all(cutoff, limit).length;
-}
-
 export function resetCommunityProjectionInTx(db: WriteDb, agentId: string): void {
 	db.prepare("DELETE FROM evidence_citations WHERE derived_kind='community' AND agent_id=?").run(agentId);
 	db.prepare("DELETE FROM entity_communities WHERE agent_id=?").run(agentId);
@@ -399,66 +332,4 @@ export function writeCommunityProjectionInTx(
 	).run(input.id, input.agentId, input.name, input.cohesion, input.memberIds.length, compartment);
 	recordEvidenceCitationsInTx(db, { agentId: input.agentId, derivedKind: "community", derivedId: input.id, evidence });
 	return true;
-}
-
-export function admitDocumentInTx(db: WriteDb, input: DocumentAdmissionInput): DocumentAdmissionResult {
-	const { source, agentId, project, author } = input;
-	const now = new Date().toISOString();
-	const [access] = nativeScopePredicates(db, { ...scopeReader(input.scope) }, [
-		{ alias: "d", kind: "evidence", cols: { memory: null, session: null, source: "id" } },
-	]);
-	if (!access) throw new Error("document scope was not resolved");
-	const compartment = compartmentForWrite(db, input.writeScope);
-	if (source.url !== null) {
-		const existing = prepareTypedStatement<{ id: string; status: string }>(
-			db,
-			`SELECT id, status FROM documents d
-			 WHERE source_url = ? AND status NOT IN ('failed', 'deleted') AND d.agent_id=? AND d.project IS ? AND d.compartment_id IS ?${access.sql} ORDER BY d.id LIMIT 1`,
-		).get(source.url, agentId, project, compartment, ...access.params);
-		if (existing) {
-			const jobId = existing.status === "done" ? undefined : ensureDocumentJobInTx(db, existing.id, now);
-			return { deduplicated: true, id: existing.id, status: existing.status, jobId };
-		}
-	}
-	db.prepare(
-		`INSERT INTO documents
-		 (id, source_url, source_type, content_type, title,
-		  raw_content, status, connector_id, chunk_count,
-		  memory_count, metadata_json, agent_id, project, created_at, updated_at, author_user_id, compartment_id)
-		 VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, 0, 0, ?, ?, ?, ?, ?, ?, ?)`,
-	).run(
-		input.id,
-		source.url,
-		source.sourceType,
-		input.contentType,
-		input.title,
-		source.content,
-		input.connectorId,
-		input.metadataJson,
-		agentId,
-		project,
-		now,
-		now,
-		author.userId,
-		compartment,
-	);
-	auditAuthoredWriteInTx(db, author, "document.created", "document", input.id, agentId);
-	return { deduplicated: false, id: input.id, status: "queued", jobId: ensureDocumentJobInTx(db, input.id, now) };
-}
-
-function ensureDocumentJobInTx(db: WriteDb, documentId: string, now: string): string | undefined {
-	const live = db
-		.prepare(
-			"SELECT 1 FROM memory_jobs WHERE document_id = ? AND job_type = 'document_ingest' AND status IN ('pending', 'leased') LIMIT 1",
-		)
-		.get(documentId);
-	if (live) return undefined;
-	const id = crypto.randomUUID();
-	db.prepare(
-		`INSERT INTO memory_jobs
-		 (id, memory_id, document_id, job_type, status,
-		  attempts, max_attempts, created_at, updated_at)
-		 VALUES (?, NULL, ?, 'document_ingest', 'pending', 0, ?, ?, ?)`,
-	).run(id, documentId, 3, now, now);
-	return id;
 }

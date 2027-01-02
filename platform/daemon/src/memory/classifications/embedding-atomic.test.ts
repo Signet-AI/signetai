@@ -5,6 +5,8 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import type { EmbeddingConfig } from "../../config/memory-config";
+import { embeddingProfileFingerprint } from "../../embeddings/index/profile";
 import { stageEmbeddingBatch } from "../../embeddings/index/migration";
 import { initDbAccessorLite, getDbAccessor, closeDbAccessor } from "../../db/owner/accessor";
 import { compartmentFor } from "@signet/core";
@@ -126,15 +128,28 @@ test("the staging producer inherits and publishes classified rows in its owner b
 	db.prepare(
 		"INSERT INTO embeddings(id,content_hash,vector,dimensions,source_type,source_id,chunk_text,created_at,agent_id) VALUES('public-embedding','hash',?,3,'memory','public-parent','public','now','default')",
 	).run(new Float32Array([0, 1, 0]));
+	const activeConfig: EmbeddingConfig = {
+		provider: "ollama",
+		model: "old",
+		dimensions: 3,
+		base_url: "http://127.0.0.1:1",
+	};
+	const stagingConfig: EmbeddingConfig = { ...activeConfig, model: "new", dimensions: 4 };
 	const active = {
-			fingerprint: "old",
-			provider: "ollama",
-			model: "old",
-			dimensions: 3,
-			baseUrl: "http://127.0.0.1:1",
-			projectionSlot: "active",
-		},
-		staging = { ...active, fingerprint: "new", model: "new", dimensions: 4, projectionSlot: "staging" };
+		fingerprint: embeddingProfileFingerprint(activeConfig),
+		provider: activeConfig.provider,
+		model: activeConfig.model,
+		dimensions: activeConfig.dimensions,
+		baseUrl: activeConfig.base_url,
+		projectionSlot: "active",
+	};
+	const staging = {
+		...active,
+		fingerprint: embeddingProfileFingerprint(stagingConfig),
+		model: stagingConfig.model,
+		dimensions: stagingConfig.dimensions,
+		projectionSlot: "staging",
+	};
 	db.prepare(
 		"INSERT INTO embedding_index_state(id,active_profile_json,staging_profile_json,state,created_at,updated_at) VALUES(1,?,?,'building','now','now')",
 	).run(JSON.stringify(active), JSON.stringify(staging));
@@ -154,7 +169,7 @@ test("the staging producer inherits and publishes classified rows in its owner b
 		const result = await stageEmbeddingBatch({
 			accessor: getDbAccessor(),
 			owner,
-			configured: { provider: "ollama", model: "new", dimensions: 4, base_url: "http://127.0.0.1:1" },
+			configured: stagingConfig,
 			fetchEmbedding: async () => [0, 1, 0, 0],
 			batchSize: 10,
 		});

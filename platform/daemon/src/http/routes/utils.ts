@@ -8,6 +8,7 @@ import {
 	resolveWriteAgent,
 } from "../../auth/agent-access";
 import type { WriteAuthor } from "../../auth/audit-owner";
+import { escapeLike } from "../../db/owner/sql-utils";
 import { normalizeAndHashContent } from "../../recall/text/content-normalization";
 import { type AgentPresence, getAgentPresenceForSessionAgent } from "../../agents/cross-agent/messages";
 import {
@@ -312,7 +313,10 @@ export function resolveScopedAgentId(
 		if (organizationReadRequest(c.req.method, c.req.path)) c.set("readAuditAgent", resolved.value);
 		return { agentId: resolved.value };
 	}
-	return resolveScopedAgent(c.get("auth")?.claims ?? null, authConfig.mode, requestedAgentId, fallbackAgentId);
+	const scoped = resolveScopedAgent(c.get("auth")?.claims ?? null, authConfig.mode, requestedAgentId, fallbackAgentId);
+	if (scoped.error || principal?.kind !== "legacy") return scoped;
+	const bound = principal.boundAgentId;
+	return bound === null || bound === scoped.agentId ? scoped : { ...scoped, error: "agent_binding_conflict" };
 }
 
 export function resolveScopedProject(
@@ -827,8 +831,8 @@ export function buildWhere(p: FilterParams): { clause: string; args: unknown[] }
 			.map((t) => t.trim())
 			.filter(Boolean);
 		for (const tag of tagList) {
-			parts.push("m.tags LIKE ?");
-			args.push(`%${tag}%`);
+			parts.push("m.tags LIKE ? ESCAPE '\\'");
+			args.push(`%${escapeLike(tag)}%`);
 		}
 	}
 	if (p.who) {

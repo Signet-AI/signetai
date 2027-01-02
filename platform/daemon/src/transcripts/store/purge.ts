@@ -4,7 +4,10 @@ const MAX_BLOCKED_ATTEMPTS = 64;
 const CONTINUATION_DELAY_MS = 50;
 
 export async function purgeSessionTranscript(
-	input: Pick<TranscriptDeleteInput, "agentId" | "sessionKey" | "changedBy" | "project" | "generation">,
+	input: Pick<
+		TranscriptDeleteInput,
+		"agentId" | "sessionKey" | "generation" | "project" | "changedBy" | "principal" | "purge"
+	>,
 	deadline: number,
 ): Promise<boolean> {
 	for (let blocked = 0; blocked < MAX_BLOCKED_ATTEMPTS && Date.now() < deadline; ) {

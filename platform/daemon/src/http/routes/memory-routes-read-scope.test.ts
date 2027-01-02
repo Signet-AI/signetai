@@ -4,6 +4,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Hono } from "hono";
+import type { DbOwnerSubmitOptions } from "../../db/owner/client";
+import type { DbOwnerRequest } from "../../db/owner/protocol";
 
 let transcriptTextSql: typeof import("../../transcripts/store/transcript-reader").transcriptTextSql;
 
@@ -606,11 +608,13 @@ describe("memory routes keep a scoped credential to its own agent's memories by 
 			patches: [
 				{ id: "alpha-global", importance: 0.3 },
 				{ id: "beta-global", importance: 0.3 },
+				{ id: "absent", importance: 0.3 },
 			],
 		});
 		expect(modify.body.results).toEqual([
 			expect.objectContaining({ id: "alpha-global", status: "updated" }),
 			{ id: "beta-global", status: "not_found", error: "Not found" },
+			{ id: "absent", status: "not_found", error: "Not found" },
 		]);
 
 		const byIds = await send(app, "POST", "/api/memory/forget", headers, {
@@ -924,6 +928,47 @@ describe("scope boundaries around memory routes", () => {
 			(db) => db.prepare("SELECT COUNT(*) AS n FROM memories WHERE source_id = 'race-session'").get() as { n: number },
 		);
 		expect(raceRows.n).toBe(1);
+	});
+
+	it("answers both saves that store one session's transcript at once", async () => {
+		const app = await makeApp("team");
+		const { getDbOwner } = await import("../../db/owner/runtime");
+		const owner = await getDbOwner();
+		const submit = owner.submit;
+		Reflect.set(owner, "submit", (request: DbOwnerRequest, options: DbOwnerSubmitOptions) => {
+			const staged =
+				request.kind === "domain" &&
+				request.command.op === "memory.remember" &&
+				request.command.payload.input.transcript?.staged;
+			if (!staged) return submit(request, options);
+			const placeholder = submit(
+				{ kind: "query", statement: { sql: "SELECT 1", result: "get", readonly: true } },
+				{ ...options, lane: "read" },
+			);
+			return { ...placeholder, result: Bun.sleep(200).then(() => submit(request, options).result) };
+		});
+		const save = (project: string) =>
+			send(
+				app,
+				"POST",
+				"/api/memory/remember",
+				{ authorization: `Bearer ${teamToken({ agent: "alpha", project })}` },
+				{
+					content: `Overlap summary for ${project}`,
+					project,
+					sourceType: "session",
+					sourceId: "overlap-session",
+					transcript: `Overlap transcript from ${project}`,
+				},
+			);
+		try {
+			const first = save("overlap-a");
+			await Bun.sleep(100);
+			const second = save("overlap-b");
+			expect([(await first).status, (await second).status].sort()).toEqual([200, 409]);
+		} finally {
+			Reflect.set(owner, "submit", submit);
+		}
 	});
 
 	it("stores a long transcript together with its memory or not at all", async () => {

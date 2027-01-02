@@ -323,6 +323,9 @@ pub enum IsolationPrincipal {
     #[serde(rename_all = "camelCase")]
     Legacy {
         credential: IsolationCredential,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "typegen", ts(optional))]
+        author_user_id: Option<String>,
         role: IsolationRole,
         permissions: Vec<IsolationPermission>,
         bound_agent_id: Option<String>,

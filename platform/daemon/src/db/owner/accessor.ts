@@ -34,14 +34,7 @@ import {
 	unlink as unlinkAsync,
 	writeFile as writeFileAsync,
 } from "node:fs/promises";
-import {
-	open,
-	openConnection,
-	type Connection,
-	type Status,
-	LATEST_SCHEMA_VERSION,
-	type MigrationProgress,
-} from "@signet/core-binding";
+import { open, openConnection, type Connection, type Status, type MigrationProgress } from "@signet/core-binding";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import {
@@ -1465,7 +1458,8 @@ function finishDbAccessorInit(
 	assertMigrationStartupBudget(deadlineAt, "vector setup");
 	const vecDimensions = embeddingIndexState.active.dimensions;
 	ensureVecTable(writeConn, vecDimensions);
-	const pendingVecBackfill = hasMissingVecEmbeddings(writeConn, vecDimensions);
+	const pendingVecBackfill =
+		hasMissingVecEmbeddings(writeConn, vecDimensions) || orphanedVecTables(writeConn).length > 0;
 	accessor = createAccessor(writeConn, { sharedWriter: opts?.connection === writeConn });
 	return { pendingVecBackfill, extensionPath: "builtin:sqlite-vec" };
 }
@@ -1634,6 +1628,26 @@ function hasMissingVecEmbeddings(db: SqliteWriteSurface, expectedDimensions: num
 	}
 }
 
+function orphanedVecTables(db: SqliteWriteSurface): readonly string[] {
+	const active = activeVecTables(db).table;
+	const names = new Set(
+		prepareTypedStatement<{ name: string }>(
+			db,
+			"SELECT name FROM sqlite_master WHERE type='table' AND (name=?1 OR name=?1||'_rowids' OR name GLOB ?1||'__c[0-9]*')",
+		)
+			.all(active)
+			.map((row) => row.name),
+	);
+	return [...names].filter((table) => {
+		if (!/^vec_embeddings(?:_staging)?(?:__c\d+)?$/.test(table)) return false;
+		const ids = names.has(`${table}_rowids`) ? `${table}_rowids` : table;
+		return (
+			db.prepare(`SELECT 1 FROM ${ids} v LEFT JOIN embeddings e ON e.id = v.id WHERE e.id IS NULL LIMIT 1`).get() !=
+			null
+		);
+	});
+}
+
 const VEC_EMBEDDING_BACKFILL_BATCH_SIZE = 10_000;
 export const VEC_EMBEDDING_POST_READY_BUDGET_MS = 65_000;
 
@@ -1796,17 +1810,9 @@ export function backfillVecEmbeddings(
 		throw error;
 	}
 	try {
-		const orphanRow = db
-			.prepare(
-				`SELECT COUNT(*) AS n FROM ${vecTable} v
-				 LEFT JOIN embeddings e ON e.id = v.id
-				 WHERE e.id IS NULL`,
-			)
-			.get() as { n: number } | undefined;
-		const orphanCount = orphanRow?.n ?? 0;
-		if (orphanCount > 0) {
-			db.prepare(`DELETE FROM ${vecTable} WHERE id NOT IN (SELECT id FROM embeddings)`).run();
-			log(`[db-accessor] Cleaned ${orphanCount} orphaned ${vecTable} rows`);
+		for (const table of orphanedVecTables(db)) {
+			const { changes } = db.prepare(`DELETE FROM ${table} WHERE id NOT IN (SELECT id FROM embeddings)`).run();
+			log(`[db-accessor] Cleaned ${changes} orphaned ${table} rows`);
 		}
 	} catch {}
 	pendingVecBackfillDimensions = null;

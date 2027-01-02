@@ -1,14 +1,21 @@
-import { compartmentForWrite } from "@signet/core-binding";
+import type {
+	DocumentLease,
+	DocumentOutcome,
+	DocumentStage,
+	DomainCommand,
+	DomainDocumentChunk,
+	MemoryRevision,
+	DomainWriteHeader,
+} from "@signet/core-binding";
+import { getDbOwnerForAccessor } from "../db/owner/runtime";
 
 import { type ConcurrencyAdmission, createConcurrencyAdmission } from "../runtime/concurrency/admission";
 import { normalizeAndHashContent } from "../recall/text/content-normalization";
-import { type DbAccessor, type WriteDb, prepareTypedStatement } from "../db/owner/accessor";
-import { evidenceCompartmentInTx, syncVecInsert, vectorToBlob } from "../db/owner/helpers";
+import type { DbAccessor } from "../db/owner/accessor";
 import type { DbOwnerMaintenance } from "../db/maintenance/maintenance";
 import { ownerQueryOne } from "../db/maintenance/maintenance";
 import type { EmbeddingFetchOptions } from "../inference/embeddings/fetch";
-import { isActiveEmbeddingConfig } from "../embeddings/index/state";
-import type { EmbeddingRole } from "../embeddings/index/profile";
+import { embeddingProfileFingerprint, type EmbeddingRole } from "../embeddings/index/profile";
 import { logger } from "../runtime/logging/logger";
 import type { EmbeddingConfig, PipelineV2Config } from "../config/memory-config";
 import { isPipelineTimeout, recordPipelineError } from "../runtime/logging/pipeline-error";
@@ -18,15 +25,7 @@ import {
 	recordPipelineOperation,
 } from "../runtime/logging/pipeline-operation";
 import { isSystemPressureHigh } from "../telemetry/pressure/system-pressure";
-import { txIngestEnvelope } from "../memory/transactions";
-import { WriteProject } from "../memory/write-project";
 import { fetchUrlContent } from "../sources/providers/web/url-fetcher";
-
-async function writeTx<T>(accessor: DbAccessor, fn: (db: WriteDb) => T): Promise<T> {
-	const writer = accessor.withWriteTxAsync;
-	if (!writer) throw new Error("async write API is unavailable");
-	return writer(fn);
-}
 
 export interface DocumentWorkerHandle {
 	stop(): Promise<void>;
@@ -54,13 +53,11 @@ export interface DocumentWorkerDeps {
 
 interface DocumentJobRow {
 	readonly id: string;
-	readonly memory_id: string | null;
-	readonly document_id: string | null;
-	readonly job_type: string;
-	readonly payload: string | null;
+	readonly document_id: string;
 	readonly attempts: number;
 	readonly max_attempts: number;
 	readonly created_at: string;
+	readonly grant: DocumentLease;
 }
 
 interface DocumentProcessResult {
@@ -94,103 +91,103 @@ interface DocumentRow {
 	readonly project: string | null;
 }
 
-function readDocumentScope(doc: DocumentRow): { agentId: string; project: string | null } {
-	if (!doc.agent_id?.trim()) throw new Error("document_agent_required");
+function chunkText(
+	text: string,
+	chunkSize: number,
+	overlap: number,
+): readonly Omit<DomainDocumentChunk, "ordinal" | "contentHash" | "embedding">[] {
+	const chunks: Omit<DomainDocumentChunk, "ordinal" | "contentHash" | "embedding">[] = [];
+	const splitsCharacter = (offset: number) => {
+		const suffix = text.charCodeAt(offset);
+		const prefix = text.charCodeAt(offset - 1);
+		return suffix >= 0xdc00 && suffix <= 0xdfff && prefix >= 0xd800 && prefix <= 0xdbff;
+	};
+	for (let offset = 0; offset < text.length; offset += chunkSize - overlap) {
+		const startOffset = offset + Number(splitsCharacter(offset));
+		const end = Math.min(offset + chunkSize, text.length);
+		const endOffset = end + Number(splitsCharacter(end));
+		if (endOffset > startOffset) chunks.push({ startOffset, endOffset, content: text.slice(startOffset, endOffset) });
+		if (endOffset === text.length) break;
+	}
+	return chunks;
+}
+
+async function leaseDocumentJob(deps: DocumentWorkerDeps): Promise<DocumentJobRow | null> {
+	const nowMs = Date.now();
+	const now = new Date(nowMs).toISOString();
+	const deadlineMs = 3_000;
+	const token = crypto.randomUUID();
+	const owner = deps.ownerMaintenance?.owner ?? (await getDbOwnerForAccessor(deps.accessor));
+	const granted = await owner.submit<DocumentLease | null>(
+		{
+			kind: "domain",
+			ownerKind: "domain_job",
+			command: {
+				op: "job.leaseDocument",
+				payload: {
+					requestId: token,
+					now,
+					deadlineMs,
+					actor: { kind: "scheduler" },
+					target: { kind: "workspace" },
+					input: { lease: { token, expiresAt: new Date(nowMs + 30 * 60_000).toISOString() } },
+				},
+			},
+		},
+		{ operation: "pipeline.document-worker.lease", lane: "write", deadlineMs, estimatedWorkUnits: 2 },
+	).result;
+	if (!granted) return null;
 	return {
-		agentId: doc.agent_id,
-		project: doc.project?.trim() || null,
+		id: granted.lease.jobId,
+		document_id: granted.document.id,
+		attempts: granted.attempts,
+		max_attempts: granted.attemptCap,
+		created_at: granted.createdAt ?? now,
+		grant: granted,
 	};
 }
 
-function chunkText(text: string, chunkSize: number, overlap: number): readonly string[] {
-	if (text.length <= chunkSize) return [text];
-
-	const chunks: string[] = [];
-	for (let start = 0; ; start += chunkSize - overlap) {
-		chunks.push(text.slice(start, start + chunkSize));
-		if (start + chunkSize >= text.length) return chunks;
-	}
+async function documentCommand<T = void>(
+	deps: DocumentWorkerDeps,
+	job: DocumentJobRow,
+	command: (
+		header: DomainWriteHeader,
+	) => Extract<DomainCommand, { op: "job.advanceDocument" | "job.settleDocument" | "job.applyDocumentChunk" }>,
+): Promise<T> {
+	const owner = deps.ownerMaintenance?.owner ?? (await getDbOwnerForAccessor(deps.accessor));
+	const deadlineMs = 3_000;
+	const request = command({
+		requestId: crypto.randomUUID(),
+		now: new Date().toISOString(),
+		deadlineMs,
+		actor: { kind: "continuation", continuation: { kind: "document", lease: job.grant.lease } },
+		target: { kind: "agent", scope: job.grant.scope },
+	});
+	return await owner.submit<T>(
+		{ kind: "domain", ownerKind: "domain_job", command: request },
+		{ operation: request.op, lane: "write", deadlineMs, estimatedWorkUnits: 2 },
+	).result;
 }
 
-function leaseDocumentJob(db: WriteDb, maxAttempts: number): DocumentJobRow | null {
-	const now = new Date().toISOString();
-
-	const row = db
-		.prepare(
-			`SELECT id, memory_id, document_id, job_type, payload,
-			        attempts, max_attempts, created_at
-			 FROM memory_jobs
-			 WHERE job_type = 'document_ingest'
-			   AND status = 'pending'
-			   AND attempts < ?
-			 ORDER BY created_at ASC
-			 LIMIT 1`,
-		)
-		.get(maxAttempts) as DocumentJobRow | undefined;
-
-	if (!row) return null;
-
-	db.prepare(
-		`UPDATE memory_jobs
-		 SET status = 'leased', leased_at = ?,
-		     attempts = attempts + 1, updated_at = ?
-		 WHERE id = ?`,
-	).run(now, now, row.id);
-
-	return { ...row, attempts: row.attempts + 1 };
+function settleDocumentJob(deps: DocumentWorkerDeps, job: DocumentJobRow, outcome: DocumentOutcome): Promise<void> {
+	return documentCommand(deps, job, (header) => ({
+		op: "job.settleDocument",
+		payload: { ...header, input: { outcome } },
+	}));
 }
 
-function completeJob(db: WriteDb, jobId: string): void {
-	const now = new Date().toISOString();
-	db.prepare(
-		`UPDATE memory_jobs
-		 SET status = 'completed', completed_at = ?, updated_at = ?
-		 WHERE id = ?`,
-	).run(now, now, jobId);
+function advanceDocumentJob(deps: DocumentWorkerDeps, job: DocumentJobRow, stage: DocumentStage): Promise<void> {
+	return documentCommand(deps, job, (header) => ({
+		op: "job.advanceDocument",
+		payload: { ...header, input: { stage } },
+	}));
 }
 
-function failJob(db: WriteDb, jobId: string, error: string, attempts: number, maxAttempts: number): void {
-	const now = new Date().toISOString();
-	const nextStatus = attempts >= maxAttempts ? "dead" : "pending";
-	db.prepare(
-		`UPDATE memory_jobs
-		 SET status = ?, error = ?, failed_at = ?, updated_at = ?
-		 WHERE id = ?`,
-	).run(nextStatus, error, now, now, jobId);
-}
-
-function readStoredDocument(db: WriteDb, docId: string): DocumentRow | undefined {
-	return prepareTypedStatement<DocumentRow>(db, "SELECT * FROM documents WHERE id = ?").get(docId);
-}
-function isDocumentDeleted(db: WriteDb, docId: string): boolean {
-	return readStoredDocument(db, docId)?.status === "deleted";
-}
-
-function updateDocumentStatus(db: WriteDb, docId: string, status: string, error?: string): void {
-	const now = new Date().toISOString();
-	if (error !== undefined) {
-		db.prepare(
-			`UPDATE documents
-			 SET status = ?, error = ?, updated_at = ?
-			 WHERE id = ? AND status != 'deleted'`,
-		).run(status, error, now, docId);
-	} else {
-		db.prepare(
-			`UPDATE documents
-			 SET status = ?, updated_at = ?
-			 WHERE id = ? AND status != 'deleted'`,
-		).run(status, now, docId);
-	}
-}
-
-function completeDocument(db: WriteDb, docId: string, chunkCount: number, memoryCount: number): void {
-	const now = new Date().toISOString();
-	db.prepare(
-		`UPDATE documents
-		 SET status = 'done', chunk_count = ?, memory_count = ?,
-		     completed_at = ?, updated_at = ?
-		 WHERE id = ? AND status != 'deleted'`,
-	).run(chunkCount, memoryCount, now, now, docId);
+function applyDocumentChunk(deps: DocumentWorkerDeps, job: DocumentJobRow, input: DomainDocumentChunk) {
+	return documentCommand<MemoryRevision>(deps, job, (header) => ({
+		op: "job.applyDocumentChunk",
+		payload: { ...header, input: { input } },
+	}));
 }
 
 async function processDocument(
@@ -224,15 +221,14 @@ async function processDocument(
 	}
 
 	if (doc.status === "done" || doc.status === "deleted") {
-		await writeTx(accessor, (db) => completeJob(db, job.id));
+		operation.cancelled = true;
 		operation.skipped++;
 		return { accepted: 0, skipped: 1, failed: 0 };
 	}
-	const documentScope = readDocumentScope(doc);
-	await writeTx(accessor, (db) => updateDocumentStatus(db, docId, "extracting"));
+	await advanceDocumentJob(deps, job, { kind: doc.source_type === "url" ? "fetching" : "extracting" });
 
 	let content: string;
-	let title = doc.title;
+	let fetchedTitle: string | undefined;
 
 	try {
 		if (doc.source_type === "url" && doc.source_url) {
@@ -240,7 +236,7 @@ async function processDocument(
 				maxBytes: pipelineCfg.documents.maxContentBytes,
 			});
 			content = result.content;
-			if (result.title && !title) title = result.title;
+			if (result.title && !doc.title) fetchedTitle = result.title;
 		} else {
 			content = doc.raw_content ?? "";
 		}
@@ -250,42 +246,10 @@ async function processDocument(
 		throw err;
 	}
 
-	let deletedAfterExtraction = false;
-	await writeTx(accessor, (db) => {
-		if (isDocumentDeleted(db, docId)) {
-			completeJob(db, job.id);
-			deletedAfterExtraction = true;
-		}
-	});
-	if (deletedAfterExtraction) {
-		operation.skipped++;
-		operation.cancelled = true;
-		return { accepted: 0, skipped: 1, failed: 0 };
-	}
-
 	if (content.length === 0) {
 		operation.operationClass = "extraction";
 		recordPipelineError("extraction", "EXTRACTION_PARSE_FAIL");
-		let deletedWhileEmpty = false;
-		await writeTx(accessor, (db) => {
-			if (isDocumentDeleted(db, docId)) {
-				completeJob(db, job.id);
-				deletedWhileEmpty = true;
-				return;
-			}
-			updateDocumentStatus(db, docId, "failed", "Empty content");
-			failJob(db, job.id, "Empty content", job.attempts, job.max_attempts);
-		});
-		if (deletedWhileEmpty) {
-			operation.skipped++;
-			operation.cancelled = true;
-			return {
-				accepted: operation.accepted,
-				skipped: operation.skipped,
-				failed: operation.failed,
-				causeFamily: operation.causeFamily,
-			};
-		}
+		await settleDocumentJob(deps, job, { kind: "failed", reason: "Empty content", permanent: false });
 		if (job.attempts >= job.max_attempts) {
 			operation.skipped++;
 			operation.failed++;
@@ -298,206 +262,55 @@ async function processDocument(
 			causeFamily: "invalid_input",
 		};
 	}
-	if (title && title !== doc.title) {
-		await writeTx(accessor, (db) => {
-			db.prepare("UPDATE documents SET title = ?, updated_at = ? WHERE id = ? AND status != 'deleted'").run(
-				title,
-				new Date().toISOString(),
-				docId,
-			);
-		});
-	}
-	await writeTx(accessor, (db) => updateDocumentStatus(db, docId, "chunking"));
-
 	const chunks = chunkText(content, pipelineCfg.documents.chunkSize, pipelineCfg.documents.chunkOverlap);
-
-	await writeTx(accessor, (db) => {
-		db.prepare("UPDATE documents SET chunk_count = ?, updated_at = ? WHERE id = ? AND status != 'deleted'").run(
-			chunks.length,
-			new Date().toISOString(),
-			docId,
-		);
+	await advanceDocumentJob(deps, job, {
+		kind: "indexing",
+		rawContent: content,
+		contentHash: normalizeAndHashContent(content).contentHash,
+		chunkCount: chunks.length,
+		fetchedTitle,
 	});
-	await writeTx(accessor, (db) => updateDocumentStatus(db, docId, "embedding"));
 
 	let memoriesCreated = 0;
 
-	let aborted = false;
 	for (let i = 0; i < chunks.length; i++) {
-		const chunkText = chunks[i];
-		if (!chunkText || chunkText.trim().length === 0) {
+		const chunk = chunks[i];
+		if (!chunk || chunk.content.trim().length === 0) {
 			operation.skipped++;
 			continue;
 		}
-		const vector = await fetchEmbedding(chunkText, embeddingCfg, "document", {
-			usage: { source: "artifact-index", agentId: documentScope.agentId },
+		const witness = {
+			storeId: "embeddings",
+			profileId: embeddingProfileFingerprint(embeddingCfg),
+			model: embeddingCfg.model,
+		};
+		const vector = await fetchEmbedding(chunk.content, embeddingCfg, "document", {
+			usage: { source: "artifact-index", agentId: job.grant.scope.agentId },
 			onFailure: (causeFamily) => {
 				operation.failed++;
 				operation.causeFamily ??= causeFamily;
 			},
 		});
-		await writeTx(accessor, (db) => {
-			if (isDocumentDeleted(db, docId)) {
-				completeJob(db, job.id);
-				aborted = true;
-				operation.cancelled = true;
-				return;
-			}
-			const storedDocument = readStoredDocument(db, docId);
-			if (!storedDocument || storedDocument.agent_id !== documentScope.agentId)
-				throw new Error("document_scope_changed");
-			const compartment = compartmentForWrite(db, {
-				agentId: documentScope.agentId,
-				sourceId: docId,
-				parentCompartment: storedDocument.compartment_id,
-			});
-			const normalized = normalizeAndHashContent(chunkText);
-			const canStoreVector = vector !== null && isActiveEmbeddingConfig(db, embeddingCfg);
-			const existingLink = db
-				.prepare(
-					`SELECT dm.memory_id FROM document_memories dm
-					 JOIN memories m ON m.id = dm.memory_id
-					 WHERE dm.document_id = ? AND m.content_hash = ?
-					   AND m.is_deleted = 0
-					 LIMIT 1`,
-				)
-				.get(docId, normalized.contentHash);
-			if (existingLink) {
-				operation.skipped++;
-				return;
-			}
-
-			const now = new Date().toISOString();
-			const existingScopedMemory = db
-				.prepare(
-					`SELECT id FROM memories
-					 WHERE content_hash = ?
-					   AND COALESCE(NULLIF(agent_id, ''), 'default') = ?
-					   AND COALESCE(project, '') = COALESCE(?, '')
-					   AND COALESCE(scope, '__NULL__') = '__NULL__'
-					   AND visibility = 'private'
-					   AND type = 'document_chunk'
-					   AND source_type = 'document'
-					   AND compartment_id IS ?
-					   AND author_user_id IS ?
-					   AND is_deleted = 0
-					 LIMIT 1`,
-				)
-				.get(
-					normalized.contentHash,
-					documentScope.agentId,
-					documentScope.project,
-					compartment,
-					storedDocument.author_user_id,
-				) as { id: string } | undefined;
-			const memId = existingScopedMemory?.id ?? crypto.randomUUID();
-
-			if (!existingScopedMemory) {
-				txIngestEnvelope(db, {
-					author: { userId: storedDocument.author_user_id, credential: `document:${doc.id}` },
-					parentCompartment: compartment,
-					id: memId,
-					content: normalized.storageContent,
-					normalizedContent: normalized.normalizedContent,
-					contentHash: normalized.contentHash,
-					who: docId,
-					why: "document_ingest",
-					project: WriteProject.fromSource(documentScope.project),
-					importance: 0.3,
-					type: "document_chunk",
-					tags: title ? `document:${title}` : null,
-					pinned: 0,
-					isDeleted: 0,
-					extractionStatus: "none",
-					embeddingModel: canStoreVector ? embeddingCfg.model : null,
-					extractionModel: null,
-					updatedBy: "document-worker",
-					memoryKind: "episodic",
-					sourceType: "document",
-					sourceId: docId,
-					agentId: documentScope.agentId,
-					visibility: "private",
-					createdAt: now,
-				});
-			}
-			db.prepare(
-				`INSERT OR IGNORE INTO document_memories
-				 (document_id, memory_id, chunk_index)
-				 VALUES (?, ?, ?)`,
-			).run(docId, memId, i);
-			if (canStoreVector && vector) {
-				if (vector.length !== embeddingCfg.dimensions) {
-					logger.warn("document-worker", "Embedding dimension mismatch, skipping vector insert", {
-						got: vector.length,
-						expected: embeddingCfg.dimensions,
-						documentId: docId,
-					});
-				} else {
-					const compartment = evidenceCompartmentInTx(db, documentScope.agentId, [{ kind: "memory", id: memId }]);
-					const previous = db
-						.prepare(
-							"SELECT id FROM embeddings WHERE source_type='memory' AND source_id=? AND agent_id=? AND compartment_id IS ?",
-						)
-						.get(memId, documentScope.agentId, compartment);
-					const embId = typeof previous?.id === "string" ? previous.id : crypto.randomUUID();
-					const blob = vectorToBlob(vector);
-					const embeddingHash = `memory:${documentScope.agentId}:${memId}:${normalized.contentHash}`;
-					db.prepare(
-						`INSERT INTO embeddings
-						 (id, content_hash, vector, dimensions, source_type,
-						  source_id, chunk_text, created_at, agent_id, compartment_id)
-						 VALUES (?, ?, ?, ?, 'memory', ?, ?, ?, ?, ?)
-						 ON CONFLICT(id) DO UPDATE SET
-						   vector = excluded.vector,
-						   dimensions = excluded.dimensions,
-						   compartment_id = excluded.compartment_id`,
-					).run(embId, embeddingHash, blob, vector.length, memId, chunkText, now, documentScope.agentId, compartment);
-					syncVecInsert(db, embId, vector);
-				}
-			}
-
+		const revision = await applyDocumentChunk(deps, job, {
+			...chunk,
+			ordinal: i,
+			contentHash: normalizeAndHashContent(chunk.content).contentHash,
+			embedding: vector === null ? null : { ...witness, vector },
+		});
+		if (revision.type === "document_chunk") {
 			memoriesCreated++;
 			operation.accepted++;
-		});
-		if (aborted) {
+		} else {
 			operation.skipped++;
-			return {
-				accepted: operation.accepted,
-				skipped: operation.skipped,
-				failed: operation.failed,
-				causeFamily: operation.causeFamily,
-			};
 		}
 	}
-	await writeTx(accessor, (db) => {
-		updateDocumentStatus(db, docId, "indexing");
-	});
-
-	await writeTx(accessor, (db) => {
-		if (isDocumentDeleted(db, docId)) {
-			completeJob(db, job.id);
-			aborted = true;
-			operation.cancelled = true;
-			return;
-		}
-		completeDocument(db, docId, chunks.length, memoriesCreated);
-		completeJob(db, job.id);
-	});
-	if (aborted) {
-		operation.skipped++;
-		return {
-			accepted: operation.accepted,
-			skipped: operation.skipped,
-			failed: operation.failed,
-			causeFamily: operation.causeFamily,
-		};
-	}
+	await settleDocumentJob(deps, job, { kind: "completed", chunkCount: chunks.length, memoryCount: memoriesCreated });
 
 	logger.info("document-worker", "Document processed", {
 		documentId: docId,
 		chunks: chunks.length,
 		memories: memoriesCreated,
-		title: title ?? "(untitled)",
+		title: doc.title || fetchedTitle || "(untitled)",
 	});
 	return {
 		accepted: operation.accepted,
@@ -617,7 +430,7 @@ export function startDocumentWorker(deps: DocumentWorkerDeps): DocumentWorkerHan
 
 		try {
 			const leasedAt = Date.now();
-			const job = await writeTx(deps.accessor, (db) => leaseDocumentJob(db, deps.pipelineCfg.worker.maxRetries));
+			const job = await leaseDocumentJob(deps);
 
 			if (!job) return;
 			const operation = operations.get(job.id) ?? {
@@ -642,18 +455,17 @@ export function startDocumentWorker(deps: DocumentWorkerDeps): DocumentWorkerHan
 					error: msg,
 				});
 
-				await writeTx(deps.accessor, (db) => {
-					if (job.document_id && isDocumentDeleted(db, job.document_id)) {
-						completeJob(db, job.id);
-						operation.state.skipped++;
-						operation.state.cancelled = true;
-						return;
-					}
-					failJob(db, job.id, msg, job.attempts, job.max_attempts);
-					if (job.document_id) {
-						updateDocumentStatus(db, job.document_id, "failed", msg);
-					}
-				});
+				const prior = await terminalStatus(job.id);
+				if (prior === "leased") {
+					await settleDocumentJob(deps, job, {
+						kind: "failed",
+						reason: msg.slice(0, 1_000) || "Document failed",
+						permanent: false,
+					});
+				} else if (prior === "completed") {
+					operation.state.skipped++;
+					operation.state.cancelled = true;
+				}
 				operation.state.causeFamily ??= normalizePipelineCause(err);
 				const status = await terminalStatus(job.id);
 				if (status === "dead") {

@@ -1,6 +1,7 @@
+import { isAgentKnownFenced } from "../../agents/identity/removal";
+import { isolationPrincipal } from "../../auth/principal";
 import { readPointerMiddleware } from "../../recall/scope/pointers";
 import type { Hono } from "hono";
-import { resolveAgentId } from "../../agents/identity/agent-id.js";
 import { parentSessionKeyFromOpenClaw } from "../../agents/cross-agent/subagent-context";
 import { requirePermission, requirePermissionWithRateLimit } from "../../auth";
 
@@ -13,7 +14,6 @@ import type { TranscriptRow } from "@signet/core-binding";
 import { contentRead } from "../../recall/scope/content-read";
 import { scopeReader, type ReadScope } from "../../recall/scope/read-scope";
 import { resolveRouteReadScope } from "./read-scope";
-import { getDbAccessor } from "../../db/owner/accessor.js";
 import { jsonBody } from "../server/request-body";
 import { reportReadResult } from "../server/request-read";
 import {
@@ -263,8 +263,11 @@ export function registerSessionRoutes(app: Hono, deps: SessionRoutesDeps): void 
 		});
 		if (!access.ok) return c.json({ error: "Transcript not found" }, 404);
 		const presence = getAgentPresenceForSessionAgent(key, agent.agentId);
+		const principal = c.get("principal");
+		if (!principal) return c.json({ error: "Transcript not found" }, 404);
 		const result = await deleteSessionTranscript(
 			{
+				principal: isolationPrincipal(principal),
 				sessionKey: key,
 				generation,
 				agentId: agent.agentId,
@@ -371,6 +374,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRoutesDeps): void 
 	app.post("/api/sessions/:key{(?!summaries$)[^/]+}/renew", async (c) => {
 		const scopedAgent = resolveScopedAgentId(c, c.req.query("agent_id"), "default");
 		if (scopedAgent.error) return c.json({ error: scopedAgent.error }, 403);
+		if (await isAgentKnownFenced(scopedAgent.agentId)) return c.json({ error: "agent_write_fenced" }, 409);
 		const key = normalizeSessionKey(c.req.param("key"));
 		const session = listLiveSessions(scopedAgent.agentId).find((s) => s.key === key);
 		if (!session) {

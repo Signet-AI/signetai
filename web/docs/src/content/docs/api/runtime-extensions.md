@@ -94,11 +94,26 @@ Changing from `group` to another policy requires clearing the group.
 
 ### DELETE /api/agents/:name
 
-Remove an agent. Requires `admin`. The `default` agent cannot be removed
+Remove an agent. Requires `admin`; a credential limited to an agent or project
+gets `403`. The `default` agent cannot be removed
 (`400`).
 
-By default the agent is archived: its memories and graph records are marked
-archived and kept. With `purge=true`, the agent's rows are deleted.
+Without `purge=true`, the daemon fences the agent against writes, archives its
+records, then removes it from the local roster. An interrupted archive continues
+by itself after a daemon or database restart. `GET /api/agents` marks unfinished archives with
+`status: "archiving"`. This is not the reversible archive operation available
+in an [organization](/api/organization/#agents).
+
+An unscoped administrator can send `Prefer: respond-async` to receive
+`202` and a `Location` header if archiving continues after admission. Poll
+`GET /api/agents/:id?archiveStatus=true` for `running`, `paused`, or `complete`.
+An archive pauses only after 30 minutes without progress; repeat the DELETE to
+resume it. The same preference makes a
+repeat request for a completed archive return success without archiving again.
+`signet agent remove <name>` waits up to one minute after admission. If it is
+still running, `signet agent remove <name> --status` checks without restarting it.
+
+With `purge=true`, the daemon fences the agent and waits for deletion to finish.
 
 | Query | Description |
 |---|---|
@@ -117,8 +132,19 @@ archived and kept. With `purge=true`, the agent's rows are deleted.
 
 `rows` counts changed rows by kind; keys vary with what the agent owned.
 
-**Errors:** `404` if the agent does not exist. `500` with `error` if any step
-fails; nothing is committed.
+The agent is also taken out of `agents.roster` in `agent.yaml`. If Signet
+cannot do that, for example because `agent.yaml` links to a read-only file, the
+removal still succeeds and the response has a `warning` that names the file.
+Delete the entry yourself, or make the file writable and restart the daemon.
+Don't repeat the removal. Background removals report the same `warning` in
+their `complete` status, and the CLI prints it and exits `0`.
+
+**Errors:** `404` if the agent does not exist; `409` with
+`reason: "already_archived"` if you repeat a completed archive without
+`Prefer: respond-async`; `409` with
+`reason: "purge_already_admitted"` if a purge is already running. `503` with
+`reason: "purge_incomplete"` means deletion started but did not finish. It can
+resume after restart; retry the same request if the job is incomplete.
 
 ## Skills
 

@@ -3,7 +3,7 @@ const createHookUploads = migrationAt(180);
 import { describe, expect, test } from "bun:test";
 
 import { formatLivePromptTranscript } from "./capture";
-import { type CaptureEnqueueInput, enqueueTranscriptCaptureInTx } from "./owner";
+import { type CaptureEnqueueInput, prepareCaptureAdmission } from "./owner";
 
 describe("transcript capture helpers", () => {
 	test("formats live prompt transcript with optional assistant turn", () => {
@@ -43,6 +43,8 @@ describe("transcript capture helpers", () => {
 			};
 			const prepared: CaptureEnqueueInput = {
 				input: {
+					basePath: "/scratch",
+					workspaceRoots: ["/scratch"],
 					agentId: upload.agentId,
 					harness: upload.harness,
 					sessionKey: upload.sessionKey,
@@ -60,17 +62,17 @@ describe("transcript capture helpers", () => {
 				createdAt: new Date().toISOString(),
 				maxAttempts: 3,
 			};
-			expect(enqueueTranscriptCaptureInTx(db, prepared)).toBe("capture-existing");
+			expect(prepareCaptureAdmission(db, prepared)).toEqual({ kind: "receipt", id: "capture-existing" });
 			for (const binding of [{ principalId: "bob" }, { credentialId: "key-b" }, { credentialKind: "api_key" }]) {
 				expect(() =>
-					enqueueTranscriptCaptureInTx(db, {
+					prepareCaptureAdmission(db, {
 						...prepared,
 						input: { ...prepared.input, upload: { ...upload, ...binding } },
 					}),
 				).toThrow("Transcript upload not found");
 			}
 			expect(() =>
-				enqueueTranscriptCaptureInTx(db, {
+				prepareCaptureAdmission(db, {
 					...prepared,
 					input: { ...prepared.input, agentId: "agent-b", upload: { ...upload, agentId: "agent-b" } },
 				}),
@@ -78,7 +80,7 @@ describe("transcript capture helpers", () => {
 			expect(db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_uploads").get()).toEqual({ count: 0 });
 			expect(db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_receipts").get()).toEqual({ count: 1 });
 			db.exec("UPDATE hook_transcript_receipts SET consumed_at = datetime('now','-8 days')");
-			expect(() => enqueueTranscriptCaptureInTx(db, prepared)).toThrow("Transcript upload not found");
+			expect(() => prepareCaptureAdmission(db, prepared)).toThrow("Transcript upload not found");
 		} finally {
 			db.close();
 		}

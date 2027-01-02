@@ -1,9 +1,50 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { createToken } from "../../../platform/daemon/src/auth/tokens";
 import { OrgDaemon } from "./daemon";
 import { Fixture } from "./fixture";
 import { record, request, success, text, until, type Credential } from "./http";
+
+for (const mode of ["local", "team", "hybrid"] as const) {
+	test(`batch modify preserves the ${mode} miss response`, async () => {
+		const daemon = await OrgDaemon.create(async (fixture) => {
+			const path = join(fixture.workspace, "agent.yaml");
+			const config = await readFile(path, "utf8");
+			expect(config).toContain("mode: team");
+			await writeFile(path, config.replace("mode: team", `mode: ${mode}`));
+		});
+		try {
+			const credential =
+				mode === "local"
+					? {}
+					: {
+							bearer: createToken(
+								await readFile(join(daemon.workspace, "runtime", "auth-secret")),
+								{
+									sub: "batch-miss-writer",
+									role: "agent",
+									scope: { agent: "default" },
+								},
+								600,
+							),
+						};
+			const response = await request(daemon.origin, "/api/memory/modify", credential, "POST", {
+				reason: "batch correction",
+				patches: [{ id: "absent", importance: 0.5 }],
+			});
+			expect(response.status).toBe(200);
+			expect(response.body).toEqual({
+				total: 1,
+				updated: 0,
+				results: [{ id: "absent", status: "not_found", ...(mode === "local" ? {} : { error: "Not found" }) }],
+			});
+		} finally {
+			await daemon.dispose();
+		}
+	}, 120_000);
+}
 
 for (const verb of ["patch", "delete", "modify", "recover"] as const) {
 	test(`non-audience ${verb} treats HR evidence as absent`, async () => {
@@ -644,6 +685,14 @@ test("an idempotent replay returns the stored row a fresh read returns and flags
 		const id = text(record(success(await remember({ content: "original content one" }), "first write")).id);
 		const read = async () => record(success(await request(daemon.origin, `/api/memory/${id}`, alice.session), "read"));
 		const stored = await read();
+		const db = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
+		try {
+			expect(
+				db.query("SELECT COUNT(*) AS n FROM embeddings WHERE source_type='memory' AND source_id=?").get(id),
+			).toEqual({ n: 0 });
+		} finally {
+			db.close();
+		}
 		const replayOf = (fields: Record<string, unknown>) => ({
 			id,
 			type: fields.type,
@@ -651,7 +700,7 @@ test("an idempotent replay returns the stored row a fresh read returns and flags
 			pinned: Boolean(fields.pinned),
 			importance: fields.importance,
 			content: fields.content,
-			embedded: true,
+			embedded: false,
 			deduped: true,
 		});
 		const identical = await remember({ content: "original content one" });

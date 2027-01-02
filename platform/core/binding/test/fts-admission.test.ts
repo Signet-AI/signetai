@@ -1593,6 +1593,17 @@ test("core helper writes publish FTS admission within their savepoint and roll b
 	}
 });
 
+test("a clean FTS flush does not need a writable connection", () => {
+	const { raw, db } = fixture();
+	try {
+		raw.exec("PRAGMA query_only = ON");
+		flushFtsAdmissionWrites(db);
+		expect(raw.prepare("SELECT 1 FROM fts_shard_dirty LIMIT 1").get()).toBeNull();
+	} finally {
+		raw.close();
+	}
+});
+
 test("a flush publishes FTS admission an unwrapped statement on the writer left pending", () => {
 	const { raw, db } = fixture();
 	try {

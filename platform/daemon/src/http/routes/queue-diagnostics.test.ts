@@ -1,13 +1,27 @@
 import { createMigrationDb } from "../../../../core/binding/test/migrations/fixture.ts";
 
 import type { Connection as Database } from "@signet/core-binding";
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Hono } from "hono";
 import { runMigrations } from "../../../../core/binding/test/migrations/fixture.ts";
-import type { DbAccessor, ReadDb, WriteDb } from "../../db/owner/accessor";
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
+import { createToken, generateSecret, parseAuthConfig } from "../../auth";
+import { createIdentityMiddleware } from "../../auth/identity-middleware";
+import { localPrincipal } from "../../auth/principal";
+import { closeDbAccessor, getDbAccessor, type DbAccessor, type ReadDb, type WriteDb } from "../../db/owner/accessor";
+import { getDbOwnerForAccessor } from "../../db/owner/runtime";
+import {
+	closeRegisteredDbOwnerMaintenance,
+	createDbOwnerMaintenance,
+	registerDbOwnerMaintenance,
+} from "../../db/maintenance/maintenance";
 import { createRateLimiter } from "../../db/maintenance/repair-actions";
 import { registerPipelineRoutes } from "./pipeline-routes";
 import { registerQueueDiagnosticsRoutes } from "./queue-diagnostics";
+import { registerRepairRoutes } from "./repair-routes";
 
 function makeAccessor(db: Database): DbAccessor {
 	return {
@@ -35,7 +49,7 @@ function makeAccessor(db: Database): DbAccessor {
 	};
 }
 
-function seedDb(db: Database): void {
+function seedDb(db: Pick<WriteDb, "prepare">): void {
 	const nowIso = new Date().toISOString();
 	const oldIso = new Date(Date.now() - 45 * 24 * 60 * 60 * 1000).toISOString();
 	const memRow = db
@@ -160,16 +174,28 @@ describe("/api/diagnostics/queue", () => {
 });
 
 describe("POST /api/diagnostics/queue/repair", () => {
-	let env: DbEnv;
-	beforeEach(() => {
-		env = setup();
+	let root: string;
+	let accessor: DbAccessor;
+	let app: Hono;
+	beforeEach(async () => {
+		root = mkdtempSync(join(tmpdir(), "queue-repair-"));
+		await initTestDbAccessor(join(root, "memory", "memories.db"), { agentsDir: root });
+		accessor = getDbAccessor();
+		await accessor.withWriteTxAsync(seedDb);
+		app = new Hono();
+		app.use("*", async (c, next) => {
+			c.set("principal", localPrincipal());
+			await next();
+		});
+		registerQueueDiagnosticsRoutes(app, { accessor, limiter: createRateLimiter() });
 	});
-	afterEach(() => {
-		env.db.close();
+	afterEach(async () => {
+		await closeDbAccessor();
+		rmSync(root, { recursive: true, force: true });
 	});
 
 	it("rejects retired summary repair tables with an actionable status", async () => {
-		const res = await env.app.request("/api/diagnostics/queue/repair", {
+		const res = await app.request("/api/diagnostics/queue/repair", {
 			method: "POST",
 			headers: { "content-type": "application/json" },
 			body: JSON.stringify({ action: "requeue", tables: ["summary"] }),
@@ -181,28 +207,32 @@ describe("POST /api/diagnostics/queue/repair", () => {
 	});
 
 	it("requeues a quarantined transcript capture only when capture is selected", async () => {
-		env.db
-			.prepare(
-				`INSERT INTO transcript_capture_jobs (id, agent_id, harness, session_key, session_id, transcript,
+		await accessor.withWriteTxAsync((db) =>
+			db
+				.prepare(
+					`INSERT INTO transcript_capture_jobs (id, agent_id, harness, session_key, session_id, transcript,
 					captured_at, status, attempts, max_attempts, created_at, updated_at, error)
 				 VALUES ('tcj_poison', 'default', 'codex', 's', 's', 'User: x', ?, 'quarantined', 2, 5, ?, ?, ?)`,
-			)
-			.run(
-				"2026-06-20T10:00:00.000Z",
-				"2026-06-20T10:00:00.000Z",
-				"2026-06-20T10:00:00.000Z",
-				"crashed_daemon (2/2): the daemon exited while this capture was processing; quarantined until an operator retries it",
-			);
+				)
+				.run(
+					"2026-06-20T10:00:00.000Z",
+					"2026-06-20T10:00:00.000Z",
+					"2026-06-20T10:00:00.000Z",
+					"crashed_daemon (2/2): the daemon exited while this capture was processing; quarantined until an operator retries it",
+				),
+		);
 		const status = () =>
-			env.db.prepare("SELECT status, attempts, error FROM transcript_capture_jobs WHERE id = 'tcj_poison'").get();
-		const memoryOnly = await env.app.request("/api/diagnostics/queue/repair", {
+			accessor.withReadDbAsync((db) =>
+				db.prepare("SELECT status, attempts, error FROM transcript_capture_jobs WHERE id = 'tcj_poison'").get(),
+			);
+		const memoryOnly = await app.request("/api/diagnostics/queue/repair", {
 			method: "POST",
 			headers: { "content-type": "application/json" },
 			body: JSON.stringify({ action: "requeue", tables: ["memory"], dryRun: false }),
 		});
 		expect(memoryOnly.status).toBe(200);
-		expect(status()).toMatchObject({ status: "quarantined", attempts: 2 });
-		const capture = await env.app.request("/api/diagnostics/queue/repair", {
+		expect(await status()).toMatchObject({ status: "quarantined", attempts: 2 });
+		const capture = await app.request("/api/diagnostics/queue/repair", {
 			method: "POST",
 			headers: { "content-type": "application/json" },
 			body: JSON.stringify({ action: "requeue", tables: ["capture"], dryRun: false }),
@@ -211,45 +241,163 @@ describe("POST /api/diagnostics/queue/repair", () => {
 		expect(capture.status, body.message).toBe(200);
 		expect(body).toMatchObject({ success: true, affected: 1 });
 		expect(body.message).toContain("1 quarantined transcript capture(s)");
-		expect(status()).toEqual({ status: "pending", attempts: 0, error: null });
+		expect(await status()).toEqual({ status: "pending", attempts: 0, error: null });
+	});
+
+	for (const mode of ["local", "team"] as const) {
+		it.each([
+			["requeue", "memory", "/api/diagnostics/queue/repair", { status: "pending" }],
+			["cancel", "memory", "/api/diagnostics/queue/repair", { status: "cancelled" }],
+			["prune", "memory", "/api/diagnostics/queue/repair", null],
+			["requeue", "capture", "/api/diagnostics/queue/repair", { status: "pending" }],
+			["requeue", "memory", "/api/repair/requeue-dead", { status: "pending" }],
+		] as const)(`admits %s of %s via %s in ${mode} mode`, async (action, table, path, expected) => {
+			const secret = generateSecret();
+			const config = { ...parseAuthConfig(undefined, root), mode };
+			const routes = new Hono();
+			routes.use("*", createIdentityMiddleware(config, secret));
+			registerQueueDiagnosticsRoutes(routes, { accessor, limiter: createRateLimiter(), authConfig: config });
+			registerRepairRoutes(routes, { getDbAccessor: () => accessor, authConfig: config });
+			const at = "2020-01-01T00:00:00.000Z";
+			await accessor.withWriteTxAsync((db) => {
+				db.prepare("UPDATE memory_jobs SET created_at=?, updated_at=? WHERE id='dead-mem-1'").run(at, at);
+				db.prepare(`INSERT INTO transcript_capture_jobs (id,agent_id,harness,session_key,session_id,transcript,
+					captured_at,status,attempts,max_attempts,created_at,updated_at)
+					VALUES ('quarantined-1','default','codex','s','s','User: evidence',?,'quarantined',2,5,?,?)`).run(at, at, at);
+			});
+			const send = (role: "admin" | "operator", dryRun: boolean) =>
+				routes.request(path, {
+					method: "POST",
+					headers: {
+						"content-type": "application/json",
+						...(mode === "team"
+							? {
+									authorization: `Bearer ${createToken(secret, { sub: "review-w1", role, scope: role === "admin" ? {} : { agent: "default" } }, 60)}`,
+								}
+							: {}),
+					},
+					body: JSON.stringify({ action, tables: [table], dryRun }),
+				});
+			const state = () =>
+				accessor.withReadDbAsync((db) =>
+					table === "capture"
+						? (db.prepare("SELECT status FROM transcript_capture_jobs WHERE id='quarantined-1'").get() ?? null)
+						: (db.prepare("SELECT status FROM memory_jobs WHERE id='dead-mem-1'").get() ?? null),
+				);
+			const initial = { status: table === "capture" ? "quarantined" : "dead" };
+			if (mode === "team") {
+				expect((await send("operator", false)).status).toBe(403);
+				expect(await state()).toEqual(initial);
+			}
+			if (path === "/api/diagnostics/queue/repair") {
+				const preview = await send("admin", true);
+				const body = await preview.json();
+				expect(preview.status, body.message).toBe(200);
+				expect(body).toMatchObject({ success: true, affected: 0, message: expect.stringContaining("1") });
+				expect(await state()).toEqual(initial);
+			}
+			const response = await send("admin", false);
+			const body = await response.json();
+			expect(response.status, body.message).toBe(200);
+			expect(body).toMatchObject({ success: true, affected: 1 });
+			expect(await state()).toEqual(expected);
+		});
+	}
+
+	it.each([{ agent: "default" }, { project: "/fx" }, { agent: "default", project: "/fx" }])(
+		"denies workspace queue repair to an admin bound to %j",
+		async (scope) => {
+			const secret = generateSecret();
+			const config = { ...parseAuthConfig(undefined, root), mode: "team" } as const;
+			const routes = new Hono();
+			routes.use("*", createIdentityMiddleware(config, secret));
+			registerQueueDiagnosticsRoutes(routes, { accessor, limiter: createRateLimiter(), authConfig: config });
+			const token = createToken(secret, { sub: "bound-admin", role: "admin", scope }, 60);
+			const request = (path: string, body?: object) =>
+				routes.request(path, {
+					method: "POST",
+					headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+					body: JSON.stringify(body),
+				});
+			for (const tables of [["memory"], ["capture"]]) {
+				for (const dryRun of [true, false]) {
+					const response = await request("/api/diagnostics/queue/repair", { action: "requeue", tables, dryRun });
+					expect(response.status).toBe(403);
+				}
+			}
+			expect(
+				await accessor.withReadDbAsync((db) =>
+					db.prepare("SELECT status FROM memory_jobs WHERE id='dead-mem-1'").get(),
+				),
+			).toEqual({ status: "dead" });
+		},
+	);
+
+	it("refuses workspace stale-lease repair for a bound admin without releasing a foreign lease", async () => {
+		const dbPath = join(root, "memory", "memories.db");
+		const owner = await getDbOwnerForAccessor(accessor);
+		registerDbOwnerMaintenance(createDbOwnerMaintenance({ dbPath, owner }));
+		try {
+			const stale = "2020-01-01T00:00:00.000Z";
+			await accessor.withWriteTxAsync((db) => {
+				db.prepare(
+					"INSERT INTO documents (id,source_type,agent_id,project,created_at,updated_at) VALUES ('other-doc','text','other','/fx',?,?)",
+				).run(stale, stale);
+				db.prepare(
+					"UPDATE memory_jobs SET document_id='other-doc', status='leased', attempts=1, leased_at=? WHERE id='dead-mem-1'",
+				).run(stale);
+			});
+			const secret = generateSecret();
+			const config = { ...parseAuthConfig(undefined, root), mode: "team" } as const;
+			const routes = new Hono();
+			routes.use("*", createIdentityMiddleware(config, secret));
+			registerRepairRoutes(routes, { getDbAccessor: () => accessor, authConfig: config });
+			const state = () =>
+				accessor.withReadDbAsync((db) => db.prepare("SELECT status FROM memory_jobs WHERE id='dead-mem-1'").get());
+			for (const scope of [{ agent: "default", project: "/fx" }, { agent: "default" }, { project: "/fx" }, {}]) {
+				const token = createToken(secret, { sub: "lease-admin", role: "admin", scope }, 60);
+				const response = await routes.request("/api/repair/release-leases", {
+					method: "POST",
+					headers: { authorization: `Bearer ${token}` },
+				});
+				const bound = "agent" in scope || "project" in scope;
+				expect(response.status).toBe(bound ? 403 : 200);
+				expect(await state()).toEqual({ status: bound ? "leased" : "pending" });
+			}
+		} finally {
+			await closeRegisteredDbOwnerMaintenance();
+		}
+	});
+
+	it("refuses a workspace retention sweep to a project-bound admin", async () => {
+		const secret = generateSecret();
+		const config = { ...parseAuthConfig(undefined, root), mode: "team" } as const;
+		const routes = new Hono();
+		routes.use("*", createIdentityMiddleware(config, secret));
+		registerRepairRoutes(routes, { getDbAccessor: () => accessor, authConfig: config });
+		const token = createToken(secret, { sub: "retention-admin", role: "admin", scope: { project: "/fx" } }, 60);
+		const response = await routes.request("/api/repair/retention-sweep", {
+			method: "POST",
+			headers: { authorization: `Bearer ${token}` },
+		});
+		expect(response.status).toBe(403);
 	});
 
 	it("rejects invalid action with 400", async () => {
-		const res = await env.app.request("/api/diagnostics/queue/repair", {
+		const res = await app.request("/api/diagnostics/queue/repair", {
 			method: "POST",
 			headers: { "content-type": "application/json" },
 			body: JSON.stringify({ action: "explode" }),
 		});
 		expect(res.status).toBe(400);
 	});
-});
 
-describe("repair action integration via the new dispatch path", () => {
 	it("returns a structured result when a repair action throws (no unstructured 500)", async () => {
-		const db = createMigrationDb(":memory:");
+		const owner = await getDbOwnerForAccessor(accessor);
+		const submit = spyOn(owner, "submit").mockImplementation(() => {
+			throw new Error("simulated degraded runtime: DB owner is closed");
+		});
 		try {
-			runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
-			const throwingAccessor: DbAccessor = {
-				withReadDb: () => {
-					throw new Error("simulated degraded runtime: DbAccessor is closed");
-				},
-				withWriteTx: () => {
-					throw new Error("simulated degraded runtime: DbAccessor is closed");
-				},
-				withReadDbAsync: async () => {
-					throw new Error("simulated degraded runtime: DbAccessor is closed");
-				},
-				withWriteTxAsync: async () => {
-					throw new Error("simulated degraded runtime: DbAccessor is closed");
-				},
-				close(): void {},
-			};
-			const app = new Hono();
-			registerQueueDiagnosticsRoutes(app, {
-				accessor: throwingAccessor,
-				limiter: createRateLimiter(),
-			});
-
 			const res = await app.request("/api/diagnostics/queue/repair", {
 				method: "POST",
 				headers: { "content-type": "application/json" },
@@ -262,7 +410,7 @@ describe("repair action integration via the new dispatch path", () => {
 			expect(body.action).toBe("cancel");
 			expect(body.message).toMatch(/simulated degraded runtime/);
 		} finally {
-			db.close();
+			submit.mockRestore();
 		}
 	});
 });

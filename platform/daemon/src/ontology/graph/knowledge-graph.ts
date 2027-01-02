@@ -1,3 +1,4 @@
+import { isAgentWriteFencedInTx } from "../../agents/identity/removal";
 import { knowledgeReadDb, knowledgeReadQuery, type KnowledgeReadDb } from "./hygiene";
 import { readScopeSql, type ReadScope } from "../../recall/scope/read-scope";
 import type {
@@ -16,6 +17,7 @@ import type {
 import { CLAIM_TIME_PRECISIONS, SOURCE_NATIVE_TOPOLOGY_ENTITY_TYPES } from "@signet/core";
 import type { DbAccessor, ReadDb } from "../../db/owner/accessor";
 import { DbOwnerError } from "../../db/owner/errors";
+import { escapeLike } from "../../db/owner/sql-utils";
 import { DB_OWNER_READ_DEADLINE_MS } from "../../db/owner/runtime";
 import { runWriteTxAsync } from "../../db/owner/accessor";
 import { utcTimestampMs } from "../../dreaming/evidence/episodic-sources";
@@ -1379,8 +1381,8 @@ export async function listKnowledgeEntities(
 		args.push(params.type);
 	}
 	if (params.query) {
-		conditions.push("e.canonical_name LIKE ?");
-		args.push(`%${params.query.trim().toLowerCase()}%`);
+		conditions.push("e.canonical_name LIKE ? ESCAPE '\\'");
+		args.push(`%${escapeLike(params.query.trim().toLowerCase())}%`);
 	}
 	const rows = await knowledgeReadQuery<Array<Record<string, unknown>>>(
 		{
@@ -1876,6 +1878,7 @@ export async function getEntityHealth(
 
 export async function propagateMemoryStatus(accessor: DbAccessor, agentId: string): Promise<number> {
 	return await runWriteTxAsync(accessor, (db) => {
+		if (isAgentWriteFencedInTx(db, agentId)) return 0;
 		const stale = db
 			.prepare(
 				`SELECT id

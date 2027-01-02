@@ -8,6 +8,22 @@ description: "Git sync, updates, diagnostics, repair, and pipeline operation end
 Health probes, `GET /api/status`, and queue diagnostics are documented in the
 [Health and status API](/api/health-status/).
 
+## Local agent purge
+
+An unscoped administrator can send
+`DELETE /api/agents/:name?purge=true` with `Prefer: respond-async`. The
+daemon returns `202` with `{ jobId, agentId }` and a `Location` header
+after it commits the purge job and blocks new writes for that agent.
+Without that preference, the request waits for completion.
+
+Poll the `Location` (`GET /api/agents/:agentId?purgeJob=:jobId`) for
+`{ jobId, phase, error, rows?, warning? }`. `complete` includes the deletion
+receipt, and a `warning` if `agent.yaml` still lists the agent;
+`failed` means the purge did not finish. Other phases are in progress.
+Disconnecting does not cancel the purge. The local `signet agent purge`
+command reports acceptance immediately and waits for the terminal receipt.
+For organization workspaces, use the [organization agent purge](/api/organization/#agents).
+
 ## Git
 
 Optional git commit and sync of the workspace directory. All routes require
@@ -306,7 +322,7 @@ Transcript capture and artifact diagnostics for one agent.
 | `capture` | Capture queue counts (`pending`, `processing`, `completed`, `failed`, `dead`, `oldestPendingAt`, `lastError`) plus `quarantined`, `stuckSessions`, `waiting`, and `dropped` (defined in [`GET /api/status`](/api/health-status/#get-apistatus)). |
 | `sessionStore` | `{ rows, oldestUpdatedAt, newestUpdatedAt }` for stored session transcripts. |
 | `conversion` | Older sessions the daemon still has to move to its current storage format: `remaining`, `refused` (reason to count; these stay readable and searchable as they are), `copies` (second copies of a session's text that older versions stored: `remaining`, and `kept` with reason to count for copies that hold something the session does not), and `waitingForDisk` with `requiredBytes` and `freeBytes`, or `null`. |
-| `deletions` | `cannotResume`: started transcript deletions that failed again when the daemon last tried to finish them. Each one is logged once per daemon start. |
+| `deletions` | `pending`: a transcript deletion has not finished. `cannotResume`: started deletions that failed again when the daemon last tried to finish them. `failures`: up to 20 of them as `{ agentId, sessionKey, reason }`. Each failure is logged once per daemon start. After an upgrade, the daemon also resumes deletions admitted by older versions within their saved scope. |
 | `artifacts` | `manifests`, `transcriptArtifacts`, `summaryArtifacts`, `pendingSummaries`, `failedSummaries`, `missingTranscriptArtifacts`, `missingSummaryArtifacts`. |
 | `audit` | `{ latestLogs, finalLogs, newestAuditAt }`. `omittedReason` is set when the counts are not available for the agent. |
 
@@ -494,7 +510,8 @@ Return up to 50 dead memory jobs to `pending`. Takes no body.
 ### POST /api/repair/release-leases
 
 Release stale memory job leases. Jobs with retries left return to `pending`;
-the others move to `dead`. Takes no body.
+the others move to `dead`. Takes no body. This is workspace-wide; an
+agent- or project-bound admin receives `403`.
 
 ```json
 {
@@ -521,6 +538,7 @@ index is consistent; read `message`.
 ### POST /api/repair/retention-sweep
 
 Run a retention cleanup sweep now instead of waiting for the retention worker.
+This is workspace-wide; an agent- or project-bound admin receives `403`.
 
 ```json
 {

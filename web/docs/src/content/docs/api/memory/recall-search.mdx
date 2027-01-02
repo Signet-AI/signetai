@@ -648,7 +648,7 @@ curl -s http://localhost:3850/api/memory/feedback \
 }
 ```
 
-- `recorded` is the number of valid entries in `feedback`. `accepted` counts those whose memory ID is recorded for this session and agent; `rejected` is the rest.
+- `recorded` is the number of valid entries in `feedback`. `accepted` counts memories recorded for this session and agent that are still eligible under the request's read scope. `rejected` is the rest. Only accepted ratings are used for graph feedback.
 - `{ "ok": true, "recorded": 1, "fallback": true }` means that graph path feedback failed and only the ratings were saved. `recorded` then counts the saved ratings.
 
 | Status | `error` | When |

@@ -1,4 +1,15 @@
-import { rethrowCoreIsolationError } from "../../auth/write-destination";
+import { isAgentWriteFenceError, isAgentWriteFenced } from "../../agents/identity/removal";
+import type {
+	DomainTarget,
+	DomainWriteHeader,
+	EmbeddingUpdate,
+	MemoryEmbeddingResult,
+	MemoryMutationResult,
+	MemorySaved,
+	RememberTranscript,
+} from "@signet/core-binding";
+import { isolationPrincipal } from "../../auth/principal";
+import { classifyCoreIsolationError, rethrowCoreIsolationError } from "../../auth/write-destination";
 import type { AuthoredExportRow, DocumentRow, ScopeFingerprint, ForgetCandidatesQuery } from "@signet/core-binding";
 import { resolveHome as resolveCodexHome } from "@signet/connector-codex/home";
 import { auditOrgExport } from "../../auth/organization-admin";
@@ -12,7 +23,7 @@ import { type AgentRosterReadPolicy, applyRecallScoreThreshold, redactCredential
 import type { Context, Hono, MiddlewareHandler } from "hono";
 import { readPendingResponse } from "../../db/integrity/read-pending";
 import { ensureAgentRegistered, getAgentScope, resolveDaemonAgentId } from "../../agents/identity/agent-id";
-import { resolveHookReadScope, resolvePrincipalReadScope } from "../hooks/read-scope";
+import { resolveHookReadScope } from "../hooks/read-scope";
 import {
 	aggregateRecall,
 	parseAggregateRecallBudget,
@@ -24,22 +35,14 @@ import {
 	type ConcurrencyAdmission,
 	createConcurrencyAdmission,
 } from "../../runtime/concurrency/admission";
-import { normalizeAndHashContent } from "../../recall/text/content-normalization";
 import { getDatabaseIntegrityStatus } from "../../db/integrity/integrity";
-import {
-	getDbAccessor,
-	prepareTypedStatement,
-	type ReadDb,
-	runWriteTxAsync,
-	type WriteDb,
-} from "../../db/owner/accessor";
-import { evidenceCompartmentInTx, syncVecDeleteBySourceId, syncVecInsert, vectorToBlob } from "../../db/owner/helpers";
-import { memoryWriteDedupeSql } from "../../db/owner/helpers";
+import { getDbAccessor } from "../../db/owner/accessor";
 import { requireWriteAuthor } from "../../auth/audit-owner";
 import type { DbOwnerClient } from "../../db/owner/client";
-import { DB_OWNER_MAX_WORK_UNITS, type DbOwnerParameter, type DbOwnerStatement } from "../../db/owner/protocol";
+import { type DbOwnerParameter, type DbOwnerStatement } from "../../db/owner/protocol";
 import { hybridRecallResponseThroughDbOwner, hybridRecallThroughDbOwner } from "../../db/owner/recall";
-import { dbOwnerQuery, dbOwnerRedactedQuery } from "../../db/owner/runtime";
+import { outlastOwnerOutage } from "../../db/owner/outage";
+import { dbOwnerQuery, dbOwnerRedactedQuery, getDbOwner } from "../../db/owner/runtime";
 import { contentRead, type ContentReadAnswer } from "../../recall/scope/content-read";
 import { readScopeSql, scopeReader, type ReadScope } from "../../recall/scope/read-scope";
 import { exportBody, type ExportRecords } from "./org-export-ending";
@@ -47,12 +50,8 @@ import { resolveRouteReadScope } from "./read-scope";
 import { fetchEmbedding } from "../../inference/embeddings/fetch";
 import { buildEmbeddingHealth } from "../../embeddings/index/health";
 import { stagingCoverage } from "../../embeddings/index/migration";
-import {
-	isActiveEmbeddingConfig,
-	readEmbeddingIndexState,
-	resolveActiveEmbeddingConfig,
-} from "../../embeddings/index/state";
-import type { EmbeddingRole } from "../../embeddings/index/profile";
+import { readEmbeddingIndexState, resolveActiveEmbeddingConfig } from "../../embeddings/index/state";
+import { embeddingProfileFingerprint, type EmbeddingRole } from "../../embeddings/index/profile";
 import { getInferenceRouterOrNull } from "../../inference/router/router";
 import { logger } from "../../runtime/logging/logger";
 import { type EmbeddingConfig, loadMemoryConfig, type ResolvedMemoryConfig } from "../../config/memory-config";
@@ -66,7 +65,7 @@ import { recordMemorySearchTelemetry } from "../../telemetry/search/memory-searc
 import { publicRecallResponse } from "../../recall/search/public-response";
 import { resolveMemorySearchTelemetryProject } from "../../telemetry/search/memory-search-project";
 import { recordPathFeedback } from "../../recall/graph/path-feedback";
-import { admitDocument, decodeDocumentSource } from "../../sources/imports/document-admission";
+import { admitDocument, decodeDocumentSource, deleteDocument } from "../../sources/imports/document-admission";
 import {
 	normalizePipelineCause,
 	type PipelineCauseFamily,
@@ -82,22 +81,10 @@ import { jsonBody } from "../server/request-body";
 import { reportReadResult } from "../server/request-read";
 import { parseFeedback, recordAgentFeedback } from "../../recall/search/session-memories";
 import { writeTranscriptInStages } from "../../transcripts/store/lifecycle";
-import {
-	type SessionTranscriptWriteInput,
-	writeSessionTranscriptRow,
-} from "../../transcripts/store/session-transcripts";
-import { TurnStageRequired } from "../../transcripts/store/turn-rows";
+import type { SessionTranscriptWriteInput } from "../../transcripts/store/session-transcripts";
 import { getActiveTelemetry } from "../../telemetry/usage/telemetry";
-import { type MemoryTemporalEdgeInput, txInsertMemoryTemporalEdges } from "../../recall/temporal/edges";
+import type { MemoryTemporalEdgeInput } from "../../recall/temporal/edges";
 import { normalizeTemporalTimestamp, validateTemporalTimeOptions } from "../../recall/temporal/recall";
-import {
-	type SupersedeMemoryTxStatus,
-	txForgetMemory,
-	txIngestEnvelope,
-	txModifyMemory,
-	txRecoverMemory,
-	txSupersedeMemory,
-} from "../../memory/transactions";
 import type { ProjectionNode } from "../../embeddings/vectors/umap-projection";
 import {
 	AGENTS_DIR,
@@ -107,7 +94,6 @@ import {
 	authModifyLimiter,
 	authRecallLlmLimiter,
 	embeddingTrackerHandle,
-	PROJECTION_ERROR_TTL_MS,
 } from "./state";
 
 import {
@@ -115,9 +101,7 @@ import {
 	buildForgetConfirmToken,
 	buildWhere,
 	checkEmbeddingProvider,
-	chunkBySentence,
 	type FilterParams,
-	inferType,
 	parseBoundedInt,
 	parseCsvQuery,
 	parseIsoDateQuery,
@@ -129,7 +113,6 @@ import {
 	parseOptionalBoundedInt,
 	parseOptionalInt,
 	parseOptionalString,
-	parsePrefixes,
 	parseTagsField,
 	parseTagsMutation,
 	readOptionalJsonObject,
@@ -151,6 +134,7 @@ async function withActiveEmbeddingConfig(cfg: ResolvedMemoryConfig): Promise<Res
 }
 
 const MAX_MUTATION_BATCH = 200;
+const REMEMBER_OUTAGE_WAIT_MS = 30_000;
 const MEMORY_LIST_MAX_LIMIT = 500;
 export const MEMORY_CAPTURE_MAX_IN_FLIGHT = 8;
 const FORGET_CONFIRM_THRESHOLD = 25;
@@ -305,57 +289,6 @@ interface RememberRowProvenance {
 	readonly idempotencyKey?: string;
 }
 
-interface RememberDedupeScope {
-	readonly writeScope: import("@signet/core").CompartmentWriteScope;
-	readonly author: import("../../auth/audit-owner").WriteAuthor;
-	readonly agentId: string;
-	readonly visibility: "global" | "private" | "archived";
-	readonly project: string | null;
-	readonly scope: string | null;
-}
-
-interface RememberDedupeRow {
-	readonly id: string;
-	readonly agentId: string;
-	readonly type: string;
-	readonly tags: string | null;
-	readonly pinned: number;
-	readonly importance: number;
-	readonly content: string;
-}
-
-type RememberReplayValues = Pick<RememberDedupeRow, "type" | "tags" | "pinned" | "importance" | "content">;
-
-function rememberReplayBody(id: string, stored: RememberReplayValues, requested: RememberReplayValues) {
-	const body = {
-		id,
-		type: stored.type,
-		tags: stored.tags || "",
-		pinned: Boolean(stored.pinned),
-		importance: stored.importance,
-		content: stored.content,
-		embedded: true,
-		deduped: true,
-	};
-	const mismatch =
-		stored.type !== requested.type ||
-		(stored.tags || "") !== (requested.tags || "") ||
-		Boolean(stored.pinned) !== Boolean(requested.pinned) ||
-		stored.importance !== requested.importance ||
-		stored.content !== requested.content;
-	return mismatch ? { ...body, replayMismatch: true } : body;
-}
-
-interface RememberDedupeIdRow {
-	readonly id: string;
-	readonly sourceId: string | null;
-}
-
-interface RememberChunkDedupeRow extends RememberDedupeIdRow {
-	readonly contentHash: string | null;
-	readonly idempotencyKey: string;
-}
-
 function pickOptionalString(...values: readonly unknown[]): string | undefined {
 	for (const value of values) {
 		const parsed = parseOptionalString(value);
@@ -383,192 +316,6 @@ function parseRememberRowProvenance(body: Record<string, unknown>): RememberRowP
 			metadata.idempotency_key,
 		),
 	};
-}
-
-function idempotencyKeyForChunk(baseKey: string | undefined, index: number): string | undefined {
-	return baseKey ? `${baseKey}:chunk:${index + 1}` : undefined;
-}
-
-function chunkGroupIdForIdempotencyKey(baseKey: string | undefined, input: RememberDedupeScope): string | undefined {
-	if (!baseKey) return undefined;
-	const hash = createHash("sha256")
-		.update(input.agentId || "default")
-		.update("\0")
-		.update(input.visibility)
-		.update("\0")
-		.update(input.scope ?? "__NULL__")
-		.update("\0")
-		.update(baseKey)
-		.digest("hex")
-		.slice(0, 32);
-	return `chunk-group:${hash}`;
-}
-
-function escapeSqlLike(value: string): string {
-	return value.replace(/[\\%_]/g, "\\$&");
-}
-
-function chunkIdempotencyIndex(baseKey: string, key: string): number | null {
-	const prefix = `${baseKey}:chunk:`;
-	if (!key.startsWith(prefix)) return null;
-	const index = Number.parseInt(key.slice(prefix.length), 10);
-	return Number.isSafeInteger(index) && index > 0 ? index - 1 : null;
-}
-
-function scopedMemoryPredicate(
-	db: ReadDb,
-	input: RememberDedupeScope,
-): { readonly sql: string; readonly params: readonly unknown[] } {
-	const boundary = memoryWriteDedupeSql(db, input);
-	return {
-		sql: `COALESCE(project,'')=? AND COALESCE(visibility,'global')=? AND COALESCE(scope,'__NULL__')=? ${boundary.sql}`,
-		params: [input.project ?? "", input.visibility, input.scope ?? "__NULL__", ...boundary.params],
-	};
-}
-function idempotencyPredicate(
-	db: ReadDb,
-	input: RememberDedupeScope,
-): { readonly sql: string; readonly params: readonly unknown[] } {
-	if (input.author.userId === null) return scopedMemoryPredicate(db, input);
-	return {
-		sql: "COALESCE(project,'')=? AND COALESCE(visibility,'global')=? AND COALESCE(scope,'__NULL__')=? AND agent_id=? AND author_user_id=?",
-		params: [input.project ?? "", input.visibility, input.scope ?? "__NULL__", input.agentId, input.author.userId],
-	};
-}
-function scopedContentHashPredicate(
-	db: ReadDb,
-	input: RememberDedupeScope,
-): { readonly sql: string; readonly params: readonly unknown[] } {
-	return scopedMemoryPredicate(db, input);
-}
-
-function getScopedIdempotencyMemoryId(
-	db: ReadDb | WriteDb,
-	key: string | undefined,
-	input: RememberDedupeScope,
-): RememberDedupeIdRow | undefined {
-	if (!key) return undefined;
-	const scoped = idempotencyPredicate(db, input);
-	return db
-		.prepare(
-			`SELECT id, source_id AS sourceId
-			 FROM memories
-			 WHERE idempotency_key = ? AND ${scoped.sql} AND is_deleted = 0
-			 LIMIT 1`,
-		)
-		.get(key, ...scoped.params) as RememberDedupeIdRow | undefined;
-}
-
-function getScopedIdempotencyDedupeRow(
-	db: ReadDb | WriteDb,
-	key: string | undefined,
-	input: RememberDedupeScope,
-): RememberDedupeRow | undefined {
-	if (!key) return undefined;
-	const scoped = idempotencyPredicate(db, input);
-	return db
-		.prepare(
-			`SELECT id, COALESCE(NULLIF(agent_id, ''), 'default') AS agentId, type, tags, pinned, importance, content
-			 FROM memories
-			 WHERE idempotency_key = ? AND ${scoped.sql} AND is_deleted = 0
-			 LIMIT 1`,
-		)
-		.get(key, ...scoped.params) as RememberDedupeRow | undefined;
-}
-
-const TRANSCRIPT_PROJECT_CONFLICT = "transcript project conflict";
-
-async function supersedesTargetVisible(
-	memoryId: string,
-	agentId: string,
-	project: string | undefined,
-): Promise<boolean> {
-	const projectSql = project === undefined ? "" : " AND COALESCE(project, '') = ?";
-	const row = await dbOwnerQuery<unknown>(
-		{
-			sql: `SELECT 1 AS found FROM memories WHERE id = ? AND agent_id = ?${projectSql} LIMIT 1`,
-			params: project === undefined ? [memoryId, agentId] : [memoryId, agentId, project],
-			result: "get",
-		},
-		{ operation: "memory.authorize_supersedes", lane: "read", deadlineMs: 2_000 },
-	);
-	return row != null;
-}
-
-function getScopedSourceDedupeRow(
-	db: ReadDb | WriteDb,
-	sourceType: string,
-	sourceId: string,
-	input: RememberDedupeScope,
-): RememberDedupeRow | undefined {
-	const scoped = scopedMemoryPredicate(db, input);
-	return db
-		.prepare(
-			`SELECT id, COALESCE(NULLIF(agent_id, ''), 'default') AS agentId, type, tags, pinned, importance, content
-			 FROM memories
-			 WHERE source_type = ? AND source_id = ? AND ${scoped.sql} AND is_deleted = 0
-			 LIMIT 1`,
-		)
-		.get(sourceType, sourceId, ...scoped.params) as RememberDedupeRow | undefined;
-}
-
-function getScopedContentHashMemoryId(
-	db: ReadDb | WriteDb,
-	contentHash: string,
-	input: RememberDedupeScope,
-): { readonly id: string } | undefined {
-	const scoped = scopedContentHashPredicate(db, input);
-	return db
-		.prepare(
-			`SELECT id
-			 FROM memories
-			 WHERE content_hash = ? AND ${scoped.sql} AND is_deleted = 0
-			 LIMIT 1`,
-		)
-		.get(contentHash, ...scoped.params) as { readonly id: string } | undefined;
-}
-
-function isMemoryContentHashUniqueError(err: unknown): boolean {
-	if (!(err instanceof Error)) return false;
-	return err.message.includes("idx_memories_content_hash_unique") || err.message.includes("memories.content_hash");
-}
-
-function getScopedContentHashDedupeRow(
-	db: ReadDb | WriteDb,
-	contentHash: string,
-	input: RememberDedupeScope,
-): RememberDedupeRow | undefined {
-	const scoped = scopedContentHashPredicate(db, input);
-	return db
-		.prepare(
-			`SELECT id, COALESCE(NULLIF(agent_id, ''), 'default') AS agentId, type, tags, pinned, importance, content
-			 FROM memories
-			 WHERE content_hash = ? AND ${scoped.sql} AND is_deleted = 0
-			 LIMIT 1`,
-		)
-		.get(contentHash, ...scoped.params) as RememberDedupeRow | undefined;
-}
-
-function getScopedChunkIdempotencyRows(
-	db: ReadDb | WriteDb,
-	baseKey: string | undefined,
-	input: RememberDedupeScope,
-): readonly RememberChunkDedupeRow[] {
-	if (!baseKey) return [];
-	const scoped = idempotencyPredicate(db, input);
-	return prepareTypedStatement<RememberChunkDedupeRow>(
-		db,
-		`SELECT id, source_id AS sourceId, content_hash AS contentHash, idempotency_key AS idempotencyKey
-			 FROM memories
-			 WHERE idempotency_key LIKE ? ESCAPE '\\' AND ${scoped.sql} AND is_deleted = 0`,
-	)
-		.all(`${escapeSqlLike(baseKey)}:chunk:%`, ...scoped.params)
-		.filter((row) => chunkIdempotencyIndex(baseKey, row.idempotencyKey) !== null)
-		.sort((left, right) => {
-			const leftIndex = chunkIdempotencyIndex(baseKey, left.idempotencyKey);
-			const rightIndex = chunkIdempotencyIndex(baseKey, right.idempotencyKey);
-			return (leftIndex ?? 0) - (rightIndex ?? 0);
-		});
 }
 
 function recordRecallQaTelemetry(input: {
@@ -739,26 +486,6 @@ async function readMemoryResponseInScope(
 	};
 }
 
-async function readReplayedMemory(
-	c: Context,
-	agentId: string,
-	memoryId: string,
-): Promise<RememberReplayValues | undefined> {
-	const scope = await resolveMemoryReadScope(c, { agentId });
-	if (scope instanceof Response) return undefined;
-	const row = await readMemoryInScope(memoryId, scope);
-	if (
-		!row ||
-		typeof row.type !== "string" ||
-		(typeof row.tags !== "string" && row.tags !== null) ||
-		typeof row.pinned !== "number" ||
-		typeof row.importance !== "number" ||
-		typeof row.content !== "string"
-	)
-		return undefined;
-	return { type: row.type, tags: row.tags, pinned: row.pinned, importance: row.importance, content: row.content };
-}
-
 function ownerParameters(values: readonly unknown[]): DbOwnerParameter[] {
 	return values.map((value) => {
 		if (typeof value === "string" || typeof value === "number") return value;
@@ -767,7 +494,6 @@ function ownerParameters(values: readonly unknown[]): DbOwnerParameter[] {
 }
 
 interface MemoryMutationScope {
-	readonly readScope: ReadScope | "internal";
 	readonly sql: string;
 	readonly args: readonly DbOwnerParameter[];
 	readonly target: { readonly agentId: string | null; readonly project: string | null };
@@ -782,10 +508,9 @@ async function resolveMemoryMutationScope(c: Context): Promise<MemoryMutationSco
 		const readScope: ReadScope = { ...read.readScope, reach: { kind: "own", agentId: resolved.agentId } };
 		const access = readScopeSql("m", readScope);
 		return {
-			readScope,
 			sql: access.sql,
 			args: ownerParameters(access.args),
-			target: { agentId: resolved.agentId, project: null },
+			target: { agentId: resolved.agentId, project: read.project ?? null },
 		};
 	}
 	const requestedAgentId = c.req.query("agentId") ?? c.req.query("agent_id") ?? c.req.header("x-signet-agent-id");
@@ -810,40 +535,43 @@ async function resolveMemoryMutationScope(c: Context): Promise<MemoryMutationSco
 		args.push(project);
 	}
 	return {
-		readScope: "internal",
 		sql: parts.join(""),
 		args,
 		target: { agentId: agentId ?? null, project: project ?? null },
 	};
 }
 
-async function memoriesOutsideMutationScope(
-	scope: MemoryMutationScope,
-	memoryIds: readonly string[],
-): Promise<readonly string[]> {
-	if (!scope.sql) return [];
-	const ids = [...new Set(memoryIds.map((id) => id.trim()).filter(Boolean))];
-	if (ids.length === 0) return [];
-	const rows = await dbOwnerQuery<Array<{ id: string }>>(
-		{
-			sql: `SELECT m.id FROM memories m WHERE m.id IN (${ids.map(() => "?").join(", ")})${scope.sql}`,
-			params: [...ids, ...scope.args],
-			result: "all",
-		},
-		{ operation: "memory.authorize_mutation", lane: "read", deadlineMs: 2_000 },
-	);
-	const visible = new Set(rows.map((row) => row.id));
-	return ids.filter((id) => !visible.has(id));
-}
+type MemoryCrudCommand = Extract<
+	import("@signet/core-binding").DomainCommand,
+	{ op: "memory.modify" | "memory.forget" | "memory.recover" | "memory.supersede" }
+>;
 
-async function denyMemoryMutation(
+async function memoryMutation(
 	c: Context,
 	scope: MemoryMutationScope,
-	memoryIds: readonly string[],
-): Promise<Response | undefined> {
-	const hidden = await memoriesOutsideMutationScope(scope, memoryIds);
-	if (hidden.length === 0) return undefined;
-	return c.json({ id: hidden[0], status: "not_found", error: "Not found" }, 404);
+	memoryId: string,
+	now: string,
+	make: (header: DomainWriteHeader) => MemoryCrudCommand,
+): Promise<MemoryMutationResult> {
+	const principal = c.get("principal");
+	if (!principal) return { memoryId, status: "not_found" };
+	const deadlineMs = 5_000;
+	const command = make({
+		requestId: randomUUID(),
+		now,
+		deadlineMs,
+		actor: { kind: "principal", principal: isolationPrincipal(principal) },
+		target: { kind: "memory", ...scope.target },
+	});
+	try {
+		return await (await getDbOwner()).submit<MemoryMutationResult>(
+			{ kind: "domain", ownerKind: "memory_write", command },
+			{ lane: "write", operation: command.op, deadlineMs },
+		).result;
+	} catch (error) {
+		if (classifyCoreIsolationError(error)?.status === 404) return { memoryId, status: "not_found" };
+		throw error;
+	}
 }
 
 interface DocumentScopeRow {
@@ -924,6 +652,26 @@ async function responseOperationSummary(
 	} catch {
 		return { deduped: false };
 	}
+}
+
+function rememberedTranscript(input: SessionTranscriptWriteInput | null): RememberTranscript | null {
+	if (!input?.transcript.trim()) return null;
+	const { transcript: content, harness, generation, capturedAt, staged } = input;
+	const write = { content, harness, generation, capturedAt };
+	if (!staged) return write;
+	const { stage, plan } = staged;
+	return {
+		...write,
+		staged: {
+			token: stage.token,
+			revision: stage.revision,
+			generation: staged.generation,
+			batchCount: plan.batchCount,
+			turnCount: plan.count,
+			bytes: plan.bytes,
+			change: plan.change,
+		},
+	};
 }
 
 export function createMemoryCaptureAdmissionMiddleware(admission: ConcurrencyAdmission): MiddlewareHandler {
@@ -1645,27 +1393,9 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			hints?: string[];
 			transcript?: string;
 			structured?: {
-				entities?: Array<{
-					source: string;
-					sourceType?: string;
-					relationship: string;
-					target: string;
-					targetType?: string;
-					confidence: number;
-				}>;
-				aspects?: Array<{
-					entityName: string;
-					entityType?: string;
-					aspect: string;
-					attributes: Array<{
-						groupKey?: string;
-						claimKey?: string;
-						content: string;
-						confidence?: number;
-						importance?: number;
-					}>;
-				}>;
-				hints?: string[];
+				entities?: unknown[];
+				aspects?: unknown[];
+				hints?: unknown[];
 			};
 		};
 
@@ -1675,7 +1405,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			return c.json({ error: "Invalid JSON body" }, 400);
 		}
 
-		const raw = body.content?.trim();
+		const raw = typeof body.content === "string" ? body.content.trim() : "";
 		if (!raw) return c.json({ error: "content is required" }, 400);
 		const requestedImportance = parseImportance(body.importance);
 		if (body.importance !== undefined && body.importance !== null && requestedImportance === undefined) {
@@ -1719,21 +1449,6 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		if (resolvedWriteProject.error !== undefined) return c.json({ error: resolvedWriteProject.error }, 403);
 		const writeProject = resolvedWriteProject.project;
 		body = { ...body, project: writeProject.value ?? undefined };
-		const enforcedProject =
-			auth?.claims && auth.claims.role !== "admin" ? parseOptionalString(auth.claims.scope?.project) : undefined;
-		const mutationScope: MemoryMutationScope | Response = c.get("organization")
-			? await resolveMemoryMutationScope(c)
-			: { readScope: "internal", sql: "", args: [], target: { agentId: null, project: null } };
-		if (mutationScope instanceof Response) return mutationScope;
-		const supersedeReadScope = mutationScope.readScope;
-		if (
-			requestedSupersedes &&
-			((await memoriesOutsideMutationScope(mutationScope, [requestedSupersedes])).length > 0 ||
-				!(await supersedesTargetVisible(requestedSupersedes, agentId, enforcedProject)))
-		) {
-			return c.json({ error: "supersedes target rejected: not_found" }, 400);
-		}
-
 		const hasBodyType = body.type !== undefined && body.type !== null;
 		const parsedType = hasBodyType ? parseMemoryType(body.type) : undefined;
 		if (parsedType && "error" in parsedType) {
@@ -1741,358 +1456,102 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		}
 		const bodyType = parsedType?.type;
 
-		await ensureAgentRegistered(agentId);
-		const visibility: RememberDedupeScope["visibility"] = body.visibility === "private" ? "private" : "global";
-
-		const dedupeScope: RememberDedupeScope = {
-			agentId,
-			visibility,
-			project: body.project ?? null,
-			scope,
-			author: requireWriteAuthor(c.get("author")),
-			writeScope: { agentId, sessionKey: c.req.header("x-signet-session-key") ?? null, sourceId: body.sourceId },
-		};
 		const hasBodyTags = Object.hasOwn(body, "tags");
 		const bodyTags = hasBodyTags ? parseTagsMutation(body.tags) : undefined;
 		if (hasBodyTags && bodyTags === undefined) {
 			return c.json({ error: "tags must be a string, string array, or null" }, 400);
 		}
-		const fullCfgBase = loadMemoryConfig(AGENTS_DIR);
-		const fullCfg = await withActiveEmbeddingConfig(fullCfgBase);
-		const pipelineCfg = fullCfg.pipelineV2;
-		if (pipelineCfg.mutationsFrozen) {
-			return c.json({ error: "Mutations are frozen (kill switch active)" }, 503);
-		}
-		const guardrails = pipelineCfg.guardrails;
-		if (
-			requestedSupersedes !== undefined &&
-			"structured" in body === false &&
-			raw.length > guardrails.maxContentChars
-		) {
-			return c.json({ error: "supersedes cannot be combined with oversized content (auto-chunking)" }, 400);
-		}
-		if ("structured" in body) {
-			if (body.structured == null || typeof body.structured !== "object" || Array.isArray(body.structured)) {
-				return c.json({ error: "structured must be an object with entities and/or aspects arrays" }, 400);
-			}
-
-			if (body.structured.entities !== undefined && !Array.isArray(body.structured.entities)) {
-				return c.json({ error: "structured.entities must be an array" }, 400);
-			}
-			if (body.structured.aspects !== undefined && !Array.isArray(body.structured.aspects)) {
-				return c.json({ error: "structured.aspects must be an array" }, 400);
-			}
-			if (body.structured.hints !== undefined && !Array.isArray(body.structured.hints)) {
-				return c.json({ error: "structured.hints must be an array" }, 400);
-			}
-		} else if (raw.length > guardrails.maxContentChars) {
-			const chunks = chunkBySentence(raw, guardrails.chunkTargetChars);
-			if (chunks.length === 0) {
-				return c.json({ error: "content produced no valid chunks" }, 400);
-			}
-
-			const who = body.who ?? "daemon";
-			const project = body.project ?? null;
-			const sourceType = body.sourceType?.trim() || "manual";
-			const sourceId = body.sourceId?.trim() || null;
-			const parsedPrefixes = parsePrefixes(raw);
-			const importance = requestedImportance ?? parsedPrefixes.importance;
-			const pinned = (body.pinned ?? parsedPrefixes.pinned) ? 1 : 0;
-			const tags = hasBodyTags ? bodyTags : parsedPrefixes.tags;
-
-			const chunkPlans = chunks
-				.map((chunk, index) => {
-					const normalized = normalizeAndHashContent(chunk);
-					if (!normalized.storageContent) return null;
-					return {
-						chunk,
-						contentForInsert:
-							normalized.normalizedContent.length > 0 ? normalized.normalizedContent : normalized.hashBasis,
-						idempotencyKey: idempotencyKeyForChunk(rowProvenance.idempotencyKey, index),
-						memType: bodyType ?? inferType(chunk),
-						normalized,
-					};
-				})
-				.filter((plan): plan is NonNullable<typeof plan> => plan !== null);
-			if (chunkPlans.length === 0) {
-				return c.json({ error: "content produced no valid chunks" }, 400);
-			}
-
-			const baseIdempotencyMemory = await runWriteTxAsync(getDbAccessor(), (db) =>
-				getScopedIdempotencyMemoryId(db, rowProvenance.idempotencyKey, dedupeScope),
-			);
-			if (baseIdempotencyMemory) {
-				return c.json({ error: "idempotencyKey already used for non-chunk content" }, 409);
-			}
-
-			const existingChunks = await runWriteTxAsync(getDbAccessor(), (db) =>
-				getScopedChunkIdempotencyRows(db, rowProvenance.idempotencyKey, dedupeScope),
-			);
-			if (existingChunks.length > 0) {
-				const groupIds = new Set(existingChunks.map((row) => row.sourceId).filter((id): id is string => !!id));
-				const matchesExistingPlan =
-					groupIds.size === 1 &&
-					existingChunks.length === chunkPlans.length &&
-					existingChunks.every((row, index) => {
-						const plan = chunkPlans[index];
-						return row.idempotencyKey === plan.idempotencyKey && row.contentHash === plan.normalized.contentHash;
-					});
-				if (!matchesExistingPlan) {
-					return c.json({ error: "idempotencyKey already used for different chunked content" }, 409);
-				}
-
-				c.header("x-signet-operation-skipped", "1");
-				recordFirstUseTelemetry("remember");
-				return c.json({
-					chunked: true,
-					chunk_count: existingChunks.length,
-					ids: existingChunks.map((row) => row.id),
-					group_id: Array.from(groupIds)[0],
-					deduped: true,
-				});
-			}
-			const contentHashes = new Set<string>();
-			for (const plan of chunkPlans) {
-				if (contentHashes.has(plan.normalized.contentHash)) {
-					return c.json({ error: "chunked content contains duplicate chunks" }, 409);
-				}
-				contentHashes.add(plan.normalized.contentHash);
-				const byHash = await runWriteTxAsync(getDbAccessor(), (db) =>
-					getScopedContentHashMemoryId(db, plan.normalized.contentHash, dedupeScope),
-				);
-				if (byHash) {
-					return c.json({ error: "chunk content already exists for this agent and scope" }, 409);
-				}
-			}
-
-			const groupId =
-				sourceId ?? chunkGroupIdForIdempotencyKey(rowProvenance.idempotencyKey, dedupeScope) ?? crypto.randomUUID();
-			const now = new Date().toISOString();
-			const plannedChunkIds = chunkPlans.map(() => crypto.randomUUID());
-			type ChunkInsertResult =
-				| { readonly ids: readonly string[]; readonly status: "inserted" }
-				| { readonly groupId: string | undefined; readonly ids: readonly string[]; readonly status: "deduped" }
-				| { readonly status: "chunk_idempotency_conflict" }
-				| { readonly status: "content_conflict" }
-				| { readonly status: "non_chunk_idempotency_conflict" };
-
-			try {
-				const result: ChunkInsertResult = await runWriteTxAsync(getDbAccessor(), (db) => {
-					const baseMemory = getScopedIdempotencyMemoryId(db, rowProvenance.idempotencyKey, dedupeScope);
-					if (baseMemory) return { status: "non_chunk_idempotency_conflict" };
-
-					const txExistingChunks = getScopedChunkIdempotencyRows(db, rowProvenance.idempotencyKey, dedupeScope);
-					if (txExistingChunks.length > 0) {
-						const groupIds = new Set(txExistingChunks.map((row) => row.sourceId).filter((id): id is string => !!id));
-						const matchesExistingPlan =
-							groupIds.size === 1 &&
-							txExistingChunks.length === chunkPlans.length &&
-							txExistingChunks.every((row, index) => {
-								const plan = chunkPlans[index];
-								return row.idempotencyKey === plan.idempotencyKey && row.contentHash === plan.normalized.contentHash;
-							});
-						if (!matchesExistingPlan) return { status: "chunk_idempotency_conflict" };
-
-						return {
-							groupId: Array.from(groupIds)[0],
-							ids: txExistingChunks.map((row) => row.id),
-							status: "deduped",
-						};
-					}
-
-					for (const plan of chunkPlans) {
-						const byHash = getScopedContentHashMemoryId(db, plan.normalized.contentHash, dedupeScope);
-						if (byHash) return { status: "content_conflict" };
-					}
-
-					for (let chunkIndex = 0; chunkIndex < chunkPlans.length; chunkIndex += 1) {
-						const plan = chunkPlans[chunkIndex];
-						const chunkId = plannedChunkIds[chunkIndex];
-						txIngestEnvelope(db, {
-							sessionKey: c.req.header("x-signet-session-key") ?? null,
-							author: c.get("author"),
-							id: chunkId,
-							content: plan.normalized.storageContent,
-							normalizedContent: plan.contentForInsert,
-							contentHash: plan.normalized.contentHash,
-							who,
-							why: pinned ? "explicit-critical" : "explicit",
-							project: writeProject,
-							importance,
-							type: plan.memType,
-							tags: tags ?? null,
-							pinned,
-							isDeleted: 0,
-							extractionStatus: "none",
-							embeddingModel: null,
-							extractionModel: null,
-							updatedBy: who,
-							memoryKind: "episodic",
-							sourceType: "chunk",
-							sourceId: groupId,
-							sourcePath: rowProvenance.sourcePath ?? null,
-							runtimePath: rowProvenance.runtimePath ?? null,
-							idempotencyKey: plan.idempotencyKey ?? null,
-							scope,
-							agentId,
-							visibility,
-							reviewAfter: requestedReviewAfter ?? undefined,
-							createdAt: now,
-						});
-					}
-
-					return { ids: plannedChunkIds, status: "inserted" };
-				});
-
-				if (result.status === "non_chunk_idempotency_conflict") {
-					return c.json({ error: "idempotencyKey already used for non-chunk content" }, 409);
-				}
-				if (result.status === "chunk_idempotency_conflict") {
-					return c.json({ error: "idempotencyKey already used for different chunked content" }, 409);
-				}
-				if (result.status === "content_conflict") {
-					return c.json({ error: "chunk content already exists for this agent and scope" }, 409);
-				}
-				if (result.status === "deduped") {
-					c.header("x-signet-operation-skipped", "1");
-					recordFirstUseTelemetry("remember");
-					return c.json({
-						chunked: true,
-						chunk_count: result.ids.length,
-						ids: result.ids,
-						group_id: result.groupId,
-						deduped: true,
-					});
-				}
-
-				const savedChunkIds = [...result.ids];
-
-				for (let chunkIndex = 0; chunkIndex < chunkPlans.length; chunkIndex += 1) {
-					const plan = chunkPlans[chunkIndex];
-					const chunkId = savedChunkIds[chunkIndex];
-					try {
-						const vec = await fetchEmbeddingFn(plan.normalized.storageContent, fullCfg.embedding, "document", {
-							usage: { source: "memory-capture", agentId },
-							onFailure: recordRouteOperationFailure(c),
-						});
-						if (vec) {
-							if (vec.length !== fullCfg.embedding.dimensions) {
-								logger.warn("memory", "Embedding dimension mismatch, skipping vector insert", {
-									got: vec.length,
-									expected: fullCfg.embedding.dimensions,
-									memoryId: chunkId,
-								});
-							} else {
-								const embId = crypto.randomUUID();
-								const blob = vectorToBlob(vec);
-								const embHash = scope ? `${plan.normalized.contentHash}:${scope}` : plan.normalized.contentHash;
-								await runWriteTxAsync(getDbAccessor(), (db) => {
-									const activeCfg = resolveActiveEmbeddingConfig(db, fullCfgBase.embedding);
-									if (!isActiveEmbeddingConfig(db, activeCfg)) return;
-									syncVecDeleteBySourceId(db, "memory", chunkId);
-									db.prepare(`DELETE FROM embeddings WHERE source_type = 'memory' AND source_id = ?`).run(chunkId);
-									db.prepare(`
-										INSERT INTO embeddings
-										  (id, content_hash, vector, dimensions, source_type, source_id, chunk_text, created_at, agent_id, compartment_id)
-										VALUES (?, ?, ?, ?, 'memory', ?, ?, ?, ?, ?)
-									`).run(
-										embId,
-										embHash,
-										blob,
-										vec.length,
-										chunkId,
-										plan.normalized.storageContent,
-										now,
-										agentId,
-										evidenceCompartmentInTx(db, agentId, [{ kind: "memory", id: chunkId }]),
-									);
-									syncVecInsert(db, embId, vec);
-									db.prepare("UPDATE memories SET embedding_model = ? WHERE id = ?").run(
-										fullCfg.embedding.model,
-										chunkId,
-									);
-								});
-							}
-						}
-					} catch (e) {
-						logger.warn("memory", "Chunk embedding failed (chunk saved without vector)", {
-							chunkId,
-							error: String(e),
-						});
-					}
-				}
-				logger.info("memory", "Chunked memory saved", {
-					groupId,
-					chunkCount: savedChunkIds.length,
-				});
-
-				recordFirstUseTelemetry("remember");
-				return c.json({
-					chunked: true,
-					chunk_count: savedChunkIds.length,
-					ids: savedChunkIds,
-					group_id: groupId,
-				});
-			} catch (e) {
-				if (isMemoryContentHashUniqueError(e)) {
-					return c.json({ error: "chunk content already exists for this agent and scope" }, 409);
-				}
-				if (e instanceof Error && e.message.includes("idempotency_key")) {
-					return c.json({ error: "idempotencyKey is already used by a memory outside this project" }, 409);
-				}
-				logger.warn("memory", "Failed to save chunked memory", {
-					groupId,
-					error: String(e),
-				});
-				return c.json({ error: "Failed to save chunks" }, 500);
-			}
-		}
-
-		const who = body.who ?? "daemon";
-		const project = body.project ?? null;
+		const principal = c.get("principal");
+		if (!principal) return c.json({ error: "A write requires an explicit author" }, 401);
+		const actor = { kind: "principal", principal: isolationPrincipal(principal) } as const;
+		const target: DomainTarget = {
+			kind: "agent",
+			scope: {
+				agentId,
+				project: writeProject.value,
+				compartmentId: null,
+				sessionKey: c.req.header("x-signet-session-key") ?? null,
+			},
+		};
 		const sourceType = body.sourceType?.trim() || "manual";
 		const sourceId = body.sourceId?.trim() || null;
-
-		const parsed = parsePrefixes(raw);
-
-		const importance = requestedImportance ?? parsed.importance;
-		const pinned = (body.pinned ?? parsed.pinned) ? 1 : 0;
-		const tags = hasBodyTags ? bodyTags : parsed.tags;
-		const memType = bodyType ?? inferType(parsed.content);
-
-		const id = crypto.randomUUID();
+		const deadlineMs = 5_000;
+		const operation = "memory.remember";
+		const config = loadMemoryConfig(AGENTS_DIR);
+		if (config.pipelineV2.mutationsFrozen) return c.json({ error: "Mutations are frozen (kill switch active)" }, 503);
+		const structured = body.structured;
+		if ("structured" in body && (structured == null || typeof structured !== "object" || Array.isArray(structured))) {
+			return c.json({ error: "structured must be an object with entities and/or aspects arrays" }, 400);
+		}
+		for (const key of ["entities", "aspects", "hints"] as const) {
+			if (structured?.[key] !== undefined && !Array.isArray(structured[key])) {
+				return c.json({ error: `structured.${key} must be an array` }, 400);
+			}
+		}
+		const hints = [...(structured?.hints ?? []), ...(Array.isArray(body.hints) ? body.hints : [])].filter(
+			(hint): hint is string => typeof hint === "string",
+		);
 		const now = new Date().toISOString();
-		const createdAt = requestedCreatedAt ?? now;
-		const normalizedContent = normalizeAndHashContent(parsed.content);
-		if (!normalizedContent.storageContent) {
-			return c.json({ error: "content is required" }, 400);
-		}
-		const normalizedContentForInsert =
-			normalizedContent.normalizedContent.length > 0
-				? normalizedContent.normalizedContent
-				: normalizedContent.hashBasis;
-		const contentHash = normalizedContent.contentHash;
-		const chunkedIdempotencyMemory =
-			rowProvenance.idempotencyKey === undefined
-				? []
-				: await runWriteTxAsync(getDbAccessor(), (db) =>
-						getScopedChunkIdempotencyRows(db, rowProvenance.idempotencyKey, dedupeScope),
-					);
-		if (chunkedIdempotencyMemory.length > 0) {
-			return c.json({ error: "idempotencyKey already used for chunked content" }, 409);
-		}
-
-		let supersededStatus: SupersedeMemoryTxStatus | null = null;
-
 		try {
-			const save = (transcript?: SessionTranscriptWriteInput) =>
-				runWriteTxAsync(getDbAccessor(), (db) => {
-					const saved = saveMemory(db);
-					const stored = transcript && !saved.deduped ? writeSessionTranscriptRow(db, transcript) : "written";
-					if (stored === "conflict") throw new Error(TRANSCRIPT_PROJECT_CONFLICT);
-					if (stored === "stage") throw new TurnStageRequired();
-					return saved;
-				});
+			const save = (transcript: SessionTranscriptWriteInput | null) => {
+				const requestId = randomUUID();
+				return outlastOwnerOutage(() => submitSave(requestId, transcript), REMEMBER_OUTAGE_WAIT_MS);
+			};
+			const submitSave = async (requestId: string, transcript: SessionTranscriptWriteInput | null) =>
+				(await getDbOwner()).submit<MemorySaved>(
+					{
+						kind: "domain",
+						ownerKind: "memory_write",
+						command: {
+							op: operation,
+							payload: {
+								requestId,
+								now,
+								deadlineMs,
+								actor,
+								target,
+								input: {
+									maxContentChars: config.pipelineV2.guardrails.maxContentChars,
+									chunkTargetChars: config.pipelineV2.guardrails.chunkTargetChars,
+									input: {
+										content: raw,
+										memoryType: bodyType,
+										...(bodyTags !== undefined ? { tags: bodyTags } : {}),
+										importance: requestedImportance,
+										pinned: body.pinned,
+										visibility: body.visibility === "private" ? "private" : "global",
+										createdAt: requestedCreatedAt,
+										reviewAfter: requestedReviewAfter,
+										sourceType,
+										sourceId,
+										scope,
+										who: body.who,
+										...rowProvenance,
+										hints,
+										structured: structured
+											? {
+													entities: structured.entities ?? [],
+													aspects: structured.aspects ?? [],
+												}
+											: undefined,
+										time: {
+											sourceCreatedAt: normalizeTemporalTimestamp(body.sourceCreatedAt),
+											observedAt: normalizeTemporalTimestamp(body.observedAt),
+											occurredAt: normalizeTemporalTimestamp(body.occurredAt),
+											validFrom: normalizeTemporalTimestamp(body.validFrom),
+											validUntil: normalizeTemporalTimestamp(body.validUntil),
+										},
+									},
+									transcript: rememberedTranscript(transcript),
+									supersede: requestedSupersedes
+										? { memory: { id: requestedSupersedes }, reason: body.reason ?? null }
+										: null,
+								},
+							},
+						},
+					},
+					{ lane: "write", operation, deadlineMs },
+				).result;
 			const result =
 				body.transcript && sourceId
 					? await writeTranscriptInStages(
@@ -2102,264 +1561,140 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 								sessionKey: sourceId,
 								transcript: body.transcript,
 								harness: sourceType,
-								project,
+								project: writeProject.value,
 								agentId,
 								capturedAt: now,
-								sameProjectOnly: enforcedProject !== undefined,
 							},
 							(transcript) =>
 								save(transcript).catch((error: unknown) => {
-									if (error instanceof TurnStageRequired) return "stage" as const;
+									if (hasErrorCode(error, "TRANSCRIPT_STAGE_REQUIRED")) return "stage" as const;
 									throw error;
 								}),
 						)
-					: await save();
-			function saveMemory(db: WriteDb) {
-				if (sourceId) {
-					const bySource = getScopedSourceDedupeRow(db, sourceType, sourceId, dedupeScope);
-					if (bySource) return { deduped: true as const, row: bySource };
-				}
-
-				const byIdempotencyKey = getScopedIdempotencyDedupeRow(db, rowProvenance.idempotencyKey, dedupeScope);
-				if (byIdempotencyKey) return { deduped: true as const, replay: true, row: byIdempotencyKey };
-				const byHash = getScopedContentHashDedupeRow(db, contentHash, dedupeScope);
-				if (byHash) return { deduped: true as const, row: byHash };
-				txIngestEnvelope(db, {
-					sessionKey: c.req.header("x-signet-session-key") ?? null,
-					author: c.get("author"),
-					id,
-					content: normalizedContent.storageContent,
-					normalizedContent: normalizedContentForInsert,
-					contentHash,
-					who,
-					why: pinned ? "explicit-critical" : "explicit",
-					project: writeProject,
-					importance,
-					type: memType,
-					tags: tags ?? null,
-					pinned,
-					isDeleted: 0,
-					extractionStatus: "none",
-					embeddingModel: null,
-					extractionModel: null,
-					updatedBy: who,
-					memoryKind: "episodic",
-					evidenceMeta: body.structured
-						? JSON.stringify({
-								entities: body.structured.entities ?? [],
-								aspects: body.structured.aspects ?? [],
-							})
-						: null,
-					sourceType,
-					sourceId,
-					sourcePath: rowProvenance.sourcePath ?? null,
-					runtimePath: rowProvenance.runtimePath ?? null,
-					idempotencyKey: rowProvenance.idempotencyKey ?? null,
-					scope,
-					agentId,
-					visibility,
-					reviewAfter: requestedReviewAfter ?? undefined,
-					createdAt,
-				});
-				txInsertMemoryTemporalEdges({
-					db,
-					memoryId: id,
-					agentId,
-					inputs: temporalInputs.inputs ?? [],
-					now,
-				});
-				let superseded: SupersedeMemoryTxStatus | null = null;
-				if (requestedSupersedes !== undefined) {
-					const actor = resolveMutationActor(c, who);
-					const result = txSupersedeMemory(db, {
-						memoryId: requestedSupersedes,
-						supersededBy: id,
-						reason: body.reason ?? null,
-						changedBy: actor.changedBy,
-						changedAt: now,
-						ctx: {
-							readScope: supersedeReadScope,
-							author: actor.author,
-							actorType: actor.actorType,
-							sessionId: actor.sessionId,
-							requestId: actor.requestId,
+					: await save(null);
+			if (result.deduplicated) c.header("x-signet-operation-skipped", "1");
+			recordFirstUseTelemetry("remember");
+			const first = result.memories[0];
+			if (!first) throw new Error("Remember returned no memory");
+			if (result.deduplicated && typeof first.content !== "string") return c.json({ id: first.id, deduped: true });
+			let embedded = first.embedded;
+			if (!result.deduplicated && config.embedding.provider !== "none") {
+				try {
+					const { embedding: resolved } = await withActiveEmbeddingConfig(config);
+					const embedding = { ...resolved, profile: resolved.profile ?? "legacy-raw" };
+					const profileId = embeddingProfileFingerprint(embedding);
+					const storeId = "embeddings";
+					const witnesses = await dbOwnerQuery<
+						readonly {
+							readonly id: string;
+							readonly version: number;
+							readonly contentHash: string;
+							readonly compartmentId: number | null;
+						}[]
+					>(
+						{
+							sql: `SELECT id,version,content_hash AS contentHash,compartment_id AS compartmentId FROM memories
+							WHERE agent_id=? AND project IS ? AND is_deleted=0 AND id IN (SELECT value FROM json_each(?))`,
+							params: [agentId, writeProject.value, JSON.stringify(result.memories.map((memory) => memory.id))],
+							result: "all",
+							readonly: true,
 						},
-					});
-					if (result.status !== "superseded" && result.status !== "already_superseded") {
-						const statusLabel =
-							result.status === "already_superseded_by_other" ? "already superseded by another memory" : result.status;
-						throw new Error(`supersedes target rejected: ${statusLabel}`);
+						{ operation: "memory.remember.embedding-witness", lane: "read", deadlineMs },
+					);
+					const batches = new Map<number | null, EmbeddingUpdate[]>();
+					for (const memory of result.memories) {
+						const witness = witnesses.find((row) => row.id === memory.id && row.version === memory.version);
+						if (!witness || !memory.content) continue;
+						const vector = await fetchEmbeddingFn(memory.content, embedding, "document", {
+							usage: { source: "memory-capture", agentId },
+							onFailure: recordRouteOperationFailure(c),
+						});
+						if (!vector || vector.length !== embedding.dimensions) continue;
+						const batch = batches.get(witness.compartmentId) ?? [];
+						batch.push({
+							memory: { id: memory.id, version: memory.version },
+							contentHash: witness.contentHash,
+							model: embedding.model,
+							profileId,
+							storeId,
+							vector,
+							dimensions: vector.length,
+						});
+						batches.set(witness.compartmentId, batch);
 					}
-					superseded = result.status;
+					for (const [compartmentId, batch] of batches) {
+						const batchSize = Math.max(1, Math.floor(65536 / embedding.dimensions));
+						for (let index = 0; index < batch.length; index += batchSize) {
+							const result = await (await getDbOwner()).submit<MemoryEmbeddingResult>(
+								{
+									kind: "domain",
+									ownerKind: "memory_write",
+									command: {
+										op: "memory.applyEmbedding",
+										payload: {
+											requestId: randomUUID(),
+											now: new Date().toISOString(),
+											deadlineMs,
+											actor,
+											target: { kind: "agent", scope: { ...target.scope, compartmentId } },
+											input: { items: batch.slice(index, index + batchSize) },
+										},
+									},
+								},
+								{ lane: "write", operation: "memory.applyEmbedding", deadlineMs },
+							).result;
+							if (result.written === 1) embedded = true;
+						}
+					}
+				} catch (error) {
+					logger.warn("memory", "Embedding failed (memory saved without vector)", {
+						id: first.id,
+						error: String(error),
+					});
 				}
-				return { deduped: false as const, superseded };
 			}
-			supersededStatus = result.deduped ? null : (result as { superseded: SupersedeMemoryTxStatus | null }).superseded;
-
-			if (result.deduped) {
-				c.header("x-signet-operation-skipped", "1");
-				if (!("replay" in result))
-					await runWriteTxAsync(getDbAccessor(), (db) =>
-						txInsertMemoryTemporalEdges({
-							db,
-							memoryId: result.row.id,
-							agentId: result.row.agentId,
-							inputs: temporalInputs.inputs ?? [],
-							now,
-						}),
-					);
-				recordFirstUseTelemetry("remember");
-				if ("replay" in result) {
-					const stored =
-						dedupeScope.author.userId === null ? result.row : await readReplayedMemory(c, agentId, result.row.id);
-					if (!stored) return c.json({ id: result.row.id, deduped: true });
-					return c.json(
-						rememberReplayBody(result.row.id, stored, {
-							type: memType,
-							tags: tags ?? null,
-							pinned,
-							importance,
-							content: normalizedContent.storageContent,
-						}),
-					);
-				}
+			if (result.groupId !== null)
 				return c.json({
-					id: result.row.id,
-					type: result.row.type,
-					tags: result.row.tags || "",
-					pinned: !!result.row.pinned,
-					importance: result.row.importance,
-					content: result.row.content,
-					embedded: true,
-					deduped: true,
+					chunked: true,
+					chunk_count: result.memories.length,
+					ids: result.memories.map((memory) => memory.id),
+					group_id: result.groupId,
+					...(result.deduplicated ? { deduped: true } : {}),
 				});
+			const values = {
+				id: first.id,
+				type: first.type,
+				tags: first.tags ?? (result.deduplicated ? "" : null),
+				pinned: first.pinned,
+				importance: first.importance,
+				content: first.content,
+				embedded,
+			};
+			if (result.deduplicated)
+				return c.json({ ...values, deduped: true, ...(result.replayMismatch ? { replayMismatch: true } : {}) });
+			return c.json({
+				...values,
+				entities_linked: 0,
+				hints_written: result.hintsWritten ?? 0,
+				structured: result.structured ?? false,
+				structured_applied: false,
+				...(result.superseded ? { superseded: result.superseded } : {}),
+			});
+		} catch (error) {
+			rethrowCoreIsolationError(error);
+			if (error instanceof Error) {
+				if (hasErrorCode(error, "STALE_EPOCH"))
+					return c.json({ error: "another owner took over this workspace", code: "STALE_EPOCH" }, 503);
+				const message = error.message.replace(/^(?:conflict|invalid): /i, "");
+				if (message === "supersedes target rejected: supersede_narrows_audience") {
+					return c.json({ error: message, status: "supersede_narrows_audience" }, 409);
+				}
+				if (hasErrorCode(error, "CONFLICT")) return c.json({ error: message }, 409);
+				if (hasErrorCode(error, "INVALID_REQUEST")) return c.json({ error: message }, 400);
 			}
-		} catch (e) {
-			if (e instanceof Error && e.message === TRANSCRIPT_PROJECT_CONFLICT) {
-				return c.json({ error: "this session's transcript belongs to another project" }, 409);
-			}
-			logger.error("memory", "Failed to save memory", e as Error);
-			if (e instanceof Error && e.message === "supersedes target rejected: supersede_narrows_audience") {
-				return c.json({ error: e.message, status: "supersede_narrows_audience" }, 409);
-			}
-			if (e instanceof Error && e.message.startsWith("supersedes target rejected:")) {
-				return c.json({ error: e.message }, 400);
-			}
-			if (e instanceof Error && "code" in e && e.code === "STALE_EPOCH")
-				return c.json({ error: "another owner took over this workspace", code: "STALE_EPOCH" }, 503);
+			logger.error("memory", "Failed to save memory", error instanceof Error ? error : new Error(String(error)));
 			return c.json({ error: "Failed to save memory" }, 500);
 		}
-		let embedded = false;
-		try {
-			const baseCfg = loadMemoryConfig(AGENTS_DIR);
-			const cfg = await withActiveEmbeddingConfig(baseCfg);
-			const vec = await fetchEmbeddingFn(normalizedContent.storageContent, cfg.embedding, "document", {
-				usage: { source: "memory-capture", agentId },
-				onFailure: recordRouteOperationFailure(c),
-			});
-			if (vec) {
-				if (vec.length !== cfg.embedding.dimensions) {
-					logger.warn("memory", "Embedding dimension mismatch, skipping vector insert", {
-						got: vec.length,
-						expected: cfg.embedding.dimensions,
-						memoryId: id,
-					});
-				} else {
-					const embHash = scope ? `${contentHash}:${scope}` : contentHash;
-					const blob = vectorToBlob(vec);
-					const embId = crypto.randomUUID();
-					embedded = await runWriteTxAsync(getDbAccessor(), (db) => {
-						const activeCfg = resolveActiveEmbeddingConfig(db, baseCfg.embedding);
-						if (!isActiveEmbeddingConfig(db, activeCfg)) return false;
-						syncVecDeleteBySourceId(db, "memory", id);
-						db.prepare(`DELETE FROM embeddings WHERE source_type = 'memory' AND source_id = ?`).run(id);
-						db.prepare(`
-							INSERT INTO embeddings
-							  (id, content_hash, vector, dimensions, source_type, source_id, chunk_text, created_at, agent_id, compartment_id)
-							VALUES (?, ?, ?, ?, 'memory', ?, ?, ?, ?, ?)
-						`).run(
-							embId,
-							embHash,
-							blob,
-							vec.length,
-							id,
-							normalizedContent.storageContent,
-							now,
-							agentId,
-							evidenceCompartmentInTx(db, agentId, [{ kind: "memory", id }]),
-						);
-						syncVecInsert(db, embId, vec);
-						db.prepare("UPDATE memories SET embedding_model = ? WHERE id = ?").run(cfg.embedding.model, id);
-						return true;
-					});
-				}
-			}
-		} catch (e) {
-			logger.warn("memory", "Embedding failed (memory saved without vector)", {
-				id,
-				error: String(e),
-			});
-		}
-		let hintsWritten = 0;
-		const structuredRetained = !!body.structured;
-		if (Array.isArray(body.hints) || structuredRetained) {
-			const allHints = structuredRetained
-				? [...(body.structured?.hints ?? []), ...(body.hints ?? [])]
-				: (body.hints ?? []);
-			if (allHints.length > 0) {
-				try {
-					await runWriteTxAsync(getDbAccessor(), (db) => {
-						const stmt = db.prepare(
-							`INSERT OR IGNORE INTO memory_hints (id, memory_id, agent_id, hint, created_at, compartment_id)
-							 VALUES (?, ?, ?, ?, ?, ?)`,
-						);
-						for (const hint of allHints) {
-							const h = typeof hint === "string" ? hint.trim() : "";
-							if (h.length < 5 || h.length > 300) continue;
-							stmt.run(
-								crypto.randomUUID(),
-								id,
-								agentId,
-								h,
-								now,
-								evidenceCompartmentInTx(db, agentId, [{ kind: "memory", id }]),
-							);
-							hintsWritten++;
-						}
-					});
-				} catch (e) {
-					logger.warn("memory", "Hints write failed (non-fatal)", {
-						id,
-						error: e instanceof Error ? e.message : String(e),
-					});
-				}
-			}
-		}
-
-		logger.info("memory", "Memory saved", {
-			id,
-			type: memType,
-			pinned: !!pinned,
-			embedded,
-			hints: hintsWritten,
-			structured: structuredRetained,
-		});
-
-		recordFirstUseTelemetry("remember");
-		return c.json({
-			id,
-			type: memType,
-			tags,
-			pinned: !!pinned,
-			importance,
-			content: normalizedContent.storageContent,
-			embedded,
-			entities_linked: 0,
-			hints_written: hintsWritten,
-			structured: structuredRetained,
-			structured_applied: false,
-			...(supersededStatus !== null ? { superseded: supersededStatus } : {}),
-		});
 	};
 	app.post("/api/memory/remember", rememberMemory);
 	app.post("/api/memory/save", rememberMemory);
@@ -2774,28 +2109,27 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		}
 		const ifVersion = ifVersionBody ?? ifVersionQuery;
 
-		const cfg = await withActiveEmbeddingConfig(loadMemoryConfig(AGENTS_DIR));
+		const cfg = loadMemoryConfig(AGENTS_DIR);
 		if (cfg.pipelineV2.mutationsFrozen) {
 			return c.json({ error: "Mutations are frozen (kill switch active)" }, 503);
 		}
 		const mutationScope = await resolveMemoryMutationScope(c);
 		if (mutationScope instanceof Response) return mutationScope;
-		const denied = await denyMemoryMutation(c, mutationScope, [memoryId]);
-		if (denied) return denied;
 
 		const now = new Date().toISOString();
 		const actor = resolveMutationActor(c, parseOptionalString(payload.changed_by));
-		const txResult = await runWriteTxAsync(getDbAccessor(), (db) =>
-			txRecoverMemory(db, {
-				memoryId,
-				reason,
-				changedBy: actor.changedBy,
-				changedAt: now,
-				retentionWindowMs: SOFT_DELETE_RETENTION_MS,
-				ifVersion,
-				ctx: { ...actor, readScope: mutationScope.readScope },
-			}),
-		);
+		const txResult = await memoryMutation(c, mutationScope, memoryId, now, (header) => ({
+			op: "memory.recover",
+			payload: {
+				...header,
+				input: {
+					changedBy: actor.changedBy,
+					reason,
+					memory: { id: memoryId, version: ifVersion },
+					retentionWindowMs: SOFT_DELETE_RETENTION_MS,
+				},
+			},
+		}));
 
 		switch (txResult.status) {
 			case "recovered":
@@ -2869,40 +2203,51 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			return c.json({ error: parsedPatch.error }, 400);
 		}
 
-		const cfg = await withActiveEmbeddingConfig(loadMemoryConfig(AGENTS_DIR));
+		const cfg = loadMemoryConfig(AGENTS_DIR);
 		if (cfg.pipelineV2.mutationsFrozen) {
 			return c.json({ error: "Mutations are frozen (kill switch active)" }, 503);
 		}
 		const mutationScope = await resolveMemoryMutationScope(c);
 		if (mutationScope instanceof Response) return mutationScope;
-		const denied = await denyMemoryMutation(c, mutationScope, [memoryId]);
-		if (denied) return denied;
 
+		const embedding =
+			parsedPatch.value.contentForEmbedding === null ? null : (await withActiveEmbeddingConfig(cfg)).embedding;
+		const embeddingConfig =
+			embedding === null
+				? undefined
+				: {
+						model: embedding.model,
+						dimensions: embedding.dimensions,
+						profile: embeddingProfileFingerprint(embedding),
+					};
 		let embeddingVector: number[] | null = null;
-		if (parsedPatch.value.contentForEmbedding !== null) {
-			embeddingVector = await fetchEmbedding(parsedPatch.value.contentForEmbedding, cfg.embedding, "document", {
-				usage: { source: "memory-capture" },
-			});
+		if (parsedPatch.value.contentForEmbedding !== null && embedding !== null) {
+			embeddingVector = await fetchEmbeddingFn(
+				parsedPatch.value.contentForEmbedding,
+				{ ...embedding, profile: embedding.profile ?? "legacy-raw" },
+				"document",
+				{ usage: { source: "memory-capture" } },
+			);
 		}
 
 		const now = new Date().toISOString();
 		const actor = resolveMutationActor(c, parseOptionalString(payload.changed_by));
-		const txResult = await runWriteTxAsync(getDbAccessor(), (db) =>
-			txModifyMemory(db, {
-				memoryId,
-				patch: parsedPatch.value.patch,
-				reason,
-				changedBy: actor.changedBy,
-				changedAt: now,
-				ifVersion,
-				extractionStatusOnContentChange: "none",
-				extractionModelOnContentChange: null,
-				embeddingModelOnContentChange: cfg.embedding.model,
-				embeddingVector,
-				embeddingConfig: cfg.embedding,
-				ctx: { ...actor, readScope: mutationScope.readScope },
-			}),
-		);
+		const txResult = await memoryMutation(c, mutationScope, memoryId, now, (header) => ({
+			op: "memory.modify",
+			payload: {
+				...header,
+				input: {
+					changedBy: actor.changedBy,
+					reason,
+					memory: { id: memoryId, version: ifVersion },
+					patch: parsedPatch.value.patch,
+					extractionStatusOnContentChange: "none",
+					extractionModelOnContentChange: null,
+					embeddingVector,
+					embeddingConfig,
+				},
+			},
+		}));
 
 		switch (txResult.status) {
 			case "updated":
@@ -2912,7 +2257,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 					currentVersion: txResult.currentVersion,
 					newVersion: txResult.newVersion,
 					contentChanged: txResult.contentChanged ?? false,
-					embedded: txResult.contentChanged === true && embeddingVector !== null ? true : undefined,
+					embedded: txResult.embedded,
 				});
 			case "no_changes":
 				return c.json({
@@ -3016,28 +2361,27 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		}
 		const ifVersion = ifVersionBody ?? ifVersionQuery;
 
-		const cfg = await withActiveEmbeddingConfig(loadMemoryConfig(AGENTS_DIR));
+		const cfg = loadMemoryConfig(AGENTS_DIR);
 		if (cfg.pipelineV2.mutationsFrozen) {
 			return c.json({ error: "Mutations are frozen (kill switch active)" }, 503);
 		}
 		const mutationScope = await resolveMemoryMutationScope(c);
 		if (mutationScope instanceof Response) return mutationScope;
-		const denied = await denyMemoryMutation(c, mutationScope, [memoryId]);
-		if (denied) return denied;
 
 		const now = new Date().toISOString();
 		const actor = resolveMutationActor(c, parseOptionalString(payload.changed_by));
-		const txResult = await runWriteTxAsync(getDbAccessor(), (db) =>
-			txForgetMemory(db, {
-				memoryId,
-				reason,
-				changedBy: actor.changedBy,
-				changedAt: now,
-				force,
-				ifVersion,
-				ctx: { ...actor, readScope: mutationScope.readScope },
-			}),
-		);
+		const txResult = await memoryMutation(c, mutationScope, memoryId, now, (header) => ({
+			op: "memory.forget",
+			payload: {
+				...header,
+				input: {
+					changedBy: actor.changedBy,
+					reason,
+					memory: { id: memoryId, version: ifVersion },
+					force,
+				},
+			},
+		}));
 
 		switch (txResult.status) {
 			case "deleted":
@@ -3098,27 +2442,27 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		const memoryId = c.req.param("id")?.trim();
 		if (!memoryId) return c.json({ error: "memory id is required" }, 400);
 
-		const cfg = await withActiveEmbeddingConfig(loadMemoryConfig(AGENTS_DIR));
+		const cfg = loadMemoryConfig(AGENTS_DIR);
 		if (cfg.pipelineV2.mutationsFrozen) return c.json({ error: "Mutations are frozen (kill switch active)" }, 503);
 		const mutationScope = await resolveMemoryMutationScope(c);
 		if (mutationScope instanceof Response) return mutationScope;
-		const denied = await denyMemoryMutation(c, mutationScope, [memoryId]);
-		if (denied) return denied;
 
 		const now = new Date().toISOString();
 		const actor = resolveMutationActor(c, parseOptionalString(payload.changed_by));
 		const reason =
 			parseOptionalString(payload.reason) ?? parseOptionalString(c.req.query("reason")) ?? "curator tombstone";
-		const txResult = await runWriteTxAsync(getDbAccessor(), (db) =>
-			txForgetMemory(db, {
-				memoryId,
-				reason,
-				changedBy: actor.changedBy,
-				changedAt: now,
-				force: true,
-				ctx: { ...actor, readScope: mutationScope.readScope },
-			}),
-		);
+		const txResult = await memoryMutation(c, mutationScope, memoryId, now, (header) => ({
+			op: "memory.forget",
+			payload: {
+				...header,
+				input: {
+					changedBy: actor.changedBy,
+					reason,
+					memory: { id: memoryId, version: undefined },
+					force: true,
+				},
+			},
+		}));
 
 		if (txResult.status === "deleted" || txResult.status === "already_deleted") {
 			return c.json({
@@ -3144,22 +2488,22 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		if (cfg.pipelineV2.mutationsFrozen) return c.json({ error: "Mutations are frozen (kill switch active)" }, 503);
 		const mutationScope = await resolveMemoryMutationScope(c);
 		if (mutationScope instanceof Response) return mutationScope;
-		const denied = await denyMemoryMutation(c, mutationScope, [memoryId, supersededBy]);
-		if (denied) return denied;
 
 		const now = new Date().toISOString();
 		const actor = resolveMutationActor(c, parseOptionalString(payload.changed_by));
 		const reason = parseOptionalString(payload.reason) ?? null;
-		const txResult = await runWriteTxAsync(getDbAccessor(), (db) =>
-			txSupersedeMemory(db, {
-				memoryId,
-				supersededBy,
-				reason,
-				changedBy: actor.changedBy,
-				changedAt: now,
-				ctx: { ...actor, readScope: mutationScope.readScope },
-			}),
-		);
+		const txResult = await memoryMutation(c, mutationScope, memoryId, now, (header) => ({
+			op: "memory.supersede",
+			payload: {
+				...header,
+				input: {
+					changedBy: actor.changedBy,
+					reason,
+					memoryId,
+					supersededBy,
+				},
+			},
+		}));
 
 		if (txResult.status === "superseded" || txResult.status === "already_superseded") {
 			return c.json({
@@ -3218,12 +2562,16 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		});
 		if (scopedAgent.error) return c.json({ error: scopedAgent.error }, 403);
 		const agentId = scopedAgent.agentId;
+		const session = await validateSessionControl(c, sessionKey, agentId, { context: "sessionKey" });
+		if (!session.ok) return c.json({ error: session.error }, 403);
+		const scope = { agentId, project: session.project ?? null, readScope: await resolveHookReadScope(c, agentId) };
 		const cfg = loadMemoryConfig(AGENTS_DIR).pipelineV2.feedback;
 		try {
-			const result = recordPathFeedback(getDbAccessor(), {
+			if (await isAgentWriteFenced(agentId)) return c.json({ error: "agent_write_fenced" }, 409);
+			const result = await recordPathFeedback(getDbAccessor(), {
 				author: requireWriteAuthor(c.get("author")),
 				sessionKey,
-				agentId,
+				scope,
 				ratings: parsed,
 				paths: payload.paths,
 				rewards: payload.rewards,
@@ -3241,13 +2589,14 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				acceptanceRule: "accepted means the memory id was recorded for this session and agent",
 			});
 		} catch (error) {
-			const written = recordAgentFeedback(sessionKey, parsed, agentId);
-			logger.warn("daemon", "Path feedback failed; fell back to legacy feedback", {
+			if (isAgentWriteFenceError(error)) return c.json({ error: "agent_write_fenced" }, 409);
+			const recorded = await recordAgentFeedback(sessionKey, parsed, scope);
+			logger.warn("daemon", "Path feedback failed", {
 				error: error instanceof Error ? error.message : String(error),
 				sessionKey,
 			});
-			if (written === 0) return c.json({ error: "Feedback could not be stored", code: "unavailable" }, 503);
-			return c.json({ ok: true, recorded: written, fallback: true });
+			if (recorded === 0) return c.json({ error: "Feedback could not be stored", code: "unavailable" }, 503);
+			return c.json({ ok: true, recorded, fallback: true });
 		}
 	});
 	app.post("/api/memory/forget", async (c) => {
@@ -3406,16 +2755,18 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 
 		results.push(...missingResults);
 		for (const memoryId of candidateIds) {
-			const txResult = await runWriteTxAsync(getDbAccessor(), (db) =>
-				txForgetMemory(db, {
-					memoryId,
-					reason,
-					changedBy: actor.changedBy,
-					changedAt,
-					force: force ?? false,
-					ctx: { ...actor, readScope: mutationScope.readScope },
-				}),
-			);
+			const txResult = await memoryMutation(c, mutationScope, memoryId, changedAt, (header) => ({
+				op: "memory.forget",
+				payload: {
+					...header,
+					input: {
+						changedBy: actor.changedBy,
+						reason,
+						memory: { id: memoryId, version: undefined },
+						force: force ?? false,
+					},
+				},
+			}));
 			results.push({
 				id: txResult.memoryId,
 				status: txResult.status,
@@ -3458,13 +2809,6 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		const changedAt = new Date().toISOString();
 		const mutationScope = await resolveMemoryMutationScope(c);
 		if (mutationScope instanceof Response) return mutationScope;
-		const hidden = new Set(
-			await memoriesOutsideMutationScope(
-				mutationScope,
-				payload.patches.map((patch) => parseOptionalString(toRecord(patch)?.id) ?? ""),
-			),
-		);
-
 		const results: Array<{
 			id: string | null;
 			status: string;
@@ -3494,10 +2838,6 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 					status: "invalid_request",
 					error: "Patch id is required",
 				});
-				continue;
-			}
-			if (hidden.has(memoryId)) {
-				results.push({ id: memoryId, status: "not_found", error: "Not found" });
 				continue;
 			}
 
@@ -3532,38 +2872,47 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				continue;
 			}
 
+			const embeddingConfig = {
+				model: cfg.embedding.model,
+				dimensions: cfg.embedding.dimensions,
+				profile: embeddingProfileFingerprint(cfg.embedding),
+			};
 			let embeddingVector: number[] | null = null;
 			if (parsedPatch.value.contentForEmbedding !== null) {
-				embeddingVector = await fetchEmbedding(parsedPatch.value.contentForEmbedding, cfg.embedding, "document", {
-					usage: { source: "memory-capture" },
-				});
+				embeddingVector = await fetchEmbeddingFn(
+					parsedPatch.value.contentForEmbedding,
+					{ ...cfg.embedding, profile: cfg.embedding.profile ?? "legacy-raw" },
+					"document",
+					{ usage: { source: "memory-capture" } },
+				);
 			}
 
-			const txResult = await runWriteTxAsync(getDbAccessor(), (db) =>
-				txModifyMemory(db, {
-					memoryId,
-					patch: parsedPatch.value.patch,
-					reason,
-					changedBy: actor.changedBy,
-					changedAt,
-					ifVersion,
-					extractionStatusOnContentChange: "none",
-					extractionModelOnContentChange: null,
-					embeddingModelOnContentChange: cfg.embedding.model,
-					embeddingVector,
-					embeddingConfig: cfg.embedding,
-					ctx: { ...actor, readScope: mutationScope.readScope },
-				}),
-			);
+			const txResult = await memoryMutation(c, mutationScope, memoryId, changedAt, (header) => ({
+				op: "memory.modify",
+				payload: {
+					...header,
+					input: {
+						changedBy: actor.changedBy,
+						reason,
+						memory: { id: memoryId, version: ifVersion },
+						patch: parsedPatch.value.patch,
+						extractionStatusOnContentChange: "none",
+						extractionModelOnContentChange: null,
+						embeddingVector,
+						embeddingConfig,
+					},
+				},
+			}));
 
 			results.push({
 				id: txResult.memoryId,
 				status: txResult.status,
+				error: txResult.status === "not_found" && mutationScope.sql.length > 0 ? "Not found" : undefined,
 				currentVersion: txResult.currentVersion,
 				newVersion: txResult.newVersion,
 				duplicateMemoryId: txResult.duplicateMemoryId,
 				contentChanged: txResult.contentChanged,
-				embedded: txResult.contentChanged === true && embeddingVector !== null ? true : undefined,
+				embedded: txResult.embedded,
 			});
 		}
 
@@ -4043,23 +3392,27 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 
 			const resolved = await resolveRouteReadScope(c, { project: documentProject ?? undefined });
 			if (resolved instanceof Response) return resolved;
-			const result = await admitDocument(accessor, {
-				id,
-				source,
-				agentId: scopedAgent.agentId,
-				project: documentProject,
-				author,
-				scope: resolved.scope,
-				writeScope: {
+			const result = await admitDocument(
+				accessor,
+				{
+					id,
+					source,
 					agentId: scopedAgent.agentId,
-					sessionKey: c.req.header("x-signet-session-key") ?? null,
-					sourceId: parseOptionalString(body.connector_id) ?? id,
+					project: documentProject,
+					author,
+					scope: resolved.scope,
+					writeScope: {
+						agentId: scopedAgent.agentId,
+						sessionKey: c.req.header("x-signet-session-key") ?? null,
+						sourceId: parseOptionalString(body.connector_id) ?? id,
+					},
+					contentType: (body.content_type as string | undefined) ?? null,
+					title: (body.title as string | undefined) ?? null,
+					connectorId: (body.connector_id as string | undefined) ?? null,
+					metadataJson,
 				},
-				contentType: (body.content_type as string | undefined) ?? null,
-				title: (body.title as string | undefined) ?? null,
-				connectorId: (body.connector_id as string | undefined) ?? null,
-				metadataJson,
-			});
+				loadMemoryConfig(AGENTS_DIR).pipelineV2.worker.maxRetries,
+			);
 			const { deduplicated, ...document } = result;
 			return deduplicated ? c.json({ ...document, deduplicated }) : c.json(document, 201);
 		} catch (e) {
@@ -4156,11 +3509,11 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			return c.json({ error: "reason query parameter is required" }, 400);
 		}
 
-		const doc = await dbOwnerQuery<({ id: string } & DocumentScopeRow) | undefined>(
-			{ sql: "SELECT id, agent_id, project FROM documents WHERE id = ?", params: [id], result: "get" },
+		const doc = await dbOwnerQuery<({ id: string; compartment_id: number | null } & DocumentScopeRow) | undefined>(
+			{ sql: "SELECT id, agent_id, project, compartment_id FROM documents WHERE id = ?", params: [id], result: "get" },
 			{ operation: "documents.get_for_delete", lane: "read", deadlineMs: 3_000 },
 		);
-		if (!doc) return c.json({ error: "Document not found" }, 404);
+		if (!doc?.agent_id) return c.json({ error: "Document not found" }, 404);
 
 		const accessor = getDbAccessor();
 		try {
@@ -4177,76 +3530,28 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				agentId: delScopedAgent.agentId,
 				project: delScopeProject,
 			});
-			const enforceScope = shouldEnforceAuthScope(c);
-			const delProjectSql = delScopeProject ? " AND m.project = ?" : "";
-			const delScopeArgs = delScopeProject ? [delScopedAgent.agentId, delScopeProject] : [delScopedAgent.agentId];
-			const linkedMemorySql = `SELECT dm.memory_id FROM document_memories dm
-				 WHERE dm.document_id = ?
-				 ${enforceScope ? `AND EXISTS (SELECT 1 FROM memories m WHERE m.id = dm.memory_id AND m.is_deleted = 0 AND m.agent_id = ? AND m.visibility != 'archived'${delProjectSql})` : ""}`;
-			if (enforceScope && !documentOwnedByScope) {
+			if (shouldEnforceAuthScope(c) && !documentOwnedByScope) {
 				return c.json({ error: "document not found" }, 404);
 			}
-
-			const memoriesRemoved = await runWriteTxAsync(accessor, (db) => {
-				db.prepare(
-					`UPDATE documents
-					 SET status = 'deleted', error = ?, updated_at = ?
-					 WHERE id = ?`,
-				).run(reason, now, id);
-				db.prepare(
-					`UPDATE memory_jobs
-					 SET status = 'completed', error = ?, completed_at = ?, updated_at = ?
-					 WHERE job_type = 'document_ingest'
-					   AND memory_id IS NULL
-					   AND document_id = ?
-					   AND status IN ('pending', 'leased')`,
-				).run(`Document deleted: ${reason}`, now, now, id);
-
-				let removed = 0;
-				const linkedMemories = prepareTypedStatement<{ memory_id: string }>(db, linkedMemorySql).all(
-					id,
-					...(enforceScope ? delScopeArgs : []),
-				);
-				for (const link of linkedMemories) {
-					const mem = db.prepare("SELECT is_deleted FROM memories WHERE id = ?").get(link.memory_id) as
-						| { is_deleted: number }
-						| undefined;
-					if (!mem || mem.is_deleted === 1) continue;
-					const activeReferences = db
-						.prepare(
-							`SELECT COUNT(*) AS count
-							 FROM document_memories dm
-							 JOIN documents d ON d.id = dm.document_id
-							 WHERE dm.memory_id = ?
-							   AND dm.document_id != ?
-							   AND d.status != 'deleted'`,
-						)
-						.get(link.memory_id, id) as { count: number };
-					if (activeReferences.count > 0) continue;
-
-					db.prepare(
-						`UPDATE memories
-						 SET is_deleted = 1, deleted_at = ?, updated_at = ?,
-						     updated_by = ?, version = version + 1
-						 WHERE id = ?`,
-					).run(now, now, actor.changedBy, link.memory_id);
-
-					const histId = crypto.randomUUID();
-					db.prepare(
-						`INSERT INTO memory_history
-						 (id, memory_id, event, old_content, new_content,
-						  changed_by, reason, metadata, created_at)
-						 VALUES (?, ?, 'deleted', NULL, NULL, ?, ?, NULL, ?)`,
-					).run(histId, link.memory_id, actor.changedBy, `Document deleted: ${reason}`, now);
-
-					removed++;
-				}
-				return removed;
+			const resolved = await resolveRouteReadScope(c, { project: doc.project ?? undefined });
+			if (resolved instanceof Response) return resolved;
+			const removed = await deleteDocument(accessor, {
+				requestId: crypto.randomUUID(),
+				now,
+				deadlineMs: 10_000,
+				actor: { kind: "principal", principal: scopeReader(resolved.scope).principal },
+				target: {
+					kind: "agent",
+					scope: { agentId: doc.agent_id, project: doc.project, compartmentId: doc.compartment_id, sessionKey: null },
+				},
+				input: { documentId: id, reason, changedBy: actor.changedBy },
 			});
-
-			return c.json({ deleted: true, memoriesRemoved });
+			return c.json({ deleted: true, memoriesRemoved: removed.changed });
 		} catch (e) {
-			logger.error("documents", "Failed to delete document", e as Error);
+			if (e instanceof Error && "code" in e && e.code === "AUTHORITY_CHANGED")
+				return c.json({ error: "document not found" }, 404);
+			rethrowCoreIsolationError(e);
+			logger.error("documents", "Failed to delete document", e instanceof Error ? e : new Error(String(e)));
 			return c.json({ error: "Failed to delete document" }, 500);
 		}
 	});

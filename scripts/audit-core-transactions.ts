@@ -55,7 +55,15 @@ function auditInspection(inspection: Inspection, ledger: Ledger): readonly strin
 			.filter(
 				(name) =>
 					!(
-						executor && ["transaction", "run_write", "run_authorized_write", "run_read", "on_connection"].includes(name)
+						executor &&
+						[
+							"transaction",
+							"run_write",
+							"run_authorized_write",
+							"run_permitted_write",
+							"run_read",
+							"on_connection",
+						].includes(name)
 					),
 			)
 			.map((name) => `${inspection.path}::${name}`)

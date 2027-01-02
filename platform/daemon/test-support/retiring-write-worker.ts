@@ -18,9 +18,19 @@ if (command === "rollback") {
 		if (tracking && sql === "ROLLBACK") throw new Error("injected access-tracking rollback failure");
 		exec.call(this, sql, ...args);
 	};
-	Connection.prototype.prepare = new Proxy(Connection.prototype.prepare, {
-		apply(target, receiver: Connection, args: [string, ...unknown[]]) {
-			if (args[0].includes("SET last_accessed = datetime('now'), access_count = access_count + 1")) tracking = true;
+	Connection.prototype.core = new Proxy(Connection.prototype.core, {
+		apply(target, receiver: Connection, args: [string, unknown]) {
+			const [op, payload] = args;
+			if (op === "domain.parent" && typeof payload === "object" && payload !== null && "operation" in payload) {
+				const { operation } = payload;
+				if (
+					typeof operation === "object" &&
+					operation !== null &&
+					"op" in operation &&
+					operation.op === "memory.recordAccess"
+				)
+					tracking = true;
+			}
 			return Reflect.apply(target, receiver, args);
 		},
 	});

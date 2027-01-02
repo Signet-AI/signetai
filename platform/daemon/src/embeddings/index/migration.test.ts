@@ -4,12 +4,18 @@ const embeddingIndexGenerations = migrationAt(91);
 
 import { openConnection, type Connection as Database } from "@signet/core-binding";
 import { describe, expect, it } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { activeVectorProjectionTable } from "@signet/core";
 import { findSqliteVecExtension } from "../../../../core/binding/test/sqlite-vec";
 import { syncVecInsert } from "../../db/owner/helpers";
 
 import type { DbAccessor, ReadDb, SqliteStatement, WriteDb } from "../../db/owner/accessor";
-import { backfillVecEmbeddings } from "../../db/owner/accessor";
+import { backfillVecEmbeddings, closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
+import { getDbOwnerForAccessor } from "../../db/owner/runtime";
+import { ownerBatch } from "../../db/owner/sql";
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { promoteStagingIndex, stageEmbeddingBatch, stagingCoverage, startEmbeddingIndexMigration } from "./migration";
 import { beginEmbeddingIndexBuild, ensureEmbeddingIndexState, readEmbeddingIndexState } from "./state";
 
@@ -47,6 +53,7 @@ function failIndexStateUpdateOnce(raw: Database): WriteDb {
 }
 
 function addScopeColumns(raw: Database): void {
+	raw.exec("CREATE VIEW IF NOT EXISTS agent_erasure_fence AS SELECT NULL AS agent_id WHERE 0");
 	for (const table of ["memories", "embeddings", "embeddings_staging", "embedding_index_failures"]) {
 		if (!raw.prepare("SELECT 1 FROM sqlite_master WHERE name=? AND type='table'").get(table)) continue;
 		const present = new Set(
@@ -56,7 +63,7 @@ function addScopeColumns(raw: Database): void {
 				.map((row) => row.name),
 		);
 		for (const [column, type] of [
-			["agent_id", "TEXT"],
+			["agent_id", "TEXT DEFAULT 'default'"],
 			["compartment_id", "INTEGER"],
 			["source_type", "TEXT"],
 			["source_id", "TEXT"],
@@ -69,16 +76,13 @@ function addScopeColumns(raw: Database): void {
 function testAccessor(raw: Database, db: WriteDb, withClassifications = false): DbAccessor {
 	addScopeColumns(raw);
 	if (withClassifications) {
-		raw.exec("CREATE TABLE IF NOT EXISTS memories(id TEXT PRIMARY KEY,agent_id TEXT,compartment_id INTEGER)");
 		raw.exec(
-			"INSERT OR IGNORE INTO memories(id,agent_id) SELECT source_id,agent_id FROM embeddings WHERE source_type='memory' AND agent_id IS NOT NULL",
+			"INSERT OR IGNORE INTO memories(id,agent_id,type,content,created_at,updated_at) SELECT source_id,agent_id,'fact',chunk_text,created_at,created_at FROM embeddings WHERE source_type='memory' AND agent_id IS NOT NULL",
 		);
-		classificationSchema(raw);
 	}
 
 	return {
-		withWriteTx: (fn) => fn(db),
-		withWriteTxAsync: async (fn) => fn(db),
+		withWriteTxAsync: async (fn) => raw.transaction(() => fn(db))(),
 		withReadDb: (fn) => fn(raw as unknown as ReadDb),
 		withReadDbAsync: async (fn) => fn(raw as unknown as ReadDb),
 		close: () => undefined,
@@ -205,8 +209,7 @@ describe("staging embedding coverage", () => {
 	});
 
 	it("prunes obsolete staged rows while active writes and purges continue", async () => {
-		const raw = openConnection(":memory:", { repair: true, networkFilesystem: false, now: new Date().toISOString() });
-		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
+		const raw = openConnection(":memory:", { networkFilesystem: false, now: new Date().toISOString() });
 		raw.exec(`
 			DROP TABLE IF EXISTS embeddings;
 			CREATE TABLE embeddings (
@@ -235,9 +238,24 @@ describe("staging embedding coverage", () => {
 		beginEmbeddingIndexBuild(db, { ...config, model: "qwen3-embedding:0.6b", dimensions: 4 });
 		const accessor = testAccessor(raw, db, true);
 
+		const stagingCfg = { ...config, model: "qwen3-embedding:0.6b", dimensions: 4 };
+		const pending = await stageEmbeddingBatch({
+			accessor,
+			configured: stagingCfg,
+			fetchEmbedding: async () => {
+				raw.exec(
+					"UPDATE embedding_index_state SET staging_profile_json=json_set(staging_profile_json,'$.fingerprint','replaced') WHERE id=1",
+				);
+				return [1, 0, 0, 1];
+			},
+			batchSize: 10,
+		});
+		expect(pending.staged).toBe(0);
+		expect(raw.prepare("SELECT id FROM embeddings_staging").all()).toEqual([]);
+		beginEmbeddingIndexBuild(db, stagingCfg);
 		const first = await stageEmbeddingBatch({
 			accessor,
-			configured: { ...config, model: "qwen3-embedding:0.6b", dimensions: 4 },
+			configured: stagingCfg,
 			fetchEmbedding: async (text) => [text.length, 0, 0, 1],
 			batchSize: 10,
 		});
@@ -269,8 +287,7 @@ describe("staging embedding coverage", () => {
 	});
 
 	it("fails closed when the target provider returns the wrong vector dimension", async () => {
-		const raw = openConnection(":memory:", { repair: true, networkFilesystem: false, now: new Date().toISOString() });
-		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
+		const raw = openConnection(":memory:", { networkFilesystem: false, now: new Date().toISOString() });
 		raw.exec(`
 			DROP TABLE IF EXISTS embeddings;
 			DROP TABLE IF EXISTS embeddings;
@@ -280,7 +297,7 @@ describe("staging embedding coverage", () => {
 			CREATE TABLE embeddings_staging (id TEXT PRIMARY KEY, content_hash TEXT UNIQUE, vector BLOB, dimensions INTEGER, source_type TEXT, source_id TEXT, chunk_text TEXT, created_at TEXT, agent_id TEXT);
 			DROP TABLE IF EXISTS vec_embeddings_staging;
 			CREATE TABLE vec_embeddings_staging (id TEXT PRIMARY KEY, embedding BLOB);
-			INSERT INTO embeddings VALUES ('memory-embedding', 'memory-hash', X'00', 768, 'memory', 'memory-1', 'memory text', '2026-01-01', NULL);
+			INSERT INTO embeddings VALUES ('memory-embedding', 'memory-hash', X'00', 768, 'memory', 'memory-1', 'memory text', '2026-01-01', 'default');
 		`);
 		const db = raw as unknown as WriteDb;
 		const config = {
@@ -305,8 +322,7 @@ describe("staging embedding coverage", () => {
 	});
 
 	it("quarantines a context-limit row and continues staging later rows", async () => {
-		const raw = openConnection(":memory:", { repair: true, networkFilesystem: false, now: new Date().toISOString() });
-		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
+		const raw = openConnection(":memory:", { networkFilesystem: false, now: new Date().toISOString() });
 		raw.exec(`
 			DROP TABLE IF EXISTS embeddings;
 			CREATE TABLE embeddings (
@@ -320,7 +336,7 @@ describe("staging embedding coverage", () => {
 			);
 			DROP TABLE IF EXISTS vec_embeddings_staging;
 			CREATE TABLE vec_embeddings_staging (id TEXT PRIMARY KEY, embedding BLOB);
-			CREATE TABLE embedding_index_failures (
+			CREATE TABLE IF NOT EXISTS embedding_index_failures (
 				id INTEGER PRIMARY KEY AUTOINCREMENT, content_hash TEXT NOT NULL,
 				source_type TEXT NOT NULL, source_id TEXT NOT NULL, agent_id TEXT,
 				target_fingerprint TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL,
@@ -403,6 +419,125 @@ describe("staging embedding coverage", () => {
 });
 
 describe("staging promotion", () => {
+	it("rolls back the profile and metadata together when the owner rejects the promotion witness", async () => {
+		const root = mkdtempSync(join(tmpdir(), "embed-promotion-owner-"));
+		try {
+			await initTestDbAccessor(join(root, "memory", "memories.db"), { agentsDir: root });
+			const accessor = getDbAccessor();
+			const owner = await getDbOwnerForAccessor(accessor);
+			const now = new Date().toISOString();
+			const active = { model: "old-model", fingerprint: "old-profile", dimensions: 3 };
+			const promoted = { model: "new-model", fingerprint: "new-profile", dimensions: 3 };
+			await accessor.withWriteTxAsync((db) => {
+				db.prepare(
+					"INSERT INTO embedding_index_state(id,active_profile_json,state,created_at,updated_at) VALUES(1,?,'ready',?,?) ON CONFLICT(id) DO UPDATE SET active_profile_json=excluded.active_profile_json",
+				).run(JSON.stringify(active), now, now);
+				db.prepare(
+					"INSERT INTO memories(id,content,embedding_model,agent_id,created_at,updated_at) VALUES('model-memory','evidence','old-model','default',?,?)",
+				).run(now, now);
+				db.prepare(`INSERT INTO embeddings(id,source_id,content_hash,agent_id,source_type,dimensions,vector,created_at,chunk_text)
+					VALUES('model-vector','model-memory','fixture-hash','default','memory',3,X'0000803F0000000000000000',?,'evidence')`).run(
+					now,
+				);
+			});
+			const promote = (fingerprint: string) =>
+				ownerBatch(
+					owner,
+					[
+						{
+							sql: "UPDATE embedding_index_state SET active_profile_json=?,state='ready',staging_profile_json=NULL WHERE id=1",
+							params: [JSON.stringify(promoted)],
+							requireChanges: true,
+						},
+					],
+					{
+						operation: "embedding-index.promote",
+						lane: "maintenance",
+						deadlineMs: 60_000,
+						embeddingModelPromotion: { model: promoted.model, fingerprint },
+					},
+				);
+			const state = () =>
+				accessor.withReadDbAsync((db) => ({
+					profile: db.prepare("SELECT active_profile_json FROM embedding_index_state WHERE id=1").get(),
+					memory: db.prepare("SELECT embedding_model FROM memories WHERE id='model-memory'").get(),
+				}));
+			await expect(promote("stale-profile")).rejects.toMatchObject({ code: "AUTHORITY_CHANGED" });
+			expect(await state()).toEqual({
+				profile: { active_profile_json: JSON.stringify(active) },
+				memory: { embedding_model: active.model },
+			});
+			await promote(promoted.fingerprint);
+			expect(await state()).toEqual({
+				profile: { active_profile_json: JSON.stringify(promoted) },
+				memory: { embedding_model: promoted.model },
+			});
+		} finally {
+			await closeDbAccessor();
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("settles stage rows and their vectors through the running DB owner", async () => {
+		const root = mkdtempSync(join(tmpdir(), "signet-stage-owner-"));
+		const active = { provider: "ollama", model: "old-model", dimensions: 3, base_url: "http://127.0.0.1:9" } as const;
+		const staged = { ...active, model: "new-model" };
+		try {
+			await initTestDbAccessor(join(root, "memory", "memories.db"), { agentsDir: root });
+			const accessor = getDbAccessor();
+			await accessor.withWriteTxAsync((db) => {
+				const now = new Date().toISOString();
+				ensureEmbeddingIndexState(db, active);
+				beginEmbeddingIndexBuild(db, staged);
+				db.exec(
+					"DROP TABLE IF EXISTS vec_embeddings_staging; CREATE VIRTUAL TABLE vec_embeddings_staging USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)",
+				);
+				db.prepare(
+					"INSERT INTO embeddings(id,content_hash,vector,dimensions,source_type,source_id,chunk_text,agent_id,created_at) VALUES('active-stage','active-hash',zeroblob(12),3,'source_chunk','artifact:one','source evidence','default',?)",
+				).run(now);
+				db.prepare(`INSERT INTO embeddings(id,content_hash,vector,dimensions,source_type,source_id,chunk_text,agent_id,created_at)
+					VALUES ('unresolved-stage','unresolved-hash',zeroblob(12),3,'source_chunk','artifact:unknown','unresolved evidence',NULL,?),
+					       ('purged-stage','purged-hash',zeroblob(12),3,'source_chunk','artifact:purge','purging evidence','purging',?)`).run(
+					now,
+					now,
+				);
+				db.prepare(
+					"INSERT INTO agent_purge_progress(agent_id,job_id,generation,phase,updated_at) VALUES ('purging','purge-fixture',1,'fenced',?)",
+				).run(now);
+				db.prepare(`INSERT INTO embeddings_staging(id,content_hash,vector,dimensions,source_type,source_id,chunk_text,agent_id,created_at)
+					SELECT id,content_hash,vector,dimensions,source_type,source_id,chunk_text,agent_id,created_at
+					FROM embeddings WHERE id='unresolved-stage'`).run();
+			});
+			const owner = await getDbOwnerForAccessor(accessor);
+			const step = () =>
+				stageEmbeddingBatch({
+					accessor,
+					owner,
+					configured: staged,
+					batchSize: 8,
+					fetchEmbedding: async () => [0, 1, 0],
+				});
+			expect(await step()).toMatchObject({ staged: 1, coverage: { active: 2, missing: 1, ready: false } });
+			expect(
+				await accessor.withReadDbAsync((db) =>
+					db
+						.prepare(
+							"SELECT s.source_id,s.agent_id,hex(s.vector) AS vector FROM embeddings_staging s JOIN vec_embeddings_staging v ON v.id=s.id",
+						)
+						.all(),
+				),
+			).toEqual([{ source_id: "artifact:one", agent_id: "default", vector: "000000000000803F00000000" }]);
+			await accessor.withWriteTxAsync((db) => db.prepare("DELETE FROM embeddings WHERE id='active-stage'").run());
+			expect(await step()).toMatchObject({ staged: 0, coverage: { active: 1, staged: 0, missing: 1, ready: false } });
+			expect(
+				await accessor.withReadDbAsync((db) => db.prepare("SELECT count(*) AS n FROM vec_embeddings_staging").get()),
+			).toEqual({ n: 0 });
+		} finally {
+			await closeDbAccessor();
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	it("swaps full index slots while retaining the previous active slot", async () => {
 		const raw = openConnection(":memory:", { repair: true, networkFilesystem: false, now: new Date().toISOString() });
 		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
@@ -432,9 +567,15 @@ describe("staging promotion", () => {
 			INSERT INTO vec_embeddings VALUES ('old', X'00');
 			INSERT INTO vec_embeddings_staging VALUES ('new', X'01');
 		`);
-		const accessor = testAccessor(raw, db);
-
+		const accessor = {
+			...testAccessor(raw, db),
+			withWriteTxAsync: async <T>(fn: (write: WriteDb) => T) => testTransaction(raw, db, fn),
+		};
+		ownedEmbeddingFixture(raw);
 		expect(await promoteStagingIndex(accessor)).toBe(true);
+		expect(raw.prepare("SELECT embedding_model FROM memories WHERE id='memory-1'").get()).toEqual({
+			embedding_model: "qwen3-embedding:0.6b",
+		});
 		expect(raw.prepare("SELECT id, dimensions FROM embeddings").get()).toEqual({ id: "new", dimensions: 1024 });
 		expect(raw.prepare("SELECT id, dimensions FROM embeddings_staging").get()).toEqual({ id: "old", dimensions: 768 });
 		expect(raw.prepare("SELECT id FROM vec_embeddings").get()).toEqual({ id: "new" });

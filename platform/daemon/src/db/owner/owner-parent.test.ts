@@ -12,6 +12,7 @@ import {
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
+	renameSync,
 	rmSync,
 	statSync,
 	symlinkSync,
@@ -824,11 +825,14 @@ describe("DB owner parent binding", () => {
 							"queue-fts-repair",
 							"write",
 							statements("UPDATE fts_shard_repairs SET source_root=1, job_id=NULL, phase='pending'"),
-						) +
-						frame("after-poison", "write", statements("CREATE TABLE after_poison_marker(x INTEGER)")),
+						),
 				);
 				expect(await waitFor(() => resultFor("schedule-fts") !== undefined, 30_000)).toBe(true);
-				writeFileSync(arm, "");
+				writeFileSync(
+					`${arm}.next`,
+					frame("after-poison", "write", statements("CREATE TABLE after_poison_marker(x INTEGER)")),
+				);
+				renameSync(`${arm}.next`, arm);
 				expect(await waitFor(() => !alive(workerPid), 30_000)).toBe(true);
 				expect(resultFor("schedule-fts")).toMatchObject({ outcome: "failed" });
 				expect(resultFor("queue-fts-repair")).toMatchObject({ outcome: "completed" });

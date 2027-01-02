@@ -219,6 +219,90 @@ impl Instance {
         }
     }
 
+    pub fn domain_call(
+        &mut self,
+        request: &signet_core::domain_contract::DomainRequest,
+        fingerprint: &str,
+        admission: Option<&signet_core::maintenance_contract::OwnerAdmission>,
+    ) -> Result<serde_json::Value> {
+        use signet_core::{
+            domain_authority, domain_contract::DomainRequest, executor,
+            maintenance_contract::MaintenanceBudget,
+        };
+        match request {
+            DomainRequest::Write(request) => {
+                let operation = request.operation.operation();
+                let header = request.header();
+                let budget = MaintenanceBudget {
+                    deadline_ms: header.deadline_ms,
+                    ..MaintenanceBudget::default()
+                }
+                .admitted(admission)?;
+                budget.validate()?;
+                self.guard_maintenance(|instance| {
+                    instance.in_job(&budget, |instance| {
+                        executor::run_permitted_write(
+                            &mut instance.conn,
+                            instance.epoch,
+                            Some(&header.request_id),
+                            operation.name(),
+                            fingerprint,
+                            &header.now,
+                            |tx| {
+                                let permit = domain_authority::authorize_dispatch_in_tx(
+                                    tx,
+                                    &request.operation,
+                                    &header,
+                                )?;
+                                if !permit.replay_only() {
+                                    request.operation.authorize(tx, &permit)?;
+                                }
+                                Ok(permit)
+                            },
+                            |tx, permit, receipt| {
+                                domain_authority::replay_domain_reply_in_tx(
+                                    tx,
+                                    operation,
+                                    &permit,
+                                    receipt,
+                                    |tx, permit| {
+                                        signet_core::domain_contract::rehydrate_lease_in_tx(
+                                            operation, tx, permit,
+                                        )
+                                    },
+                                )
+                            },
+                            |tx, permit| {
+                                permit.require_fresh()?;
+                                let reply = request.operation.execute(tx, &permit)?;
+                                domain_authority::record_domain_reply_in_tx(
+                                    tx,
+                                    operation,
+                                    &permit,
+                                    &header.request_id,
+                                    reply,
+                                )
+                            },
+                        )
+                    })
+                })
+            }
+            DomainRequest::Read(request) => {
+                let header = request.header();
+                let operation = request.operation.operation();
+                let budget = MaintenanceBudget::default().admitted(admission)?;
+                self.in_job(&budget, |instance| {
+                    executor::run_read(&mut instance.conn, |tx| {
+                        let permit =
+                            domain_authority::authorize_read_in_tx(tx, operation, &header)?;
+                        request.operation.authorize(tx, &permit)?;
+                        request.operation.execute(tx, &permit)
+                    })
+                })
+            }
+        }
+    }
+
     fn in_job<R>(
         &mut self,
         budget: &signet_core::maintenance_contract::MaintenanceBudget,
@@ -556,7 +640,10 @@ impl Instance {
                 serde_json::to_value(signet_core::executor::run_write(
                     &mut self.conn,
                     self.epoch,
-                    Some(&request.request_id),
+                    request
+                        .verification
+                        .is_none()
+                        .then_some(request.request_id.as_str()),
                     op,
                     fingerprint,
                     &request.now,
@@ -723,6 +810,40 @@ impl Instance {
                 })?;
                 serde_json::to_value(response)
                     .map_err(|e| signet_core::Error::Invalid(e.to_string()))
+            }
+            "recovery.agentPurgeCheckpoints" | "recovery.agentPurgeRetryPlan" => {
+                if envelope_id.is_some() {
+                    return Err(signet_core::Error::Invalid(
+                        "Purge checkpoint reads do not accept a request ID".into(),
+                    ));
+                }
+                let budget = MaintenanceBudget::default().admitted(admission)?;
+                self.in_job(&budget, |instance| {
+                    signet_core::executor::run_read(&mut instance.conn, |tx| {
+                        use signet_core::agent_removal::{
+                            AgentPurgeRecoveryRead, AgentPurgeRetryRead, recovery_checkpoints,
+                            retry_plan,
+                        };
+                        let invalid = |error: serde_json::Error| {
+                            signet_core::Error::Invalid(error.to_string())
+                        };
+                        if op == "recovery.agentPurgeCheckpoints" {
+                            let request: AgentPurgeRecoveryRead =
+                                serde_json::from_value(payload).map_err(invalid)?;
+                            serde_json::to_value(recovery_checkpoints(tx, &request)?)
+                                .map_err(invalid)
+                        } else {
+                            let request: AgentPurgeRetryRead =
+                                serde_json::from_value(payload).map_err(invalid)?;
+                            time::OffsetDateTime::parse(
+                                &request.now,
+                                &time::format_description::well_known::Rfc3339,
+                            )
+                            .map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
+                            serde_json::to_value(retry_plan(tx, &request)?).map_err(invalid)
+                        }
+                    })
+                })
             }
             "recovery.startupStep" => {
                 let request: RecoveryStartupStepRequest = serde_json::from_value(payload)
@@ -968,6 +1089,11 @@ impl Instance {
     }
 
     pub fn core(&mut self, op: &str, payload: rmpv::Value) -> Result<rmpv::Value> {
+        if op == "domain.parent" && self.conn.is_autocommit() {
+            return Err(signet_core::Error::Invalid(
+                "Domain helper requires an active parent transaction".into(),
+            ));
+        }
         let own = if crate::helpers::mutates(op) {
             self.start("CORE", false)?
         } else {

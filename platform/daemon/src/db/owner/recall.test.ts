@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { closeDbAccessor, getDbAccessor, initDbAccessor, initDbAccessorLite } from "./accessor";
 import { createDbOwnerClient } from "./client";
-import { ownerRun } from "./sql";
+import { ownerReadAll, ownerRun } from "./sql";
 import { vectorSearchThroughDbOwner, hybridRecallThroughDbOwner } from "./recall";
 import { getDbRecallOwner, registerDbOwnerClient, registerInlineIsolationCommand } from "./runtime";
 import { type ResolvedMemoryConfig, loadMemoryConfig } from "../../config/memory-config";
@@ -231,9 +231,22 @@ describe("DB owner recall lane", () => {
 				() => client.retireWrites(),
 			);
 			const direct = await hybridRecall(params, cfg, async () => null);
-			const routed = await hybridRecallThroughDbOwner(client, params, cfg, { queryEmbedding: null });
+			const routed = await hybridRecallThroughDbOwner(client, { ...params, trackRecallAccess: true }, cfg, {
+				queryEmbedding: null,
+			});
 			expect(comparable(routed)).toEqual(comparable(direct));
 			expect(routed.results.map((result) => result.id)).not.toContain("owner-fact-other-agent");
+			expect(
+				await ownerReadAll(
+					client,
+					"SELECT id,access_count FROM memories WHERE id IN ('owner-fact-a','owner-fact-other-agent') ORDER BY id",
+					[],
+					{ operation: "verify recall access" },
+				),
+			).toEqual([
+				{ id: "owner-fact-a", access_count: 1 },
+				{ id: "owner-fact-other-agent", access_count: 0 },
+			]);
 		} finally {
 			await client.close();
 		}

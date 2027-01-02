@@ -5,6 +5,7 @@ import type {
 	IntegrityCheckpointGetResponse,
 	IntegrityCheckpointAttemptResponse,
 	IntegrityCheckpointTerminalResponse,
+	MigrationVerifierResult,
 	IntegrityCheckpointResolveParkedRequest,
 	IntegrityCheckpointResolveParkedResponse,
 	IntegrityStepResponse,
@@ -255,13 +256,14 @@ export async function readMigrationVerifyCheckpoint(
 		? { attemptCount: 0, status: "running" }
 		: { attemptCount: cp.attemptCount, status: cp.status, updatedAt: cp.updatedAt };
 }
-export async function incrementMigrationVerifyAttempt(
+export async function startMigrationVerifyAttempt(
 	owner: DbOwnerClient,
-	key = "database.migration-verify",
-	deadlineMs = 5_000,
-): Promise<number> {
+	key: string,
+	deadlineMs: number,
+	verifierEpoch?: number,
+): Promise<IntegrityCheckpointAttemptResponse> {
 	const cp = await readMigrationVerifyCheckpoint(owner, key, deadlineMs);
-	const response = await runOwnerJob<IntegrityCheckpointAttemptResponse>(
+	return await runOwnerJob<IntegrityCheckpointAttemptResponse>(
 		owner,
 		maintenanceOwnerRequest({
 			op: "integrity.checkpointAttempt",
@@ -271,13 +273,13 @@ export async function incrementMigrationVerifyAttempt(
 				principal: INTEGRITY_PRINCIPAL,
 				checkpointKey: checkpointKey(key),
 				expectedStatus: cp.status,
+				...(verifierEpoch === undefined ? {} : { verifierEpoch }),
 			},
 		}),
 		"integrity.checkpointAttempt",
 		"maintenance",
 		{ deadlineMs },
 	);
-	return response.checkpoint.attemptCount;
 }
 export async function markMigrationVerifyTerminal(
 	owner: DbOwnerClient,
@@ -286,6 +288,33 @@ export async function markMigrationVerifyTerminal(
 	deadlineMs = 5_000,
 ): Promise<void> {
 	const cp = await readMigrationVerifyCheckpoint(owner, key, deadlineMs);
+	await writeMigrationVerifyCheckpoint(owner, key, cp.status, status, { deadlineMs });
+}
+export async function settleMigrationVerifyAttempt(
+	owner: DbOwnerClient,
+	verification: MigrationVerifierResult,
+	status: "running" | "complete" | typeof MIGRATION_VERIFY_FAILED_STATUS,
+	deadlineMs: number,
+	signal?: AbortSignal,
+): Promise<void> {
+	signal?.throwIfAborted();
+	await writeMigrationVerifyCheckpoint(
+		owner,
+		verification.verifier.checkpointKey,
+		"running",
+		status,
+		{ deadlineMs, signal },
+		verification,
+	);
+}
+async function writeMigrationVerifyCheckpoint(
+	owner: DbOwnerClient,
+	key: string,
+	expectedStatus: IntegrityCheckpointStatus,
+	status: IntegrityCheckpointStatus,
+	options: DbOwnerMaintenanceOptions,
+	verification?: MigrationVerifierResult,
+): Promise<void> {
 	await runOwnerJob<IntegrityCheckpointTerminalResponse>(
 		owner,
 		maintenanceOwnerRequest({
@@ -295,13 +324,14 @@ export async function markMigrationVerifyTerminal(
 				now: new Date().toISOString(),
 				principal: INTEGRITY_PRINCIPAL,
 				checkpointKey: checkpointKey(key),
-				expectedStatus: cp.status,
+				expectedStatus,
 				status,
+				...(verification === undefined ? {} : { verification }),
 			},
 		}),
 		"integrity.checkpointTerminal",
 		"maintenance",
-		{ deadlineMs },
+		options,
 	);
 }
 export const PARKED_RESOLUTION_COMMIT_MS = 5_000;

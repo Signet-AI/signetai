@@ -243,6 +243,107 @@ describe("memory head owner runtime", () => {
 		});
 	}
 
+	it("rebuilds a deleted projection and its derived rows from the same agent's revision bytes", async () => {
+		expect(await commit("rebuild-default")).toMatchObject({ code: "COMMITTED" });
+		await memory("neighbor-evidence", "Neighbor evidence.", "neighbor");
+		await pass("rebuild-neighbor", "neighbor");
+		expect(
+			await head({
+				action: "commit",
+				input: {
+					agentId: "neighbor",
+					passId: "rebuild-neighbor",
+					entries: [
+						{
+							entryId: "neighbor",
+							text: "Neighbor evidence.",
+							support: [{ source_ref: "memory:neighbor-evidence", quote: "Neighbor evidence." }],
+						},
+					],
+				},
+			}),
+		).toMatchObject({ code: "COMMITTED" });
+		const target = join(root, "MEMORY.md");
+		const neighbor = join(root, "agents", "neighbor", "MEMORY.md");
+		const expected = readFileSync(target);
+		const neighborBytes = readFileSync(neighbor);
+		rmSync(target);
+		await sql("DELETE FROM memory_head_publications WHERE agent_id=?", ["default"]);
+		await sql("DELETE FROM memory_md_heads WHERE agent_id=?", ["default"]);
+		expect(await snapshot()).toMatchObject({ revision: 0, status: "stale" });
+		expect(await head({ action: "publish", agentId: "default" })).toMatchObject({ ok: true, publication: "completed" });
+		expect(readFileSync(target)).toEqual(expected);
+		expect(readFileSync(neighbor)).toEqual(neighborBytes);
+		expect(await snapshot()).toMatchObject({ revision: 1, status: "current", content: "- Meeting is Tuesday." });
+		expect(
+			await ownerReadOne(client, "SELECT status FROM memory_head_publications WHERE agent_id=?", ["default"], options),
+		).toEqual({ status: "completed" });
+		expect(await snapshot("neighbor")).toMatchObject({
+			revision: 1,
+			status: "current",
+			content: "- Neighbor evidence.",
+		});
+	});
+
+	it("invalidates the committing agent's inspection cache without evicting its neighbor", async () => {
+		await memory("neighbor-meeting", "Neighbor evidence.", "neighbor");
+		await pass("neighbor-head", "neighbor");
+		expect(
+			await head({
+				action: "commit",
+				input: {
+					agentId: "neighbor",
+					passId: "neighbor-head",
+					entries: [
+						{
+							entryId: "neighbor",
+							text: "Neighbor evidence.",
+							support: [{ source_ref: "memory:neighbor-meeting", quote: "Neighbor evidence." }],
+						},
+					],
+				},
+			}),
+		).toMatchObject({ code: "COMMITTED" });
+		expect(await commit("default-head")).toMatchObject({ code: "COMMITTED" });
+		const inspect = (agentId: string) =>
+			head({
+				action: "inspect",
+				agentId,
+				content: "",
+				readScope: {
+					reach: { kind: "own", agentId },
+					compartments: [],
+					projects: null,
+				},
+			});
+		const cached = () =>
+			client.submit<readonly { agent_id: string; cache_key: string }[]>(
+				{
+					kind: "query",
+					statement: { sql: "SELECT agent_id,cache_key FROM temp.signet_head_scopes ORDER BY agent_id", result: "all" },
+				},
+				options,
+			).result;
+		expect(await inspect("default")).toMatchObject({ content: "- Meeting is Tuesday." });
+		expect(await inspect("neighbor")).toMatchObject({ content: "- Neighbor evidence." });
+		const warm = await cached();
+		expect(warm.map((row) => row.agent_id)).toEqual(["default", "neighbor"]);
+		await pass("default-update");
+		expect(
+			await submitEntries("default-update", [
+				{
+					entryId: "meeting",
+					text: "Tuesday meeting.",
+					support: [{ source_ref: "memory:meeting", quote: "Meeting is Tuesday." }],
+				},
+			]),
+		).toMatchObject({ code: "COMMITTED", revision: 2 });
+		expect(await cached()).toEqual(warm.filter((row) => row.agent_id === "neighbor"));
+		expect(await inspect("default")).toMatchObject({ content: "- Tuesday meeting." });
+		expect(await inspect("neighbor")).toMatchObject({ content: "- Neighbor evidence." });
+		expect(await cached()).toEqual(warm);
+	});
+
 	it("rejects head commit and publication requests submitted on the read lane", async () => {
 		await pass("read-mutation");
 		for (const request of [
@@ -1153,6 +1254,34 @@ describe("memory head owner runtime", () => {
 		expect(readFileSync(target, "utf8")).toContain("- Meeting is Tuesday.");
 	});
 
+	it("preserves a file carrying another agent's projection marker", async () => {
+		expect(await commit("default-projection")).toMatchObject({ code: "COMMITTED" });
+		const copied = readFileSync(join(root, "MEMORY.md"));
+		const directory = join(root, "agents", "neighbor");
+		mkdirSync(directory, { recursive: true });
+		const target = join(directory, "MEMORY.md");
+		writeFileSync(target, copied);
+		await memory("neighbor-projection", "Neighbor evidence.", "neighbor");
+		await pass("neighbor-projection", "neighbor");
+		expect(
+			await head({
+				action: "commit",
+				input: {
+					agentId: "neighbor",
+					passId: "neighbor-projection",
+					entries: [
+						{
+							entryId: "neighbor",
+							text: "Neighbor evidence.",
+							support: [{ source_ref: "memory:neighbor-projection", quote: "Neighbor evidence." }],
+						},
+					],
+				},
+			}),
+		).toMatchObject({ code: "PUBLICATION_PENDING", revision: 1 });
+		expect(readFileSync(target)).toEqual(copied);
+	});
+
 	it("recovers a pending projection without generation and preserves edits to a generated file", async () => {
 		const target = join(root, "MEMORY.md");
 		mkdirSync(target);
@@ -1210,6 +1339,26 @@ describe("memory head owner runtime", () => {
 		expect(await fromTranscript("closed")).toMatchObject({ ok: true });
 		await sql("UPDATE session_transcripts SET completed_at=NULL WHERE session_key='head-session'");
 		expect(await snapshot()).toMatchObject({ status: "stale", revision: 2 });
+	});
+
+	it("denies read and commit when the running pass belongs to another agent", async () => {
+		await pass("owned");
+		const target = { action: "read", agentId: "other", passId: "owned" } as const;
+		await expect(head(target)).rejects.toThrow("agent_not_permitted");
+		await expect(head({ action: "commit", input: { agentId: "other", passId: "owned", entries: [] } })).rejects.toThrow(
+			"agent_not_permitted",
+		);
+		expect(await snapshot("other")).toMatchObject({ revision: 0, content: null, status: "stale" });
+		expect(
+			await submitEntries("owned", [
+				{ entryId: "meeting", text: "Tuesday", support: [{ source_ref: "memory:meeting", quote: "Tuesday" }] },
+			]),
+		).toMatchObject({ ok: true, code: "COMMITTED", revision: 1 });
+		expect(await head({ ...target, agentId: "default" })).toMatchObject({
+			revision: 1,
+			status: "current",
+			content: "- Tuesday",
+		});
 	});
 
 	it("rejects oversized, cross-scope and obsolete evidence before publishing", async () => {

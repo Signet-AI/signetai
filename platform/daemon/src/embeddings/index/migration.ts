@@ -1,7 +1,20 @@
-import { coreCall, compartmentFor, syncEmbeddingCompartment } from "@signet/core-binding";
+import {
+	coreCall,
+	domainParentCall,
+	syncEmbeddingCompartment,
+	type ChangedRows,
+	type DomainWriteHeader,
+	type StageEmbeddings,
+} from "@signet/core-binding";
 import { projectEmbeddingRows, repairVectorAdmissionThroughOwner } from "../vectors/projection";
 import { randomUUID } from "node:crypto";
-import { type DbAccessor, DbWriteQueueFullError, type ReadDb, type WriteDb } from "../../db/owner/accessor";
+import {
+	type DbAccessor,
+	DbWriteQueueFullError,
+	prepareTypedStatement,
+	type ReadDb,
+	type WriteDb,
+} from "../../db/owner/accessor";
 import {
 	DB_OWNER_SURVIVABLE_CODES,
 	DbOwnerError,
@@ -9,9 +22,9 @@ import {
 	type DbOwnerClient,
 } from "../../db/owner/client";
 import { ownerBatch, ownerReadAll, ownerReadOne, ownerRun } from "../../db/owner/sql";
-import { vectorToBlob } from "../../db/owner/helpers";
 import type { EmbeddingFetchOptions } from "../../inference/embeddings/fetch";
 import { type EmbeddingIndexState, type PersistedEmbeddingProfile, readEmbeddingIndexState } from "./state";
+import { settlePromotedModel } from "./model-owner";
 import {
 	MAX_CONSECUTIVE_PROVIDER_FAILURES,
 	MAX_PROVIDER_BACKOFF_MS,
@@ -32,6 +45,14 @@ import { awaitEmbeddingProviderAvailable } from "../../inference/embeddings/circ
 
 const STAGING_VECTOR_TABLE = "vec_embeddings_staging";
 const ACTIVE_VECTOR_TABLE = "vec_embeddings";
+const NOT_ERASING = "NOT EXISTS (SELECT 1 FROM agent_erasure_fence p WHERE p.agent_id=e.agent_id)";
+const OWNERLESS =
+	"COALESCE(trim(e.agent_id,char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279)), '') = ''";
+const MIGRATION_ELIGIBLE = `NOT (${OWNERLESS}) AND ${NOT_ERASING}`;
+const ACTIVE_COUNTS = `SELECT COUNT(*) AS n, COUNT(*) FILTER (WHERE ${OWNERLESS}) AS ownerless FROM embeddings e WHERE ${NOT_ERASING}`;
+const MISSING_COUNTS = `SELECT COUNT(*) AS n FROM embeddings e
+ LEFT JOIN embeddings_staging s ON s.content_hash = e.content_hash AND s.source_type IS e.source_type AND s.source_id IS e.source_id AND s.agent_id IS e.agent_id AND s.compartment_id IS e.compartment_id
+ WHERE s.id IS NULL AND ${NOT_ERASING}`;
 const VECTOR_REBUILD_BATCH_SIZE = 50;
 const VECTOR_REBUILD_RETRY_DELAY_MS = 100;
 const MAX_VECTOR_REBUILD_RETRIES_WITHOUT_CANCELLATION = 3;
@@ -39,7 +60,6 @@ const MAX_CONSECUTIVE_OWNER_FAILURES = 6;
 
 interface ActiveEmbeddingRow {
 	readonly id: string;
-	readonly staging_id: string;
 	readonly compartment_id: number | null;
 	readonly content_hash: string;
 	readonly source_type: string;
@@ -54,7 +74,19 @@ export interface EmbeddingMigrationCoverage {
 	readonly missing: number;
 	readonly wrongDimensions: number;
 	readonly quarantined: number;
+	readonly ownerless?: number;
 	readonly ready: boolean;
+}
+
+function canPromoteCoverage(coverage: Omit<EmbeddingMigrationCoverage, "ready">, skipOwnerless = false): boolean {
+	const ownerless = coverage.ownerless ?? 0;
+	return (
+		(skipOwnerless || ownerless === 0) &&
+		coverage.missing === coverage.quarantined + ownerless &&
+		coverage.wrongDimensions === 0 &&
+		coverage.active === coverage.staged + coverage.quarantined + ownerless &&
+		(coverage.active === ownerless || coverage.staged > 0)
+	);
 }
 
 export interface EmbeddingIndexMigrationStats {
@@ -130,7 +162,7 @@ function migrationFailureCount(db: ReadDb, targetFingerprint: string | undefined
 		(
 			db
 				.prepare(
-					"SELECT COUNT(*) AS n FROM embedding_index_failures f INNER JOIN embeddings e ON e.content_hash = f.content_hash AND e.source_type IS f.source_type AND e.source_id IS f.source_id AND e.agent_id IS f.agent_id WHERE f.target_fingerprint = ? AND f.retry_policy = 'quarantined'",
+					`SELECT COUNT(*) AS n FROM embedding_index_failures f INNER JOIN embeddings e ON e.content_hash = f.content_hash AND e.source_type IS f.source_type AND e.source_id IS f.source_id AND e.agent_id IS f.agent_id WHERE f.target_fingerprint = ? AND f.retry_policy = 'quarantined' AND ${MIGRATION_ELIGIBLE}`,
 				)
 				.get(targetFingerprint) as { n: number } | undefined
 		)?.n ?? 0
@@ -548,12 +580,11 @@ async function completeProjectionRebuild(
 					params: [JSON.stringify({ ...profile, projectionRebuild: undefined }), new Date().toISOString()],
 					requireChanges: true,
 				},
-				{
-					sql: `UPDATE memories SET embedding_model = ? WHERE id IN (SELECT source_id FROM embeddings WHERE source_type = 'memory')`,
-					params: [profile.model],
-				},
 			],
-			ownerMaintenanceOptions("embedding-index.promote-complete"),
+			{
+				...ownerMaintenanceOptions("embedding-index.promote-complete"),
+				embeddingModelPromotion: { model: profile.model, fingerprint: profile.fingerprint },
+			},
 		);
 		await ownerUpdateProgress(owner, {
 			migration_phase: null,
@@ -573,15 +604,12 @@ async function completeProjectionRebuild(
 		)
 			return false;
 		db.prepare(
-			`UPDATE memories SET embedding_model = ?
-			 WHERE id IN (SELECT source_id FROM embeddings WHERE source_type = 'memory')`,
-		).run(profile.model);
-		db.prepare(
 			`UPDATE embedding_index_state
 			 SET active_profile_json = ?, staging_profile_json = NULL,
 			     state = 'ready', last_error = NULL, updated_at = ?
 			 WHERE id = 1`,
 		).run(JSON.stringify({ ...profile, projectionRebuild: undefined }), new Date().toISOString());
+		settlePromotedModel(db, profile, 5_000);
 		return true;
 	});
 	if (!completed) throw new Error("Embedding vector rebuild state changed before completion");
@@ -599,19 +627,12 @@ export function stagingCoverage(
 	dimensions: number,
 	targetFingerprint?: string,
 ): EmbeddingMigrationCoverage {
-	const active = (db.prepare("SELECT COUNT(*) AS n FROM embeddings").get() as { n: number } | undefined)?.n ?? 0;
+	const totals = prepareTypedStatement<{ readonly n: number; readonly ownerless: number }>(db, ACTIVE_COUNTS).get();
+	const active = totals?.n ?? 0;
+	const ownerless = totals?.ownerless ?? 0;
 	const staged =
 		(db.prepare("SELECT COUNT(*) AS n FROM embeddings_staging").get() as { n: number } | undefined)?.n ?? 0;
-	const missing =
-		(
-			db
-				.prepare(
-					`SELECT COUNT(*) AS n FROM embeddings e
-				 LEFT JOIN embeddings_staging s ON s.content_hash = e.content_hash AND s.source_type IS e.source_type AND s.source_id IS e.source_id AND s.agent_id IS e.agent_id AND s.compartment_id IS e.compartment_id
-				 WHERE s.id IS NULL`,
-				)
-				.get() as { n: number } | undefined
-		)?.n ?? 0;
+	const missing = (db.prepare(MISSING_COUNTS).get() as { n: number } | undefined)?.n ?? 0;
 	const wrongDimensions =
 		(
 			db.prepare("SELECT COUNT(*) AS n FROM embeddings_staging WHERE dimensions != ?").get(dimensions) as
@@ -619,18 +640,8 @@ export function stagingCoverage(
 				| undefined
 		)?.n ?? 0;
 	const quarantined = migrationFailureCount(db, targetFingerprint);
-	return {
-		active,
-		staged,
-		missing,
-		wrongDimensions,
-		quarantined,
-		ready:
-			missing === quarantined &&
-			wrongDimensions === 0 &&
-			active === staged + quarantined &&
-			(active === 0 || staged > 0),
-	};
+	const coverage = { active, staged, missing, wrongDimensions, quarantined, ...(ownerless > 0 ? { ownerless } : {}) };
+	return { ...coverage, ready: canPromoteCoverage(coverage) };
 }
 
 async function ownerStagingCoverage(
@@ -638,15 +649,14 @@ async function ownerStagingCoverage(
 	dimensions: number,
 	targetFingerprint?: string,
 ): Promise<EmbeddingMigrationCoverage> {
-	const active =
-		(
-			await ownerReadOne<{ readonly n: number }>(
-				owner,
-				"SELECT COUNT(*) AS n FROM embeddings",
-				[],
-				ownerMaintenanceOptions("embedding-index.coverage"),
-			)
-		)?.n ?? 0;
+	const totals = await ownerReadOne<{ readonly n: number; readonly ownerless: number }>(
+		owner,
+		ACTIVE_COUNTS,
+		[],
+		ownerMaintenanceOptions("embedding-index.coverage"),
+	);
+	const active = totals?.n ?? 0;
+	const ownerless = totals?.ownerless ?? 0;
 	const staged =
 		(
 			await ownerReadOne<{ readonly n: number }>(
@@ -660,7 +670,7 @@ async function ownerStagingCoverage(
 		(
 			await ownerReadOne<{ readonly n: number }>(
 				owner,
-				"SELECT COUNT(*) AS n FROM embeddings e LEFT JOIN embeddings_staging s ON s.content_hash = e.content_hash AND s.source_type IS e.source_type AND s.source_id IS e.source_id AND s.agent_id IS e.agent_id AND s.compartment_id IS e.compartment_id WHERE s.id IS NULL",
+				MISSING_COUNTS,
 				[],
 				ownerMaintenanceOptions("embedding-index.coverage"),
 			)
@@ -682,41 +692,73 @@ async function ownerStagingCoverage(
 					owner,
 					`SELECT COUNT(*) AS n FROM embedding_index_failures f
 					 INNER JOIN embeddings e ON e.content_hash = f.content_hash AND e.source_type IS f.source_type AND e.source_id IS f.source_id AND e.agent_id IS f.agent_id
-					 WHERE f.target_fingerprint = ? AND f.retry_policy = 'quarantined'`,
+					 WHERE f.target_fingerprint = ? AND f.retry_policy = 'quarantined' AND ${MIGRATION_ELIGIBLE}`,
 					[targetFingerprint],
 					ownerMaintenanceOptions("embedding-index.coverage"),
 				)
 			)?.n ?? 0;
 	}
-	return {
-		active,
-		staged,
-		missing,
-		wrongDimensions,
-		quarantined,
-		ready:
-			missing === quarantined &&
-			wrongDimensions === 0 &&
-			active === staged + quarantined &&
-			(active === 0 || staged > 0),
+	const coverage = { active, staged, missing, wrongDimensions, quarantined, ...(ownerless > 0 ? { ownerless } : {}) };
+	return { ...coverage, ready: canPromoteCoverage(coverage) };
+}
+
+function stagingPayload(
+	profile: PersistedEmbeddingProfile,
+	batch: readonly { row: ActiveEmbeddingRow; vector: number[] }[],
+) {
+	const header: DomainWriteHeader = {
+		requestId: randomUUID(),
+		now: new Date().toISOString(),
+		deadlineMs: 5_000,
+		actor: { kind: "principal", principal: { kind: "local" } },
+		target: { kind: "workspace" },
 	};
+	const input: StageEmbeddings = {
+		profileId: profile.fingerprint,
+		slot: profile.projectionSlot ?? "staging",
+		model: profile.model,
+		dimensions: profile.dimensions,
+		items: batch.map(({ row, vector }) => {
+			if (!row.agent_id?.trim()) throw new Error("agent_required");
+			return {
+				activeId: row.id,
+				agentId: row.agent_id,
+				compartmentId: row.compartment_id,
+				sourceType: row.source_type,
+				sourceId: row.source_id,
+				contentHash: row.content_hash,
+				chunkText: row.chunk_text,
+				vector,
+			};
+		}),
+	};
+	return { header, input };
+}
+
+async function stageThroughOwner(
+	owner: DbOwnerClient,
+	profile: PersistedEmbeddingProfile,
+	batch: readonly { row: ActiveEmbeddingRow; vector: number[] }[],
+): Promise<number> {
+	const { header, input } = stagingPayload(profile, batch);
+	const job = owner.submit<ChangedRows>(
+		{
+			kind: "domain",
+			ownerKind: "memory_write",
+			command: { op: "memory.stageEmbeddings", payload: { ...header, input } },
+		},
+		{
+			...ownerMaintenanceOptions("embedding-index.stage.write", Math.max(1, batch.length)),
+			deadlineMs: header.deadlineMs,
+			lane: "write",
+		},
+	);
+	return (await job.result).changed;
 }
 
 async function pruneStagingRowsThroughOwner(owner: DbOwnerClient): Promise<void> {
 	const state = await ownerReadState(owner);
-	const table = vectorTableForSlot(state?.staging?.projectionSlot);
-	await ownerBatch(
-		owner,
-		[
-			{
-				sql: `DELETE FROM ${table} WHERE id IN (SELECT s.id FROM embeddings_staging s LEFT JOIN embeddings e ON e.content_hash = s.content_hash AND e.source_type IS s.source_type AND e.source_id IS s.source_id AND e.agent_id IS s.agent_id AND e.compartment_id IS s.compartment_id WHERE e.id IS NULL)`,
-			},
-			{
-				sql: "DELETE FROM embeddings_staging WHERE id IN (SELECT s.id FROM embeddings_staging s LEFT JOIN embeddings e ON e.content_hash = s.content_hash AND e.source_type IS s.source_type AND e.source_id IS s.source_id AND e.agent_id IS s.agent_id AND e.compartment_id IS s.compartment_id WHERE e.id IS NULL)",
-			},
-		],
-		ownerMaintenanceOptions("embedding-index.prune-staging"),
-	);
+	if (state?.state === "building" && state.staging) await stageThroughOwner(owner, state.staging, []);
 }
 
 async function recordMigrationFailureThroughOwner(
@@ -768,8 +810,8 @@ async function stageEmbeddingBatchThroughOwner(input: {
 	const state = await ownerReadState(input.owner);
 	if (state?.state !== "building" || !state.staging) return { staged: 0, coverage: null };
 	const profile = state.staging;
-	const vectorTable = vectorTableForSlot(profile.projectionSlot);
 	const configured = input.readConfigured ? input.readConfigured() : input.configured;
+	const provider = configForProfile(profile, configured);
 	await pruneStagingRowsThroughOwner(input.owner);
 	const hasFailures = await ownerTableExists(input.owner, "embedding_index_failures");
 	const failureFilter = hasFailures
@@ -777,9 +819,9 @@ async function stageEmbeddingBatchThroughOwner(input: {
 		: "";
 	const rows = await ownerReadAll<ActiveEmbeddingRow>(
 		input.owner,
-		`SELECT e.id, COALESCE(s.id,e.id) AS staging_id, e.compartment_id, e.content_hash, e.source_type, e.source_id, e.chunk_text, e.agent_id
+		`SELECT e.id, e.compartment_id, e.content_hash, e.source_type, e.source_id, e.chunk_text, e.agent_id
 		 FROM embeddings e LEFT JOIN embeddings_staging s ON s.content_hash = e.content_hash AND s.source_type IS e.source_type AND s.source_id IS e.source_id AND s.agent_id IS e.agent_id AND s.compartment_id IS e.compartment_id
-		 WHERE (s.id IS NULL OR s.dimensions != ?)${failureFilter}
+		 WHERE (s.id IS NULL OR s.dimensions != ?) AND ${MIGRATION_ELIGIBLE}${failureFilter}
 		 ORDER BY e.created_at ASC LIMIT ?`,
 		hasFailures ? [profile.dimensions, profile.fingerprint, input.batchSize] : [profile.dimensions, input.batchSize],
 		ownerMaintenanceOptions("embedding-index.stage.read", input.batchSize),
@@ -790,89 +832,13 @@ async function stageEmbeddingBatchThroughOwner(input: {
 	const flush = async (): Promise<void> => {
 		if (pending.length === 0) return;
 		const batch = pending.splice(0);
-		const results = await ownerBatch(
-			input.owner,
-			batch.flatMap(({ row, vector }) => {
-				const id = row.staging_id;
-				return [
-					{
-						sql: `UPDATE embeddings_staging SET vector = ?, dimensions = ?, source_type = ?, source_id = ?, chunk_text = ?, created_at = datetime('now'), agent_id = ?,compartment_id=? WHERE content_hash = ? AND source_type=? AND source_id=? AND agent_id IS ? AND compartment_id IS ? AND EXISTS (SELECT 1 FROM embeddings WHERE id = ? AND content_hash=? AND compartment_id IS ? AND agent_id IS ? AND source_type=? AND source_id=?)`,
-						params: [
-							vectorToBlob(vector),
-							vector.length,
-							row.source_type,
-							row.source_id,
-							row.chunk_text,
-							row.agent_id,
-							{
-								type: "compartment",
-								scope: { agentId: row.agent_id, sourceId: row.source_id },
-								...(row.source_type === "memory" ? { parentMemoryId: row.source_id } : {}),
-							},
-							row.content_hash,
-							row.source_type,
-							row.source_id,
-							row.agent_id,
-							row.compartment_id,
-							row.id,
-							row.content_hash,
-							row.compartment_id,
-							row.agent_id,
-							row.source_type,
-							row.source_id,
-						],
-					},
-					{
-						sql: `INSERT INTO embeddings_staging (id, content_hash, vector, dimensions, source_type, source_id, chunk_text, created_at, agent_id,compartment_id)
-					SELECT ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?,?
-					WHERE EXISTS (SELECT 1 FROM embeddings WHERE id = ? AND content_hash=? AND compartment_id IS ? AND agent_id IS ? AND source_type=? AND source_id=?)
-					AND NOT EXISTS (SELECT 1 FROM embeddings_staging WHERE content_hash = ? AND source_type=? AND source_id=? AND agent_id IS ? AND compartment_id IS ?)`,
-						params: [
-							id,
-							row.content_hash,
-							vectorToBlob(vector),
-							vector.length,
-							row.source_type,
-							row.source_id,
-							row.chunk_text,
-							row.agent_id,
-							{
-								type: "compartment",
-								scope: { agentId: row.agent_id, sourceId: row.source_id },
-								...(row.source_type === "memory" ? { parentMemoryId: row.source_id } : {}),
-							},
-							row.id,
-							row.content_hash,
-							row.compartment_id,
-							row.agent_id,
-							row.source_type,
-							row.source_id,
-							row.content_hash,
-							row.source_type,
-							row.source_id,
-							row.agent_id,
-							row.compartment_id,
-						],
-					},
-				];
-			}),
-			{
-				...ownerMaintenanceOptions("embedding-index.stage.write", batch.length * 3),
-				embeddingProjection: {
-					store: "embeddings_staging",
-					projection: vectorTable,
-					ids: batch.map(({ row }) => row.staging_id),
-				},
-			},
-		);
-		for (let index = 0; index < results.length; index += 2)
-			if ((results[index]?.changes ?? 0) > 0 || (results[index + 1]?.changes ?? 0) > 0) staged++;
+		staged += await stageThroughOwner(input.owner, profile, batch);
 	};
 	for (const row of rows) {
 		if (pending.length >= 8 || (pending.length > 0 && Date.now() - pendingSince >= 50)) await flush();
 		try {
 			let failureCause: PipelineCauseFamily | undefined;
-			const vector = await input.fetchEmbedding(row.chunk_text, configForProfile(profile, configured), "document", {
+			const vector = await input.fetchEmbedding(row.chunk_text, provider, "document", {
 				usage: { source: "artifact-index", agentId: row.agent_id ?? undefined },
 				onFailure: (cause) => {
 					failureCause = cause;
@@ -900,21 +866,9 @@ async function stageEmbeddingBatchThroughOwner(input: {
 async function pruneStagingRows(accessor: DbAccessor): Promise<void> {
 	await withQueuedWrite(accessor, (db) => {
 		const state = readEmbeddingIndexState(db);
-		const vectorTable = vectorTableForSlot(state?.staging?.projectionSlot);
-		const stale = db
-			.prepare(
-				`SELECT s.id FROM embeddings_staging s
-				 LEFT JOIN embeddings e ON e.content_hash = s.content_hash AND e.source_type IS s.source_type AND e.source_id IS s.source_id AND e.agent_id IS s.agent_id AND e.compartment_id IS s.compartment_id
-				 WHERE e.id IS NULL`,
-			)
-			.all() as Array<{ id: string }>;
-		if (stale.length === 0) return;
-		const deleteVector = db.prepare(`DELETE FROM ${vectorTable} WHERE id = ?`);
-		const deleteEmbedding = db.prepare("DELETE FROM embeddings_staging WHERE id = ?");
-		for (const { id } of stale) {
-			deleteVector.run(id);
-			deleteEmbedding.run(id);
-		}
+		if (state?.state !== "building" || !state.staging) return;
+		const { header, input } = stagingPayload(state.staging, []);
+		domainParentCall(db, "memory.stageEmbeddings", header, input);
 	});
 }
 
@@ -973,6 +927,7 @@ export async function stageEmbeddingBatch(input: {
 	const profile = state.staging;
 	const vectorTable = vectorTableForSlot(profile.projectionSlot);
 	const configured = input.readConfigured ? input.readConfigured() : input.configured;
+	const provider = configForProfile(profile, configured);
 	await pruneStagingRows(input.accessor);
 	const rows = await input.accessor.withReadDbAsync(
 		async (db) => {
@@ -988,10 +943,10 @@ export async function stageEmbeddingBatch(input: {
 				: "";
 			return db
 				.prepare(
-					`SELECT e.id, COALESCE(s.id,e.id) AS staging_id, e.compartment_id, e.content_hash, e.source_type, e.source_id, e.chunk_text, e.agent_id
+					`SELECT e.id, e.compartment_id, e.content_hash, e.source_type, e.source_id, e.chunk_text, e.agent_id
 				 FROM embeddings e
 				 LEFT JOIN embeddings_staging s ON s.content_hash = e.content_hash AND s.source_type IS e.source_type AND s.source_id IS e.source_id AND s.agent_id IS e.agent_id AND s.compartment_id IS e.compartment_id
-				 WHERE (s.id IS NULL OR s.dimensions != ?)
+				 WHERE (s.id IS NULL OR s.dimensions != ?) AND ${MIGRATION_ELIGIBLE}
 				 ${failureFilter}
 				 ORDER BY e.created_at ASC
 				 LIMIT ?`,
@@ -1008,7 +963,7 @@ export async function stageEmbeddingBatch(input: {
 	let staged = 0;
 	for (const row of rows) {
 		let failureCause: PipelineCauseFamily | undefined;
-		const vector = await input.fetchEmbedding(row.chunk_text, configForProfile(profile, configured), "document", {
+		const vector = await input.fetchEmbedding(row.chunk_text, provider, "document", {
 			usage: { source: "artifact-index", agentId: row.agent_id ?? undefined },
 			onFailure: (cause) => {
 				failureCause = cause;
@@ -1026,54 +981,8 @@ export async function stageEmbeddingBatch(input: {
 			);
 		}
 		const applied = await withQueuedWrite(input.accessor, (db) => {
-			if (
-				!db
-					.prepare(
-						"SELECT 1 FROM embeddings WHERE id=? AND content_hash=? AND source_type=? AND source_id=? AND agent_id IS ? AND compartment_id IS ?",
-					)
-					.get(row.id, row.content_hash, row.source_type, row.source_id, row.agent_id, row.compartment_id)
-			)
-				return false;
-			if (!row.agent_id) throw new Error("agent_required");
-			const c = compartmentFor(
-				db,
-				coreCall<readonly string[]>(db, "isolation.admit_write", {
-					principal: { kind: "local" },
-					input: {
-						agentId: row.agent_id,
-						sourceId: row.source_id,
-						...(row.source_type === "memory" ? { memoryId: row.source_id } : {}),
-					},
-					now: new Date().toISOString(),
-				}),
-			);
-			const previous = db
-				.prepare(
-					"SELECT id FROM embeddings_staging WHERE content_hash=? AND source_type=? AND source_id=? AND agent_id IS ? AND compartment_id IS ?",
-				)
-				.get(row.content_hash, row.source_type, row.source_id, row.agent_id, c);
-			const id = typeof previous?.id === "string" ? previous.id : randomUUID();
-			db.prepare(
-				`INSERT INTO embeddings_staging
-				 (id, content_hash, vector, dimensions, source_type, source_id, chunk_text, created_at, agent_id,compartment_id)
-				 VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'), ?,?)
-				 ON CONFLICT(id) DO UPDATE SET
-				   vector = excluded.vector, dimensions = excluded.dimensions, source_type = excluded.source_type,
-				   source_id = excluded.source_id, chunk_text = excluded.chunk_text, created_at = excluded.created_at,
-				   agent_id = excluded.agent_id,compartment_id=excluded.compartment_id`,
-			).run(
-				id,
-				row.content_hash,
-				vectorToBlob(vector),
-				vector.length,
-				row.source_type,
-				row.source_id,
-				row.chunk_text,
-				row.agent_id,
-				c,
-			);
-			syncEmbeddingCompartment(db, "embeddings_staging", id, vectorTable);
-			return true;
+			const { header, input } = stagingPayload(profile, [{ row, vector }]);
+			return domainParentCall(db, "memory.stageEmbeddings", header, input).changed === 1;
 		});
 		if (applied) staged++;
 	}
@@ -1085,22 +994,19 @@ export async function stageEmbeddingBatch(input: {
 	return { staged, coverage };
 }
 
-async function promoteStagingIndexThroughOwner(
-	_accessor: DbAccessor,
-	owner: DbOwnerClient,
-	_options?: { readonly vectorBatchSize?: number; readonly shouldContinue?: () => boolean },
-): Promise<boolean> {
+async function promoteStagingIndexThroughOwner(owner: DbOwnerClient, skipOwnerless = false): Promise<boolean> {
 	const state = await ownerReadState(owner);
 	if (state?.state !== "building" || !state.staging || state.staging.projectionRebuild) return false;
 	const coverage = await ownerStagingCoverage(owner, state.staging.dimensions, state.staging.fingerprint);
-	if (!coverage.ready) return false;
+	if (!canPromoteCoverage(coverage, skipOwnerless)) return false;
+	const ownerless = coverage.ownerless ?? 0;
 	const stagingVectorTable = vectorTableForSlot(state.staging.projectionSlot);
 	const activeVectorTable = vectorTableForSlot(state.active.projectionSlot);
 	if (!(await ownerTableExists(owner, stagingVectorTable))) return false;
 	await ownerUpdateProgress(owner, {
 		migration_phase: "promoting",
 		progress_staged: coverage.staged,
-		progress_total: coverage.active,
+		progress_total: coverage.active - ownerless,
 		provider_endpoint: state.staging.baseUrl,
 	});
 	const rebuildVectorIndex =
@@ -1121,22 +1027,12 @@ async function promoteStagingIndexThroughOwner(
 		{ sql: "ALTER TABLE embeddings_next RENAME TO embeddings" },
 	];
 	if (rebuildVectorIndex) {
-		statements.push(
-			{
-				sql: "UPDATE memories SET embedding_model=? WHERE id IN (SELECT source_id FROM embeddings WHERE source_type='memory')",
-				params: [state.staging.model],
-			},
-			{
-				sql: "UPDATE embedding_index_state SET active_profile_json=?,staging_profile_json=NULL,state='ready',last_error=NULL,updated_at=? WHERE id=1",
-				params: [JSON.stringify({ ...state.staging, projectionRebuild: undefined }), new Date().toISOString()],
-			},
-		);
+		statements.push({
+			sql: "UPDATE embedding_index_state SET active_profile_json=?,staging_profile_json=NULL,state='ready',last_error=NULL,updated_at=? WHERE id=1",
+			params: [JSON.stringify({ ...state.staging, projectionRebuild: undefined }), new Date().toISOString()],
+		});
 	} else {
 		statements.push(
-			{
-				sql: `UPDATE memories SET embedding_model = ? WHERE id IN (SELECT source_id FROM embeddings WHERE source_type = 'memory')`,
-				params: [state.staging.model],
-			},
 			{ sql: `ALTER TABLE ${stagingVectorTable} RENAME TO vec_embeddings_next` },
 			{ sql: `ALTER TABLE ${activeVectorTable} RENAME TO vec_embeddings_old` },
 			{ sql: "ALTER TABLE vec_embeddings_next RENAME TO vec_embeddings" },
@@ -1149,9 +1045,11 @@ async function promoteStagingIndexThroughOwner(
 	}
 	await ownerBatch(owner, statements, {
 		...ownerMaintenanceOptions("embedding-index.promote", statements.length),
+		embeddingModelPromotion: { model: state.staging.model, fingerprint: state.staging.fingerprint },
 		...(rebuildVectorIndex ? {} : { vectorShardSwap: { active: activeVectorTable, staging: stagingVectorTable } }),
 	});
 
+	if (ownerless > 0) logger.warn("embedding", "Skipped ownerless vectors during model migration", { ownerless });
 	await ownerRun(owner, "PRAGMA incremental_vacuum", [], ownerMaintenanceOptions("embedding-index.incremental-vacuum"));
 	return true;
 }
@@ -1190,7 +1088,6 @@ async function beginEmbeddingIndexBuildThroughOwner(
 					{ sql: "ALTER TABLE embeddings RENAME TO embeddings_next" },
 					{ sql: "ALTER TABLE embeddings_staging RENAME TO embeddings" },
 					{ sql: "ALTER TABLE embeddings_next RENAME TO embeddings_staging" },
-					{ sql: `DELETE FROM ${vectorTableForSlot(current.staging?.projectionSlot)}` },
 					{ sql: "DELETE FROM embeddings_staging" },
 				]
 			: [{ sql: "DELETE FROM embeddings_staging" }];
@@ -1199,7 +1096,20 @@ async function beginEmbeddingIndexBuildThroughOwner(
 			params: [JSON.stringify(normalizedActive), new Date().toISOString()],
 			requireChanges: true,
 		});
-		await ownerBatch(owner, statements, ownerMaintenanceOptions("embedding-index.abandon"));
+		const stagingVectorTable = vectorTableForSlot(current.staging?.projectionSlot);
+		await ownerBatch(owner, statements, {
+			...ownerMaintenanceOptions("embedding-index.abandon"),
+			...((await ownerIsVecVirtualTable(owner, stagingVectorTable))
+				? {
+						embeddingProjection: {
+							store: "embeddings_staging",
+							projection: stagingVectorTable,
+							ids: [],
+							resetDimensions: staging.dimensions,
+						},
+					}
+				: {}),
+		});
 		await ownerUpdateProgress(owner, {
 			migration_phase: null,
 			progress_staged: 0,
@@ -1272,7 +1182,7 @@ export async function promoteStagingIndex(
 	},
 ): Promise<boolean> {
 	if (options?.shouldContinue && !options.shouldContinue()) return false;
-	if (options?.owner) return promoteStagingIndexThroughOwner(accessor, options.owner, options);
+	if (options?.owner) return promoteStagingIndexThroughOwner(options.owner);
 	const plan = await withQueuedWrite(accessor, (db) => {
 		const state = readEmbeddingIndexState(db);
 		if (state?.state !== "building" || !state.staging) return null;
@@ -1287,16 +1197,9 @@ export async function promoteStagingIndex(
 		db.exec("ALTER TABLE embeddings_next RENAME TO embeddings");
 		if (isVecVirtualTable(db, activeVectorTable) && isVecVirtualTable(db, stagingVectorTable)) {
 			db.prepare(
-				"UPDATE memories SET embedding_model=? WHERE id IN (SELECT source_id FROM embeddings WHERE source_type='memory')",
-			).run(state.staging.model);
-			db.prepare(
 				"UPDATE embedding_index_state SET active_profile_json=?,staging_profile_json=NULL,state='ready',last_error=NULL,updated_at=? WHERE id=1",
 			).run(JSON.stringify({ ...state.staging, projectionRebuild: undefined }), new Date().toISOString());
 		} else {
-			db.prepare(
-				`UPDATE memories SET embedding_model = ?
-				 WHERE id IN (SELECT source_id FROM embeddings WHERE source_type = 'memory')`,
-			).run(state.staging.model);
 			db.exec(`ALTER TABLE ${stagingVectorTable} RENAME TO vec_embeddings_next`);
 			db.exec(`ALTER TABLE ${activeVectorTable} RENAME TO vec_embeddings_old`);
 			db.exec("ALTER TABLE vec_embeddings_next RENAME TO vec_embeddings");
@@ -1309,6 +1212,7 @@ export async function promoteStagingIndex(
 			).run(JSON.stringify({ ...state.staging, projectionSlot: "active" }), new Date().toISOString());
 			coreCall(db, "shards.swap_vector_shards", { active: activeVectorTable, staging: stagingVectorTable });
 		}
+		settlePromotedModel(db, state.staging, 5_000);
 		return true;
 	});
 	if (plan === null) return false;
@@ -1443,6 +1347,13 @@ export async function startEmbeddingIndexMigration(input: {
 				consecutiveFailures = 0;
 				return;
 			}
+			const skipOwnerless = configured.skipOwnerlessMigrationRows === true;
+			const wasBlocked = state.lastError?.startsWith("blocked-ownerless:") ?? false;
+			if (wasBlocked && skipOwnerless && running && (await promoteStagingIndexThroughOwner(migrationOwner, true))) {
+				running = false;
+				input.onPromoted?.();
+				return;
+			}
 			const providerCfg = configForProfile(state.staging, configured);
 			const providerKey = `${providerCfg.provider}:${providerCfg.model}:${providerCfg.base_url ?? ""}`;
 			const gate = await awaitEmbeddingProviderAvailable(
@@ -1454,7 +1365,7 @@ export async function startEmbeddingIndexMigration(input: {
 			if (!gate.available) {
 				consecutiveFailures++;
 				failed++;
-				if (consecutiveFailures >= MAX_CONSECUTIVE_PROVIDER_FAILURES) {
+				if (!wasBlocked && consecutiveFailures >= MAX_CONSECUTIVE_PROVIDER_FAILURES) {
 					const message = `Embedding provider unavailable after ${consecutiveFailures} consecutive checks; aborting the build`;
 					logger.error("embedding", message);
 					const nextAttemptAt = new Date(
@@ -1479,14 +1390,20 @@ export async function startEmbeddingIndexMigration(input: {
 			const result = await stageEmbeddingBatch({ ...input, owner: migrationOwner });
 			staged += result.staged;
 			coverage = result.coverage;
-			if (coverage !== null && !coverage.ready && result.staged === 0) {
+			const ownerless = coverage?.ownerless ?? 0;
+			const blocked = !skipOwnerless && ownerless > 0 && coverage !== null && canPromoteCoverage(coverage, true);
+			const promotable = coverage !== null && canPromoteCoverage(coverage, skipOwnerless);
+			if (coverage !== null && !blocked && !promotable && result.staged === 0) {
 				noProgressTicks++;
 			} else {
 				noProgressTicks = 0;
 			}
 			if (coverage !== null) {
 				await ownerUpdateProgress(migrationOwner, {
-					migration_phase: "staging",
+					migration_phase: blocked ? "blocked-ownerless" : "staging",
+					last_error: blocked
+						? `blocked-ownerless: ${ownerless} ownerless vectors; set embedding.skipOwnerlessMigrationRows to true in agent.yaml to skip them.`
+						: null,
 					progress_staged: coverage.staged,
 					progress_total: coverage.active,
 					no_progress_ticks: noProgressTicks,
@@ -1504,10 +1421,8 @@ export async function startEmbeddingIndexMigration(input: {
 				running = false;
 				return;
 			}
-			if (
-				coverage?.ready &&
-				(await promoteStagingIndex(input.accessor, { shouldContinue: () => running, owner: migrationOwner }))
-			) {
+			if (blocked) nextDelayMs = Math.max(input.pollMs, 1_000);
+			if (promotable && running && (await promoteStagingIndexThroughOwner(migrationOwner, skipOwnerless))) {
 				running = false;
 				input.onPromoted?.();
 			}

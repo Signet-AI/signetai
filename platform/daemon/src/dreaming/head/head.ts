@@ -1,3 +1,4 @@
+import type { HeadCommit } from "@signet/core-binding";
 import { type ReadScope, requireReadScope } from "@signet/core";
 import { getDbAccessor } from "../../db/owner/accessor";
 import { getDbOwnerForAccessor } from "../../db/owner/runtime";
@@ -10,6 +11,7 @@ export type MemoryHeadWriteResult =
 export type MemoryHeadRequest =
 	| { readonly action: "read"; readonly agentId: string; readonly passId?: string }
 	| { readonly action: "publish"; readonly agentId: string }
+	| { readonly action: "validate"; readonly input: MemoryHeadCommitInput }
 	| {
 			readonly action: "inspect";
 			readonly agentId: string;
@@ -36,7 +38,8 @@ export async function requestMemoryHead<Result>(request: MemoryHeadRequest): Pro
 		{ kind: "memory_head", request },
 		{
 			operation: `memory-head.${request.action}`,
-			lane: request.action === "read" || request.action === "inspect" ? "read" : "write",
+			lane:
+				request.action === "read" || request.action === "inspect" || request.action === "validate" ? "read" : "write",
 			deadlineMs: 5000,
 			estimatedWorkUnits: 1000,
 		},
@@ -62,6 +65,25 @@ export type MemoryHeadResult = {
 	readonly changedIds?: readonly string[];
 };
 export type MemoryHeadCommitInput = Extract<MemoryHeadRequest, { action: "commit" }>["input"];
+export function nativeHeadInput(input: MemoryHeadCommitInput): HeadCommit {
+	return {
+		passId: input.passId,
+		entries: input.entries.map(({ entryId, text, support }) => ({
+			entryId,
+			text,
+			support: support.map((item) => ({
+				source_ref:
+					typeof item.source_ref === "string"
+						? item.source_ref
+						: typeof item.sourceRef === "string"
+							? item.sourceRef
+							: "",
+				quote: typeof item.quote === "string" ? item.quote : "",
+			})),
+		})),
+	};
+}
+
 export interface MemoryHeadCommitter {
 	read(agentId: string, passId?: string): Promise<Record<string, unknown>>;
 	commit(input: MemoryHeadCommitInput): Promise<MemoryHeadResult>;

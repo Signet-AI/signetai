@@ -149,7 +149,7 @@ To import from the dashboard, see [Importing files and transcripts](/organizatio
 
 ## Purge an archived agent
 
-Purging permanently deletes an agent's evidence, derived memory, and connector credentials. It does not delete files in anyone's local workspace. Audit history stays.
+Purging permanently deletes an agent's evidence, derived memory, and connector credentials. It removes Signet-managed copies and generated memory files, not the original files in your projects or connected sources. Audit history stays.
 
 1. Archive the agent:
 
@@ -163,9 +163,9 @@ Purging permanently deletes an agent's evidence, derived memory, and connector c
    signet agent purge <agent> --confirm --wait
    ```
 
-You need the `admin` role without an agent or project restriction. The organization agent cannot be purged.
+You need the `admin` role without an agent or project restriction. The organization agent cannot be purged. At most two agent purges run at once.
 
-If the job reports `failed` or `incomplete`, inspect it with `signet org jobs <job-id>`, fix the cause, and run the purge again.
+After Signet accepts the job, the agent cannot be restored or receive writes. A daemon restart resumes a running purge. If the job reports `incomplete`, inspect it with `signet org jobs <job-id>` and fix the cause. Any unrestricted administrator can then retry the purge; the original job ID and creator stay the same.
 
 ## Look up people for compliance
 

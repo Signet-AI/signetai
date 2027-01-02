@@ -11,7 +11,7 @@ import {
 import chalk from "chalk";
 import type { Command } from "commander";
 import ora from "ora";
-import type { DaemonFetch } from "../lib/daemon.js";
+import type { createDaemonClient, DaemonFetch } from "../lib/daemon.js";
 import { waitForOrganizationJob } from "./organization.js";
 import { SignetError } from "../../../../libs/sdk/src/index.js";
 import { cliTransport } from "../lib/organization-target.js";
@@ -50,10 +50,12 @@ async function organizationAgent(
 				await transport.request("PATCH", "/api/auth/preferences", { body: { defaultReadAgentId: agent.id } }),
 			),
 		);
-	else if (action === "remove")
+	else if (action === "remove" || action === "restore")
 		console.log(
 			JSON.stringify(
-				await transport.request("PATCH", `/api/agents/${encodeURIComponent(agent.id)}`, { body: { archived: true } }),
+				await transport.patch(`/api/agents/${encodeURIComponent(agent.id)}`, {
+					archived: action === "remove",
+				}),
 			),
 		);
 	else if (action === "transfer" || action === "set")
@@ -81,6 +83,7 @@ async function organizationAgent(
 interface AgentDeps {
 	readonly AGENTS_DIR: string;
 	readonly fetchFromDaemon: DaemonFetch;
+	readonly fetchDaemonResult: ReturnType<typeof createDaemonClient>["fetchDaemonResult"];
 }
 function readYaml(dir: string): Record<string, unknown> {
 	const file = join(dir, "agent.yaml");
@@ -109,16 +112,8 @@ function addToRoster(dir: string, name: string, policy: string, group: string | 
 	cfg.agents = { ...agents, roster: filtered };
 	writeYaml(dir, cfg);
 }
-function removeFromRoster(dir: string, name: string): void {
-	const cfg = readYaml(dir);
-	const agents = cfg.agents as Record<string, unknown> | undefined;
-	if (!agents) return;
-	const roster = Array.isArray(agents.roster) ? agents.roster : [];
-	const filtered = roster.filter(
-		(e: unknown) => typeof e !== "object" || e === null || (e as Record<string, unknown>).name !== name,
-	);
-	cfg.agents = { ...agents, roster: filtered };
-	writeYaml(dir, cfg);
+function printWarning(warning: string | undefined): void {
+	if (warning) console.error(chalk.yellow(`  ${warning}`));
 }
 export function validateName(name: string): string | null {
 	if (name === "default") return "Cannot use reserved name 'default'";
@@ -154,6 +149,7 @@ export function registerAgentCommands(program: Command, deps: AgentDeps): void {
 				name: string;
 				read_policy?: string;
 				policy_group?: string;
+				status?: "archiving" | null;
 			};
 			let rows: Row[] = [];
 
@@ -191,7 +187,8 @@ export function registerAgentCommands(program: Command, deps: AgentDeps): void {
 			console.log(chalk.bold(`\n  ${header}\n`));
 			for (const r of rows) {
 				const id = (r.id ?? "-").padEnd(6);
-				const name = chalk.cyan(r.name.padEnd(nameW));
+				const displayName = r.status === "archiving" ? `${r.name} (archiving)` : r.name;
+				const name = chalk.cyan(displayName.padEnd(nameW));
 				const policy = (r.read_policy ?? "isolated").padEnd(policyW);
 				const group = r.policy_group ?? "-";
 				console.log(`  ${chalk.dim(id)}  ${name}  ${policy}  ${chalk.dim(group)}`);
@@ -258,32 +255,95 @@ export function registerAgentCommands(program: Command, deps: AgentDeps): void {
 	agentCmd
 		.command("remove <name>")
 		.description("Remove an agent (archives memories, keeps files)")
-		.action(async (name: string) => {
-			if (await organizationAgent("remove", name)) return;
+		.option("--status", "Check the local archive without starting it")
+		.action(async (name: string, options: { status?: boolean }) => {
+			if (!options.status && (await organizationAgent("remove", name))) return;
 			if (name === "default") {
 				console.log(chalk.red("  Cannot remove the default agent"));
 				process.exit(1);
 			}
-
-			const spinner = ora(`Removing agent ${chalk.cyan(name)}...`).start();
-
-			const result = await deps.fetchFromDaemon<{ success?: boolean; error?: string }>(
-				`/api/agents/${encodeURIComponent(name)}`,
-				{ method: "DELETE" },
-			);
-
-			if (result?.error) {
-				spinner.fail(`Daemon returned error: ${result.error} — roster preserved`);
+			const path = `/api/agents/${encodeURIComponent(name)}`;
+			const statusPath = (agentId: string) => `/api/agents/${encodeURIComponent(agentId)}?archiveStatus=true`;
+			const command = `signet agent remove --status -- '${name.replaceAll("'", "'\\''")}'`;
+			type ArchiveStatus = {
+				readonly agentId: string;
+				readonly phase: "running" | "paused" | "complete";
+				readonly warning?: string;
+			};
+			if (options.status) {
+				const status = await deps.fetchDaemonResult<ArchiveStatus>(statusPath(name));
+				if (status.ok && status.data.agentId === name) {
+					console.log(`Agent ${name} archive: ${status.data.phase}`);
+					printWarning(status.data.warning);
+					process.exitCode = status.data.phase === "complete" ? 0 : status.data.phase === "paused" ? 1 : 2;
+					return;
+				}
+				console.error(status.ok ? "Invalid archive status response" : (status.error ?? "Archive status unavailable"));
+				process.exitCode = 1;
 				return;
 			}
-			if (!result) {
-				spinner.warn("Daemon offline — removing from agent.yaml only");
+			const spinner = ora(`Removing agent ${chalk.cyan(name)}...`).start();
+			const admission = await deps.fetchDaemonResult<Partial<ArchiveStatus> & { readonly success?: boolean }>(path, {
+				method: "DELETE",
+				headers: { Prefer: "respond-async" },
+			});
+			let warning = admission.ok ? admission.data.warning : undefined;
+			if (!admission.ok || admission.data.success !== true) {
+				const agentId = admission.ok ? admission.data.agentId : undefined;
+				if (!agentId || !admission.ok || admission.data.phase !== "running") {
+					const refused =
+						!admission.ok &&
+						admission.status !== undefined &&
+						admission.status >= 400 &&
+						admission.status < 500 &&
+						admission.status !== 408;
+					spinner.fail(
+						refused && !admission.ok
+							? (admission.error ?? `HTTP ${admission.status}`)
+							: `Archive admission was not confirmed. Check with ${command}.`,
+					);
+					process.exitCode = refused ? 1 : 2;
+					return;
+				}
+				const deadline = performance.now() + 60_000;
+				let phase: ArchiveStatus["phase"] | undefined;
+				for (let remaining = deadline - performance.now(); remaining > 0; remaining = deadline - performance.now()) {
+					const status = await deps.fetchFromDaemon<ArchiveStatus>(statusPath(agentId), {
+						timeout: Math.ceil(Math.min(5_000, remaining)),
+					});
+					phase = status?.agentId === agentId ? status.phase : undefined;
+					warning = status?.warning;
+					if (phase === "complete" || phase === "paused") break;
+					await new Promise<void>((resolve) =>
+						setTimeout(resolve, Math.min(500, Math.max(0, deadline - performance.now()))),
+					);
+				}
+				if (phase !== "complete") {
+					if (phase === "paused")
+						spinner.fail("Agent archive paused before completion; retry the remove command to resume.");
+					else
+						spinner.warn(
+							`${phase === "running" ? "Agent archive is still running" : "Agent archive status unavailable"}. Check with ${command}.`,
+						);
+					process.exitCode = phase === "paused" ? 1 : 2;
+					return;
+				}
 			}
-
-			removeFromRoster(deps.AGENTS_DIR, name);
 
 			spinner.succeed(`Agent ${chalk.cyan(name)} removed`);
 			console.log(chalk.dim("  Memories archived. Files retained in agents/ directory."));
+			printWarning(warning);
+		});
+
+	agentCmd
+		.command("restore <name>")
+		.description("Restore an archived organization agent")
+		.action(async (name: string) => {
+			if (!(await organizationAgent("restore", name)))
+				throw new SignetError(
+					"Legacy remove-and-archive cannot be restored through this command",
+					"organization_required",
+				);
 		});
 
 	agentCmd
@@ -334,29 +394,68 @@ export function registerAgentCommands(program: Command, deps: AgentDeps): void {
 
 			const spinner = ora(`Purging agent ${chalk.cyan(name)}...`).start();
 
-			const result = await deps.fetchFromDaemon<{ success?: boolean; error?: string }>(
-				`/api/agents/${encodeURIComponent(name)}?purge=true`,
-				{ method: "DELETE" },
-			);
-			const daemonOk = result?.success === true;
-			const daemonOffline = !result;
-			if (result?.error) {
-				spinner.fail(`Daemon returned error: ${result.error} — local files preserved`);
+			const admission = await deps.fetchDaemonResult<{
+				readonly success?: boolean;
+				readonly jobId?: string;
+				readonly warning?: string;
+				readonly agentId?: string;
+			}>(`/api/agents/${encodeURIComponent(name)}?purge=true`, {
+				method: "DELETE",
+				headers: { Prefer: "respond-async" },
+			});
+			if (
+				!admission.ok &&
+				admission.reason === "http" &&
+				admission.status !== undefined &&
+				admission.status >= 400 &&
+				admission.status < 500 &&
+				admission.status !== 408
+			) {
+				spinner.fail(`Agent purge refused: ${admission.error ?? `HTTP ${admission.status}`}`);
+				process.exitCode = 1;
 				return;
 			}
-			if (daemonOffline) {
-				spinner.warn("Daemon offline — cleaning up local files only");
+			const result = admission.ok ? admission.data : null;
+			let warning = result?.warning;
+			if (typeof result?.jobId === "string" && typeof result.agentId === "string") {
+				const statusPath = `/api/agents/${encodeURIComponent(result.agentId)}?purgeJob=${encodeURIComponent(result.jobId)}`;
+				spinner.info(`Agent purge accepted (${result.jobId}); waiting for completion`);
+				spinner.start("Agent purge in progress...");
+				let unavailable = 0;
+				for (;;) {
+					const status = await deps.fetchFromDaemon<{
+						readonly jobId: string;
+						readonly phase: string;
+						readonly error: string | null;
+						readonly warning?: string;
+					}>(statusPath);
+					if (status?.jobId === result.jobId) {
+						unavailable = 0;
+						warning = status.warning;
+						if (status.phase === "complete") break;
+						if (status.phase === "failed") {
+							spinner.fail(`Agent purge incomplete (${result.jobId}): ${status.error ?? "cleanup failed"}`);
+							process.exitCode = 1;
+							return;
+						}
+					} else if (++unavailable >= 20) {
+						spinner.warn(`Purge was accepted, but its status is unavailable. Check GET ${statusPath}.`);
+						process.exitCode = 2;
+						return;
+					}
+					await new Promise<void>((resolve) => setTimeout(resolve, 500));
+				}
+			} else if (!result?.success) {
+				spinner.warn("Agent purge admission was not confirmed by the daemon; its outcome is unknown");
+				process.exitCode = 2;
+				return;
 			}
 
-			if (daemonOk || daemonOffline) {
-				const dir = join(deps.AGENTS_DIR, "agents", name);
-				if (existsSync(dir)) {
-					rmSync(dir, { recursive: true, force: true });
-				}
-				removeFromRoster(deps.AGENTS_DIR, name);
-			}
+			const dir = join(deps.AGENTS_DIR, "agents", name);
+			if (existsSync(dir)) rmSync(dir, { recursive: true, force: true });
 
 			spinner.succeed(`Agent ${chalk.cyan(name)} purged`);
+			printWarning(warning);
 		});
 
 	agentCmd

@@ -135,10 +135,30 @@ describe("imported source lifecycle", () => {
 			);
 		});
 
-		const result = markImportedSourceUnsupported({ sourceId, agentId, reason: "source removed by user" });
+		await getDbAccessor().withWriteTxAsync((db) => {
+			const at = new Date().toISOString();
+			db.prepare(
+				"INSERT INTO memories(id,agent_id,content,type,created_at,updated_at) VALUES ('peer-copy','peer','peer evidence','fact',?,?)",
+			).run(at, at);
+			db.prepare(
+				"INSERT INTO derived_memory_sources(derived_memory_id,source_kind,source_id,agent_id,created_at) VALUES ('peer-copy','source_import_json_projection',?,'peer',?)",
+			).run(sourceId, at);
+		});
+		await expect(markImportedSourceUnsupported({ sourceId, agentId, principal: null })).rejects.toThrow();
+		const result = await markImportedSourceUnsupported({
+			sourceId,
+			agentId,
+			principal: { kind: "local" },
+			reason: "source removed by user",
+		});
 
 		expect(result.artifacts).toBeGreaterThan(0);
 		expect(result.derivedMemories).toBe(1);
+		expect(
+			await getDbAccessor().withReadDbAsync((db) =>
+				db.prepare("SELECT stale_at FROM memories WHERE id='peer-copy'").get(),
+			),
+		).toEqual({ stale_at: null });
 		expect(result.entities).toBeGreaterThan(0);
 		expect(result.aspects).toBeGreaterThan(0);
 		expect(result.attributes).toBeGreaterThan(0);
@@ -317,7 +337,7 @@ describe("imported source lifecycle", () => {
 			);
 		});
 
-		expect(() => markImportedSourceUnsupported({ sourceId, agentId })).toThrow(
+		await expect(markImportedSourceUnsupported({ sourceId, agentId, principal: { kind: "local" } })).rejects.toThrow(
 			"failed to reconcile vec_embeddings before imported-source cleanup",
 		);
 

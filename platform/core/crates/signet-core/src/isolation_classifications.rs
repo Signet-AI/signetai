@@ -14,6 +14,17 @@ use dreaming::{
 use imports::{ImportBind, ImportCreate, ImportIdentity};
 use store::{Store, denied, text};
 
+pub(crate) fn check_memory_pass_in_tx(
+    tx: &mut Tx<'_>,
+    id: &str,
+    agent: &str,
+    pass: &str,
+) -> Result<()> {
+    let mut store = Store::reader(tx);
+    let partition = store.dreaming_pass_partition(pass, Some(agent))?;
+    store.assert_dreaming_mutation_label(DreamingMutationTable::Memories, id, &partition)
+}
+
 use crate::executor::Tx;
 use crate::isolation_authorization::{
     Authority, AuthorityKind, require_agent_in_tx, require_principal_in_tx,
