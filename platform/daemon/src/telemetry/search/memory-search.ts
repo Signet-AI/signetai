@@ -60,8 +60,8 @@ export interface MemorySearchTelemetryResultSnapshot {
 	readonly type: string;
 	readonly tags: string | null;
 	readonly pinned: boolean;
-	readonly importance: number;
-	readonly who: string;
+	readonly importance: number | null;
+	readonly who: string | null;
 	readonly project: string | null;
 	readonly created_at: string;
 	readonly supplementary?: boolean;
