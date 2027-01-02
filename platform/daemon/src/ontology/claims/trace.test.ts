@@ -175,7 +175,7 @@ describe("authorized ontology claim traces", () => {
 			attributeId: "attr-current",
 		});
 
-		const trace = await explainOntologyClaim(getDbAccessor(), {
+		const trace = await explainOntologyClaim({
 			agentId: "ant",
 			entity: "Editor",
 			aspect: "preferences",
@@ -219,7 +219,7 @@ describe("authorized ontology claim traces", () => {
 			db.prepare("UPDATE memories SET project = 'project-b' WHERE id = 'derived-dependent'").run();
 		});
 
-		const trace = await explainOntologyClaim(getDbAccessor(), {
+		const trace = await explainOntologyClaim({
 			agentId: "ant",
 			entity: "Editor",
 			aspect: "preferences",
@@ -235,7 +235,7 @@ describe("authorized ontology claim traces", () => {
 			db.prepare("UPDATE memories SET project = 'project-b' WHERE id = 'derived-current'").run();
 		});
 		await expect(
-			explainOntologyClaim(getDbAccessor(), {
+			explainOntologyClaim({
 				agentId: "ant",
 				entity: "Editor",
 				aspect: "preferences",
@@ -274,7 +274,7 @@ describe("authorized ontology claim traces", () => {
 			).run(now, now);
 		});
 
-		const trace = await explainOntologyClaim(getDbAccessor(), {
+		const trace = await explainOntologyClaim({
 			agentId: "ant",
 			entity: "Editor",
 			aspect: "preferences",
@@ -302,7 +302,7 @@ describe("authorized ontology claim traces", () => {
 			linkSource(db, "derived-current", "ontology_claim", "attr-old");
 		});
 
-		const trace = await explainOntologyClaim(getDbAccessor(), {
+		const trace = await explainOntologyClaim({
 			agentId: "ant",
 			entity: "Editor",
 			aspect: "preferences",
@@ -319,7 +319,7 @@ describe("authorized ontology claim traces", () => {
 			linkSource(db, "derived-current", "memory", "missing-source");
 		});
 		await expect(
-			explainOntologyClaim(getDbAccessor(), {
+			explainOntologyClaim({
 				agentId: "ant",
 				entity: "Editor",
 				aspect: "preferences",
@@ -339,7 +339,7 @@ describe("authorized ontology claim traces", () => {
 			linkSource(db, "derived-current", "memory", "shared-id");
 		});
 		await expect(
-			explainOntologyClaim(getDbAccessor(), {
+			explainOntologyClaim({
 				agentId: "ant",
 				entity: "Editor",
 				aspect: "preferences",
@@ -356,7 +356,7 @@ describe("authorized ontology claim traces", () => {
 			);
 		});
 		await expect(
-			explainOntologyClaim(getDbAccessor(), {
+			explainOntologyClaim({
 				agentId: "ant",
 				entity: "Editor",
 				aspect: "preferences",
@@ -370,7 +370,7 @@ describe("authorized ontology claim traces", () => {
 		getDbAccessor().withWriteTx((db) => {
 			db.prepare("UPDATE memories SET is_deleted = 1 WHERE id = 'source-a'").run();
 		});
-		const invalidated = await explainOntologyClaim(getDbAccessor(), {
+		const invalidated = await explainOntologyClaim({
 			agentId: "ant",
 			entity: "Editor",
 			aspect: "preferences",
@@ -390,7 +390,7 @@ describe("authorized ontology claim traces", () => {
 			linkSource(db, "derived-current", "transcript", "session-a");
 		});
 		await expect(
-			explainOntologyClaim(getDbAccessor(), {
+			explainOntologyClaim({
 				agentId: "ant",
 				entity: "Editor",
 				aspect: "preferences",

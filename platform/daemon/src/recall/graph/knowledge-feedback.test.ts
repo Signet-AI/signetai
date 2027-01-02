@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
-import { getEntityHealth, getPinnedEntities } from "../../ontology/graph/knowledge-graph";
+import { graphRead } from "../../ontology/graph/graph-read";
 import { applyOntologyOperation } from "../../ontology/proposals/proposals";
 import { applyFtsOverlapFeedback, decayAspectWeights } from "../../ontology/proposals/aspect-feedback";
 import { getDbOwnerForAccessor } from "../../db/owner/runtime";
@@ -76,7 +76,7 @@ describe("knowledge feedback", () => {
 			payload: { id: "entity-pinned" },
 		});
 
-		const pinned = await getPinnedEntities(getDbAccessor(), "default");
+		const pinned = await graphRead(localAllReadScope({ kind: "own", agentId: "default" }), { op: "pinned" });
 		expect(pinned).toHaveLength(1);
 		expect(pinned[0]?.id).toBe("entity-pinned");
 
@@ -96,7 +96,7 @@ describe("knowledge feedback", () => {
 			operation: "unpin_entity",
 			payload: { id: "entity-pinned" },
 		});
-		expect(await getPinnedEntities(getDbAccessor(), "default")).toHaveLength(0);
+		expect(await graphRead(localAllReadScope({ kind: "own", agentId: "default" }), { op: "pinned" })).toHaveLength(0);
 	});
 
 	test("focal source falls back to session_key even when project is present but unresolved", async () => {
@@ -120,17 +120,6 @@ describe("knowledge feedback", () => {
 
 		expect(resolved.source).toBe("session_key");
 		expect(resolved.entityIds).toEqual(["entity-pinned"]);
-	});
-
-	test("entity health is empty after predictor comparison table retirement", async () => {
-		dbPath = makeDbPath();
-		await initDbAccessor(dbPath);
-
-		getDbAccessor().withWriteTx((db) => {
-			db.exec("DROP TABLE IF EXISTS predictor_comparisons");
-		});
-
-		expect(await getEntityHealth(getDbAccessor(), "default")).toEqual([]);
 	});
 
 	test("fts overlap feedback raises aspect weights and decay respects the floor", async () => {

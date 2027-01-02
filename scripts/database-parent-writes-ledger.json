@@ -310,19 +310,7 @@
 		},
 		{
 			"path": "platform/daemon/src/ontology/graph/knowledge-graph.ts",
-			"line": 349,
-			"call": "runWriteTxAsync",
-			"step": "2.6"
-		},
-		{
-			"path": "platform/daemon/src/ontology/graph/knowledge-graph.ts",
-			"line": 408,
-			"call": "runWriteTxAsync",
-			"step": "2.6"
-		},
-		{
-			"path": "platform/daemon/src/ontology/graph/knowledge-graph.ts",
-			"line": 1877,
+			"line": 95,
 			"call": "runWriteTxAsync",
 			"step": "2.6"
 		},

@@ -1,15 +1,15 @@
 import { isAgentWriteFencedInTx } from "../../agents/identity/removal";
 import { recordSemanticCitations, semanticWritePartition } from "@signet/core-binding";
 import { dreamingReadScope, scopeSource } from "../../recall/scope/read-scope";
-import { resolveNamedEntity } from "../graph/knowledge-graph";
+import { graphRead } from "../graph/graph-read";
 import { knowledgeReadDb, type KnowledgeReadDb } from "../graph/hygiene";
-import { readScopeSql, type ReadScope } from "../../recall/scope/read-scope";
+import { localAllReadScope, readScopeSql, type ReadScope } from "../../recall/scope/read-scope";
 import { proposalCitationsInDb, proposalTargetCitationsInDb } from "../proposals/proposals";
 import type { EpistemicAssertion, EpistemicAssertionPredicate, EpistemicAssertionStatus } from "@signet/core";
 import type { WriteAuthor } from "../../auth/audit-owner";
 import type { DbAccessor, ReadDb, WriteDb } from "../../db/owner/accessor";
 import { validateDerivedMemorySourceInTx } from "../../memory/derived-memory-provenance";
-import { resolveEntityRecordByName } from "../graph/knowledge-graph";
+import { resolveEntityIdByName } from "../graph/knowledge-graph";
 
 function assertWritableAssertionAgent(db: WriteDb, agentId: string): void {
 	if (isAgentWriteFencedInTx(db, agentId)) {
@@ -219,13 +219,13 @@ function resolveSubject(
 	}
 	const entity = trim(input.entity);
 	if (entity === null) throw new OntologyAssertionError("entity or entity_id is required", 400);
-	const resolved = resolveEntityRecordByName(
+	const resolved = resolveEntityIdByName(
 		db,
 		{ agentId: input.agentId, name: entity },
 		assertionReadScope(input.agentId, input.readScope),
 	);
 	if (resolved === null) throw new OntologyAssertionError("entity was not found", 404);
-	const subject = readEntityById(db, input.agentId, resolved.id, input.readScope);
+	const subject = readEntityById(db, input.agentId, resolved, input.readScope);
 	if (subject === null) throw new OntologyAssertionError("entity was not found", 404);
 	return subject;
 }
@@ -429,9 +429,8 @@ export function createEpistemicAssertionsInTx(
 }
 
 export async function listEpistemicAssertions(
-	accessor: DbAccessor,
 	params: ListEpistemicAssertionsParams,
-	readScope?: ReadScope,
+	readScope: ReadScope,
 ): Promise<ListEpistemicAssertionsResult> {
 	const limit = Math.min(Math.max(params.limit ?? 50, 1), 200);
 	const offset = Math.max(params.offset ?? 0, 0);
@@ -445,11 +444,10 @@ export async function listEpistemicAssertions(
 			where.push("a.subject_entity_id = ?");
 			args.push(entityId);
 		} else if (trim(params.entity) !== null) {
-			const resolved = await resolveNamedEntity(
-				accessor,
-				{ agentId: params.agentId, name: params.entity ?? "" },
-				readScope,
-			);
+			const resolved = await graphRead(readScope, {
+				op: "resolveEntity",
+				name: params.entity ?? "",
+			});
 			if (resolved === null) return { items: [], count: 0 };
 			where.push("a.subject_entity_id = ?");
 			args.push(resolved.id);
@@ -486,7 +484,7 @@ export async function listEpistemicAssertions(
 				 JOIN entities e ON e.id = a.subject_entity_id AND e.agent_id = a.agent_id
 				 WHERE ${clause}
 				 ORDER BY a.asserted_at DESC, a.created_at DESC
-				 LIMIT ? OFFSET ?`,
+				 LIMIT +? OFFSET ?`,
 			)
 			.all(...args, limit, offset)) as Array<Record<string, unknown>>;
 		const count = (await db

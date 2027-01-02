@@ -1,16 +1,13 @@
 import type { SchemaType } from "@signet/core";
-import type { OfflineInspectResponse } from "@signet/core-binding";
+import type { KnowledgeStats, OfflineInspectResponse } from "@signet/core-binding";
 import { coreOperation } from "../../db/maintenance/core-operation";
 import type { DbAccessor } from "../../db/owner/accessor";
 import type { DbOwnerClient } from "../../db/owner/client";
 import { withRegisteredDbOwnerMaintenance } from "../../db/maintenance/maintenance";
 import { getDbOwnerForAccessor } from "../../db/owner/runtime";
 import { ownerReadOne } from "../../db/owner/sql";
-import {
-	KNOWLEDGE_STATS_SQL,
-	normalizeKnowledgeStatsRow,
-	type KnowledgeStats,
-} from "../../ontology/graph/knowledge-graph";
+import { graphRead } from "../../ontology/graph/graph-read";
+import { localAllReadScope } from "../../recall/scope/read-scope";
 
 export interface WorkspaceStatusSummary {
 	readonly agentId: string;
@@ -73,19 +70,12 @@ async function readWorkspaceSnapshot(
 		{ deadlineMs: 5000, lane: "read" },
 	);
 	const summary = workspaceInspectionSummary(inspection);
-	const sql = `WITH knowledge AS (
-${KNOWLEDGE_STATS_SQL}
-)
-SELECT
-  ${sessionCountSql} AS capturedSessionCount,
-  knowledge.*
-FROM knowledge`;
-	const params = [...Array(12).fill(agentId), ...(sessionTable === null ? [] : [agentId])];
-	const row = await ownerReadOne<Record<string, unknown>>(owner, sql, params, {
-		operation: "db:status.workspace-summary.snapshot",
-		...queryOptions,
-		estimatedWorkUnits: 16,
-	});
+	const row = await ownerReadOne<Record<string, unknown>>(
+		owner,
+		`SELECT ${sessionCountSql} AS capturedSessionCount`,
+		sessionTable === null ? [] : [agentId],
+		{ operation: "db:status.workspace-summary.snapshot", ...queryOptions, estimatedWorkUnits: 4 },
+	);
 	if (!isRecord(row)) throw new Error("Workspace status snapshot is unavailable");
 	const memoryCount = summary.memoryCount;
 	const capturedSessionCount = row.capturedSessionCount === null ? null : readCount(row, "capturedSessionCount");
@@ -94,7 +84,11 @@ FROM knowledge`;
 		capturedSessionCount,
 		schema: summary.schema,
 		needsMigration: !inspection.current,
-		ontology: normalizeKnowledgeStatsRow(row),
+		ontology: await graphRead(
+			localAllReadScope({ kind: "own", agentId }),
+			{ op: "workspaceStats", agentId },
+			{ owner, deadlineMs: queryOptions.deadlineMs, estimatedWorkUnits: 12 },
+		),
 	};
 }
 

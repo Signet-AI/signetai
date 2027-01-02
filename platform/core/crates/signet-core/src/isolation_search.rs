@@ -269,11 +269,11 @@ pub fn keyword_rows(
     };
     let statement = |table: &str| match family {
         FtsFamily::Memory => format!(
-            "SELECT m.id, bm25({table}) AS raw_score FROM {table} CROSS JOIN memories m ON {table}.rowid=m.rowid WHERE {table} MATCH ?{ACTIVE_MEMORY}{} ORDER BY raw_score,m.id LIMIT ?",
+            "SELECT m.id, bm25({table}) AS raw_score FROM {table} CROSS JOIN memories m ON {table}.rowid=m.rowid WHERE {table} MATCH ?{ACTIVE_MEMORY}{} ORDER BY raw_score,m.id LIMIT +?",
             filter.sql
         ),
         _ => format!(
-            "SELECT h.memory_id AS id,h.hint AS hint,bm25({table}) AS raw_score FROM {table} CROSS JOIN {hint_table} h ON {table}.rowid=h.rowid CROSS JOIN memories m ON m.id=h.memory_id WHERE {table} MATCH ? AND h.agent_id=m.agent_id{}{ACTIVE_MEMORY}{} ORDER BY raw_score,h.memory_id LIMIT ?",
+            "SELECT h.memory_id AS id,h.hint AS hint,bm25({table}) AS raw_score FROM {table} CROSS JOIN {hint_table} h ON {table}.rowid=h.rowid CROSS JOIN memories m ON m.id=h.memory_id WHERE {table} MATCH ? AND h.agent_id=m.agent_id{}{ACTIVE_MEMORY}{} ORDER BY raw_score,h.memory_id LIMIT +?",
             child.sql, filter.sql
         ),
     };
@@ -308,7 +308,7 @@ pub fn keyword_rows(
         args.push(i64::from(limit).into());
         let rows = query(
             tx,
-            &format!("{prefix}{sql} ORDER BY raw_score,id,_fts_ordinal LIMIT ?"),
+            &format!("{prefix}{sql} ORDER BY raw_score,id,_fts_ordinal LIMIT +?"),
             &args,
         )?;
         let keep: Vec<usize> = (0..rows.columns.len())

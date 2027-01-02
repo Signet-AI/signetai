@@ -301,6 +301,10 @@ pub const OPERATIONS: &[Operation] = &[
         mutating: false,
     },
     Operation {
+        name: "graph.read",
+        mutating: false,
+    },
+    Operation {
         name: "classification.read",
         mutating: false,
     },

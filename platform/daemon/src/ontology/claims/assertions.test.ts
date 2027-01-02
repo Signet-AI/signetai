@@ -1,3 +1,4 @@
+import { localAllReadScope } from "@signet/core";
 import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
@@ -17,6 +18,8 @@ import {
 } from "./assertions";
 import { extractOntologyProposals } from "../extraction/source-extraction";
 import { registerOntologyRoutes } from "../../http/routes/ontology-routes";
+
+const own = (agentId: string) => localAllReadScope({ kind: "own", agentId });
 
 describe("epistemic assertions", () => {
 	let dir = "";
@@ -150,13 +153,13 @@ describe("epistemic assertions", () => {
 		expect(assertion.confidence).toBeCloseTo(0.91);
 		expect(assertion.evidence).toEqual([{ quote: "who believes what" }]);
 
-		const list = await listEpistemicAssertions(getDbAccessor(), { agentId: "ant", speaker: "Nicholai" });
+		const list = await listEpistemicAssertions({ agentId: "ant", speaker: "Nicholai" }, own("ant"));
 		expect(list.items).toHaveLength(1);
 		expect(list.items[0]?.id).toBe(assertion.id);
 		expect((await getEpistemicAssertion(getDbAccessor(), { agentId: "ant", id: assertion.id }))?.content).toContain(
 			"believes what",
 		);
-		expect((await listEpistemicAssertions(getDbAccessor(), { agentId: "dot", status: "all" })).items).toHaveLength(0);
+		expect((await listEpistemicAssertions({ agentId: "dot", status: "all" }, own("dot"))).items).toHaveLength(0);
 	});
 
 	it("keeps directional beliefs separate by the agent-scoped observer", async () => {
@@ -181,13 +184,13 @@ describe("epistemic assertions", () => {
 
 		expect(ant.observerId).toBe("ant");
 		expect(dot.observerId).toBe("dot");
-		expect((await listEpistemicAssertions(getDbAccessor(), { agentId: "ant", observerId: "ant" })).items).toEqual(
+		expect((await listEpistemicAssertions({ agentId: "ant", observerId: "ant" }, own("ant"))).items).toEqual(
 			expect.arrayContaining([expect.objectContaining({ id: ant.id, content: ant.content })]),
 		);
-		expect((await listEpistemicAssertions(getDbAccessor(), { agentId: "dot", observerId: "dot" })).items).toEqual(
+		expect((await listEpistemicAssertions({ agentId: "dot", observerId: "dot" }, own("dot"))).items).toEqual(
 			expect.arrayContaining([expect.objectContaining({ id: dot.id, content: dot.content })]),
 		);
-		expect((await listEpistemicAssertions(getDbAccessor(), { agentId: "ant" })).items).toHaveLength(1);
+		expect((await listEpistemicAssertions({ agentId: "ant" }, own("ant"))).items).toHaveLength(1);
 	});
 
 	it("exposes observer-scoped assertion queries through the API", async () => {
@@ -343,7 +346,7 @@ describe("epistemic assertions", () => {
 			}),
 		).toThrow(OntologyAssertionError);
 
-		await expect(listEpistemicAssertions(getDbAccessor(), { agentId: "ant", observerId: "dot" })).rejects.toThrow(
+		await expect(listEpistemicAssertions({ agentId: "ant", observerId: "dot" }, own("ant"))).rejects.toThrow(
 			OntologyAssertionError,
 		);
 

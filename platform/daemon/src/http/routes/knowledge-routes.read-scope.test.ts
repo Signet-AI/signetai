@@ -6,8 +6,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
 import { bindPrincipalAccess } from "../../auth/agent-access";
+import { createApiKey } from "../../auth/api-keys";
 import { readOrganization } from "../../auth/organization-store";
-import { localPrincipal, type Principal } from "../../auth/principal";
+import { legacyPrincipal, localPrincipal, type Principal } from "../../auth/principal";
+import type { TokenClaims } from "../../auth/types";
 import { closeDbAccessor, getDbAccessor, getDbAccessorPath } from "../../db/owner/accessor";
 import { ownerReadAll } from "../../db/owner/sql";
 import { getDbOwner } from "../../db/owner/runtime";
@@ -15,6 +17,7 @@ import { repairFtsAdmissionThroughOwner } from "../../embeddings/vectors/project
 import { knowledgeReadOwner } from "../../ontology/graph/hygiene";
 import { resolveFocalEntitiesViaOwner } from "../../recall/graph/traversal";
 import { resolveReadScope } from "../../recall/scope/read-scope";
+import { registerGlobalMiddleware } from "../server/middleware";
 import { registerKnowledgeRoutes } from "./knowledge-routes";
 import { registerOntologyRoutes } from "./ontology-routes";
 import { seedUserSession } from "../../../test-support/reader-scope";
@@ -578,5 +581,144 @@ describe("knowledge and ontology organization reads", () => {
 			),
 		).toEqual(absent);
 		expect(await impact()).toEqual(absentImpact);
+	});
+
+	describe("knowledge and ontology token reads", () => {
+		const claimPath = "entity=public&aspect=details&group=general&claim=claim";
+		const reads = [
+			"/api/knowledge/entities",
+			"/api/knowledge/navigation/entity?name=public",
+			"/api/knowledge/entities/public/dependencies",
+			"/api/ontology/entities/public/aliases",
+			"/api/ontology/links/public-link/evidence",
+			`/api/ontology/claims/evidence?${claimPath}`,
+			`/api/ontology/claims/explain?${claimPath}`,
+			"/api/ontology/assertions?entity=public",
+		];
+
+		function tokenApp(claims: Omit<TokenClaims, "iat" | "exp">): Hono {
+			const app = new Hono();
+			registerGlobalMiddleware(app);
+			app.use("*", async (c, next) => {
+				const full = { ...claims, iat: 0, exp: Number.MAX_SAFE_INTEGER };
+				c.set("organization", null);
+				c.set("auth", { authenticated: true, claims: full });
+				c.set("principal", legacyPrincipal(full));
+				await next();
+			});
+			registerKnowledgeRoutes(app);
+			registerOntologyRoutes(app);
+			return app;
+		}
+
+		async function answers(app: Hono, suffix = ""): Promise<readonly unknown[]> {
+			return Promise.all(
+				reads.map(async (path) => {
+					const response = await app.request(suffix ? `${path}${path.includes("?") ? "&" : "?"}${suffix}` : path);
+					const { latencyMs: _latency, ...body } = await response.json();
+					return [path, response.status, body];
+				}),
+			);
+		}
+
+		beforeEach(() => {
+			getDbAccessor().withWriteTx((db) => db.prepare("UPDATE organization SET claimed_at=NULL WHERE id=1").run());
+		});
+
+		test("an administrator token may name a project outside its own and finds nothing there", async () => {
+			const app = tokenApp({ sub: "project-admin", role: "admin", scope: { project: "alpha" } });
+			const unlimited = tokenApp({ sub: "any-admin", role: "admin", scope: {} });
+			const elsewhere = await answers(app, "project=beta");
+			expect(elsewhere).toEqual(await answers(unlimited, "project=beta"));
+			expect(elsewhere.map((answer) => (Array.isArray(answer) ? answer[1] : answer))).toEqual([
+				200, 404, 200, 200, 404, 404, 404, 200,
+			]);
+			expect(JSON.stringify(elsewhere)).not.toContain("public value");
+			const stats = await (await app.request("/api/knowledge/stats?project=beta")).json();
+			expect(stats).toMatchObject({ entityCount: 0, attributeCount: 0 });
+		});
+
+		test("a project refusal from the core is a 403, not a server error", async () => {
+			const app = tokenApp({ sub: "project-operator", role: "operator", scope: { project: "alpha" } });
+			for (const path of reads) {
+				const response = await app.request(`${path}${path.includes("?") ? "&" : "?"}project=beta`);
+				expect(response.status, path).toBe(403);
+				expect(await response.json(), path).toMatchObject({ reason: "project_not_permitted" });
+			}
+		});
+
+		test("a token name with outer spaces reads like any other token name", async () => {
+			const plain = await answers(tokenApp({ sub: "reader", role: "readonly", scope: { agent: "default" } }));
+			expect(JSON.stringify(plain)).toContain("public value");
+			for (const sub of [" reader ", "\treader", "reader\n"])
+				expect(await answers(tokenApp({ sub, role: "readonly", scope: { agent: "default" } })), sub).toEqual(plain);
+		});
+
+		test("an API key limited to projects reads the graph like a token limited to one", async () => {
+			const keyApp = (name: string, allowedProjects?: readonly string[]) => {
+				const { id } = createApiKey(getDbAccessor(), {
+					name,
+					role: "readonly",
+					agentId: "default",
+					allowedProjects,
+				});
+				return tokenApp({ sub: `api-key:${id}`, role: "readonly", scope: { agent: "default" } });
+			};
+			expect(JSON.stringify(await answers(keyApp("open")))).toContain("public value");
+			const token = tokenApp({ sub: "reader", role: "readonly", scope: { agent: "default", project: "alpha" } });
+			const limited = await answers(token);
+			expect(JSON.stringify(limited)).not.toContain("public value");
+			expect(await answers(keyApp("one", ["alpha"]))).toEqual(limited);
+			expect(await answers(keyApp("two", ["alpha", "beta"]))).toEqual(limited);
+		});
+
+		test("a token reader does not see a memory while its classification is unsettled", async () => {
+			const app = tokenApp({ sub: "reader", role: "readonly", scope: { agent: "default" } });
+			const attribute = async () => {
+				const response = await app.request("/api/knowledge/entities/public/aspects/public-aspect/attributes");
+				expect(response.status).toBe(200);
+				const { items } = await response.json();
+				return items.find((item: { readonly id: string }) => item.id === "public-attribute");
+			};
+			expect(await attribute()).toMatchObject({
+				memoryId: "public-memory",
+				proposalEvidence: [{ quote: "public memory" }],
+			});
+			const settle = (status: string) =>
+				getDbAccessor().withWriteTx((db) =>
+					db
+						.prepare(
+							"INSERT INTO org_jobs(id,kind,status,params_json,created_at) VALUES('token-job','classify',?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status",
+						)
+						.run(
+							status,
+							JSON.stringify({
+								id: "cls_private",
+								target: { kind: "memory", id: "public-memory", agentId: "default" },
+							}),
+							NOW,
+						),
+				);
+			settle("pending");
+			expect(await attribute()).toBeUndefined();
+			settle("complete");
+			expect(await attribute()).toMatchObject({ memoryId: "public-memory" });
+		});
+
+		test("an offset past every row is an empty page on each paged read", async () => {
+			const app = tokenApp({ sub: "reader", role: "readonly", scope: { agent: "default" } });
+			for (const path of [
+				"/api/knowledge/entities?",
+				"/api/knowledge/navigation/entities?",
+				`/api/knowledge/navigation/claims?${claimPath}&`,
+				`/api/knowledge/navigation/attributes?${claimPath}&`,
+				"/api/knowledge/entities/public/aspects/public-aspect/attributes?",
+			])
+				for (const offset of ["9007199254740993", "9223372036854775807"]) {
+					const response = await app.request(`${path}offset=${offset}`);
+					expect(response.status, path).toBe(200);
+					expect(await response.json(), path).toMatchObject({ items: [], offset: Number.MAX_SAFE_INTEGER });
+				}
+		});
 	});
 });

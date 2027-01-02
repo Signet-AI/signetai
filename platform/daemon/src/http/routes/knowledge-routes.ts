@@ -4,7 +4,7 @@ import { publicResponseValue, registerPublicReadResponse } from "../../recall/sc
 import { reconcileAgentSources } from "../../auth/agent-access";
 import { resolveKnowledgeReadScope } from "./read-scope";
 import { knowledgeReadOwner, getKnowledgeCommunities, expandKnowledgeSessions } from "../../ontology/graph/hygiene";
-import type { Hono } from "hono";
+import type { Context, Hono } from "hono";
 import { etag } from "hono/etag";
 import { resolveAgentId, resolveDaemonAgentId } from "../../agents/identity/agent-id";
 import { requirePermission } from "../../auth";
@@ -12,25 +12,8 @@ import { getDbAccessor, getDbAccessorPath } from "../../db/owner/accessor";
 import { getDbOwner } from "../../db/owner/runtime";
 import { walkImpact } from "../../ontology/graph/impact";
 import { expandKnowledgeGraphViaOwner } from "../../recall/graph/knowledge-expansion";
-import {
-	getAttributesForAspectFiltered,
-	getEntityAspectsByName,
-	getEntityAspectsWithCounts,
-	getEntityDependenciesDetailed,
-	getEntityHealth,
-	getEntityKnowledgeTree,
-	getKnowledgeEntityByName,
-	getKnowledgeEntityDetail,
-	getKnowledgeGraphForConstellation,
-	getKnowledgeStats,
-	getPinnedEntities,
-	listEntityAttributesByPath,
-	listEntityClaims,
-	listEntityGroups,
-	listKnowledgeEntities,
-	MAX_CONSTELLATION_ATTRIBUTES,
-	resolveNamedEntity,
-} from "../../ontology/graph/knowledge-graph";
+import { graphRead } from "../../ontology/graph/graph-read";
+import { getKnowledgeGraphForConstellation, MAX_CONSTELLATION_ATTRIBUTES } from "../../ontology/graph/knowledge-graph";
 import { getKnowledgeHygieneReport } from "../../ontology/graph/hygiene";
 import { loadMemoryConfig } from "../../config/memory-config";
 import { applyOntologyOperation, OntologyProposalError } from "../../ontology/proposals/proposals";
@@ -51,68 +34,35 @@ export function registerKnowledgeRoutes(app: Hono): void {
 		return Number.isFinite(parsed) ? Math.min(Math.max(parsed, 1), max) : fallback;
 	};
 
-	app.get("/api/knowledge/entities", async (c) => {
+	const parseOffset = (value: string | undefined): number => {
+		const parsed = Number.parseInt(value ?? "0", 10);
+		return Number.isFinite(parsed) ? Math.min(Math.max(parsed, 0), Number.MAX_SAFE_INTEGER) : 0;
+	};
+
+	const listEntities = async (c: Context) => {
 		const requestedReadAgent = c.req.query("agent_id") ?? c.req.query("agentId");
 		const readScope = await resolveKnowledgeReadScope(c, requestedReadAgent);
-
-		const agentId = readScope.reach.kind === "all" ? "default" : readScope.reach.agentId;
 		const limitParam = Number.parseInt(c.req.query("limit") ?? "50", 10);
-		const offsetParam = Number.parseInt(c.req.query("offset") ?? "0", 10);
 		const limit = Number.isFinite(limitParam) ? Math.min(Math.max(limitParam, 1), 200) : 50;
-		const offset = Number.isFinite(offsetParam) ? Math.max(offsetParam, 0) : 0;
-
-		return c.json({
-			items: await listKnowledgeEntities(
-				getDbAccessor(),
-				{
-					agentId,
-					type: c.req.query("type") ?? undefined,
-					query: c.req.query("q") ?? undefined,
-					limit,
-					offset,
-				},
-				readScope,
-			),
+		const offset = parseOffset(c.req.query("offset"));
+		const items = await graphRead(readScope, {
+			op: "entities",
+			type: c.req.query("type"),
+			query: c.req.query("q"),
 			limit,
 			offset,
 		});
-	});
-
-	app.get("/api/knowledge/navigation/entities", async (c) => {
-		const requestedReadAgent = c.req.query("agent_id") ?? c.req.query("agentId");
-		const readScope = await resolveKnowledgeReadScope(c, requestedReadAgent);
-
-		const agentId = readScope.reach.kind === "all" ? "default" : readScope.reach.agentId;
-		const limitParam = Number.parseInt(c.req.query("limit") ?? "50", 10);
-		const offsetParam = Number.parseInt(c.req.query("offset") ?? "0", 10);
-		const limit = Number.isFinite(limitParam) ? Math.min(Math.max(limitParam, 1), 200) : 50;
-		const offset = Number.isFinite(offsetParam) ? Math.max(offsetParam, 0) : 0;
-
-		return c.json({
-			items: await listKnowledgeEntities(
-				getDbAccessor(),
-				{
-					agentId,
-					type: c.req.query("type") ?? undefined,
-					query: c.req.query("q") ?? undefined,
-					limit,
-					offset,
-				},
-				readScope,
-			),
-			limit,
-			offset,
-		});
-	});
+		return c.json({ items, limit, offset });
+	};
+	app.get("/api/knowledge/entities", listEntities);
+	app.get("/api/knowledge/navigation/entities", listEntities);
 
 	app.get("/api/knowledge/navigation/entity", async (c) => {
 		const requestedReadAgent = c.req.query("agent_id") ?? c.req.query("agentId");
 		const readScope = await resolveKnowledgeReadScope(c, requestedReadAgent);
-
-		const agentId = readScope.reach.kind === "all" ? "default" : readScope.reach.agentId;
 		const name = c.req.query("name")?.trim();
 		if (!name) return c.json({ error: "name is required" }, 400);
-		const entity = await getKnowledgeEntityByName(getDbAccessor(), { agentId, name }, readScope);
+		const entity = await graphRead(readScope, { op: "entityByName", name });
 		if (!entity) return c.json({ error: "Entity not found" }, 404);
 		return c.json(entity);
 	});
@@ -120,23 +70,19 @@ export function registerKnowledgeRoutes(app: Hono): void {
 	app.get("/api/knowledge/navigation/tree", async (c) => {
 		const requestedReadAgent = c.req.query("agent_id") ?? c.req.query("agentId");
 		const readScope = await resolveKnowledgeReadScope(c, requestedReadAgent);
-
-		const agentId = readScope.reach.kind === "all" ? "default" : readScope.reach.agentId;
 		const entity = c.req.query("entity")?.trim();
 		if (!entity) return c.json({ error: "entity is required" }, 400);
-		const result = await getEntityKnowledgeTree(
-			getDbAccessor(),
-			{
-				agentId,
-				entity,
+		const result = await graphRead(readScope, {
+			op: "tree",
+			entity,
+			limits: {
 				maxAspects: parseNavigationLimit(c.req.query("max_aspects"), 20, 100),
 				maxGroups: parseNavigationLimit(c.req.query("max_groups"), 20, 100),
 				maxClaims: parseNavigationLimit(c.req.query("max_claims"), 50, 200),
 				maxTotalClaims: parseNavigationLimit(c.req.query("max_total_claims"), 1_000, 10_000),
 				depth: parseNavigationLimit(c.req.query("depth"), 3, 3),
 			},
-			readScope,
-		);
+		});
 		if (!result) return c.json({ error: "Entity not found" }, 404);
 		return c.json(result);
 	});
@@ -144,11 +90,9 @@ export function registerKnowledgeRoutes(app: Hono): void {
 	app.get("/api/knowledge/navigation/aspects", async (c) => {
 		const requestedReadAgent = c.req.query("agent_id") ?? c.req.query("agentId");
 		const readScope = await resolveKnowledgeReadScope(c, requestedReadAgent);
-
-		const agentId = readScope.reach.kind === "all" ? "default" : readScope.reach.agentId;
 		const entity = c.req.query("entity")?.trim();
 		if (!entity) return c.json({ error: "entity is required" }, 400);
-		const result = await getEntityAspectsByName(getDbAccessor(), { agentId, entity }, readScope);
+		const result = await graphRead(readScope, { op: "aspectsByName", entity });
 		if (!result) return c.json({ error: "Entity not found" }, 404);
 		return c.json(result);
 	});
@@ -156,13 +100,11 @@ export function registerKnowledgeRoutes(app: Hono): void {
 	app.get("/api/knowledge/navigation/groups", async (c) => {
 		const requestedReadAgent = c.req.query("agent_id") ?? c.req.query("agentId");
 		const readScope = await resolveKnowledgeReadScope(c, requestedReadAgent);
-
-		const agentId = readScope.reach.kind === "all" ? "default" : readScope.reach.agentId;
 		const entity = c.req.query("entity")?.trim();
 		const aspect = c.req.query("aspect")?.trim();
 		if (!entity) return c.json({ error: "entity is required" }, 400);
 		if (!aspect) return c.json({ error: "aspect is required" }, 400);
-		const result = await listEntityGroups(getDbAccessor(), { agentId, entity, aspect }, readScope);
+		const result = await graphRead(readScope, { op: "groups", entity, aspect });
 		if (!result) return c.json({ error: "Entity or aspect not found" }, 404);
 		return c.json(result);
 	});
@@ -170,8 +112,6 @@ export function registerKnowledgeRoutes(app: Hono): void {
 	app.get("/api/knowledge/navigation/claims", async (c) => {
 		const requestedReadAgent = c.req.query("agent_id") ?? c.req.query("agentId");
 		const readScope = await resolveKnowledgeReadScope(c, requestedReadAgent);
-
-		const agentId = readScope.reach.kind === "all" ? "default" : readScope.reach.agentId;
 		const entity = c.req.query("entity")?.trim();
 		const aspect = c.req.query("aspect")?.trim();
 		const group = c.req.query("group")?.trim();
@@ -179,13 +119,8 @@ export function registerKnowledgeRoutes(app: Hono): void {
 		if (!aspect) return c.json({ error: "aspect is required" }, 400);
 		if (!group) return c.json({ error: "group is required" }, 400);
 		const limit = parseNavigationLimit(c.req.query("limit"), 50, 200);
-		const offsetParam = Number.parseInt(c.req.query("offset") ?? "0", 10);
-		const offset = Number.isFinite(offsetParam) ? Math.min(Math.max(offsetParam, 0), Number.MAX_SAFE_INTEGER) : 0;
-		const result = await listEntityClaims(
-			getDbAccessor(),
-			{ agentId, entity, aspect, group, limit, offset },
-			readScope,
-		);
+		const offset = parseOffset(c.req.query("offset"));
+		const result = await graphRead(readScope, { op: "claims", entity, aspect, group, limit, offset });
 		if (!result) return c.json({ error: "Entity or aspect not found" }, 404);
 		return c.json(result);
 	});
@@ -193,8 +128,6 @@ export function registerKnowledgeRoutes(app: Hono): void {
 	app.get("/api/knowledge/navigation/attributes", async (c) => {
 		const requestedReadAgent = c.req.query("agent_id") ?? c.req.query("agentId");
 		const readScope = await resolveKnowledgeReadScope(c, requestedReadAgent);
-
-		const agentId = readScope.reach.kind === "all" ? "default" : readScope.reach.agentId;
 		const entity = c.req.query("entity")?.trim();
 		const aspect = c.req.query("aspect")?.trim();
 		const group = c.req.query("group")?.trim();
@@ -204,31 +137,21 @@ export function registerKnowledgeRoutes(app: Hono): void {
 		if (!group) return c.json({ error: "group is required" }, 400);
 		if (!claim) return c.json({ error: "claim is required" }, 400);
 		const limitParam = Number.parseInt(c.req.query("limit") ?? "50", 10);
-		const offsetParam = Number.parseInt(c.req.query("offset") ?? "0", 10);
 		const limit = Number.isFinite(limitParam) ? Math.min(Math.max(limitParam, 1), 200) : 50;
-		const offset = Number.isFinite(offsetParam) ? Math.max(offsetParam, 0) : 0;
-		const kindQuery = c.req.query("kind");
-		const statusQuery = c.req.query("status");
-		const kind = kindQuery === "attribute" || kindQuery === "constraint" ? kindQuery : undefined;
-		const status =
-			statusQuery === "active" || statusQuery === "superseded" || statusQuery === "deleted" || statusQuery === "all"
-				? statusQuery
-				: undefined;
-		const result = await listEntityAttributesByPath(
-			getDbAccessor(),
-			{
-				agentId,
-				entity,
-				aspect,
-				group,
-				claim,
-				kind,
-				status,
-				limit,
-				offset,
-			},
-			readScope,
-		);
+		const offset = parseOffset(c.req.query("offset"));
+		const kind = c.req.query("kind");
+		const status = c.req.query("status");
+		const result = await graphRead(readScope, {
+			op: "claimAttributes",
+			entity,
+			aspect,
+			group,
+			claim,
+			kind: kind === "attribute" || kind === "constraint" ? kind : undefined,
+			status: status === "all" ? undefined : status === "superseded" || status === "deleted" ? status : "active",
+			limit,
+			offset,
+		});
 		if (!result) return c.json({ error: "Entity or aspect not found" }, 404);
 		return c.json({ ...result, limit, offset });
 	});
@@ -282,26 +205,12 @@ export function registerKnowledgeRoutes(app: Hono): void {
 	app.get("/api/knowledge/entities/pinned", async (c) => {
 		const requestedReadAgent = c.req.query("agent_id") ?? c.req.query("agentId");
 		const readScope = await resolveKnowledgeReadScope(c, requestedReadAgent);
-
-		const agentId = readScope.reach.kind === "all" ? "default" : readScope.reach.agentId;
-		return c.json(await getPinnedEntities(getDbAccessor(), agentId, readScope));
+		return c.json(await graphRead(readScope, { op: "pinned" }));
 	});
 
 	app.get("/api/knowledge/entities/health", async (c) => {
-		const requestedReadAgent = c.req.query("agent_id") ?? c.req.query("agentId");
-		const readScope = await resolveKnowledgeReadScope(c, requestedReadAgent);
-
-		const agentId = readScope.reach.kind === "all" ? "default" : readScope.reach.agentId;
-		const minComparisonsParam = Number.parseInt(c.req.query("min_comparisons") ?? "3", 10);
-		return c.json(
-			await getEntityHealth(
-				getDbAccessor(),
-				agentId,
-				c.req.query("since") ?? undefined,
-				Number.isFinite(minComparisonsParam) ? Math.max(minComparisonsParam, 1) : 3,
-				readScope,
-			),
-		);
+		await resolveKnowledgeReadScope(c, c.req.query("agent_id") ?? c.req.query("agentId"));
+		return c.json([]);
 	});
 
 	app.get("/api/knowledge/hygiene", async (c) => {
@@ -325,9 +234,7 @@ export function registerKnowledgeRoutes(app: Hono): void {
 	app.get("/api/knowledge/entities/:id", async (c) => {
 		const requestedReadAgent = c.req.query("agent_id") ?? c.req.query("agentId");
 		const readScope = await resolveKnowledgeReadScope(c, requestedReadAgent);
-
-		const agentId = readScope.reach.kind === "all" ? "default" : readScope.reach.agentId;
-		const entity = await getKnowledgeEntityDetail(getDbAccessor(), c.req.param("id"), agentId, readScope);
+		const entity = await graphRead(readScope, { op: "entity", id: c.req.param("id") });
 		if (!entity) {
 			return c.json({ error: "Entity not found" }, 404);
 		}
@@ -337,73 +244,41 @@ export function registerKnowledgeRoutes(app: Hono): void {
 	app.get("/api/knowledge/entities/:id/aspects", async (c) => {
 		const requestedReadAgent = c.req.query("agent_id") ?? c.req.query("agentId");
 		const readScope = await resolveKnowledgeReadScope(c, requestedReadAgent);
-
-		const agentId = readScope.reach.kind === "all" ? "default" : readScope.reach.agentId;
-		return c.json({
-			items: await getEntityAspectsWithCounts(getDbAccessor(), c.req.param("id"), agentId, readScope),
-		});
+		return c.json({ items: await graphRead(readScope, { op: "aspects", entityId: c.req.param("id") }) });
 	});
 
 	app.get("/api/knowledge/entities/:id/aspects/:aspectId/attributes", async (c) => {
 		const requestedReadAgent = c.req.query("agent_id") ?? c.req.query("agentId");
 		const readScope = await resolveKnowledgeReadScope(c, requestedReadAgent);
-
-		const agentId = readScope.reach.kind === "all" ? "default" : readScope.reach.agentId;
 		const limitParam = Number.parseInt(c.req.query("limit") ?? "50", 10);
-		const offsetParam = Number.parseInt(c.req.query("offset") ?? "0", 10);
 		const limit = Number.isFinite(limitParam) ? Math.min(Math.max(limitParam, 1), 200) : 50;
-		const offset = Number.isFinite(offsetParam) ? Math.max(offsetParam, 0) : 0;
+		const offset = parseOffset(c.req.query("offset"));
 		const kind = c.req.query("kind");
 		const status = c.req.query("status");
-
-		return c.json({
-			items: await getAttributesForAspectFiltered(
-				getDbAccessor(),
-				{
-					entityId: c.req.param("id"),
-					aspectId: c.req.param("aspectId"),
-					agentId,
-					kind: kind === "attribute" || kind === "constraint" || kind === "claim" ? kind : undefined,
-					status: status === "active" || status === "superseded" || status === "deleted" ? status : undefined,
-					limit,
-					offset,
-				},
-				readScope,
-			),
+		const items = await graphRead(readScope, {
+			op: "attributes",
+			entityId: c.req.param("id"),
+			aspectId: c.req.param("aspectId"),
+			kind: kind === "attribute" || kind === "constraint" || kind === "claim" ? kind : undefined,
+			status: status === "active" || status === "superseded" || status === "deleted" ? status : undefined,
 			limit,
 			offset,
 		});
+		return c.json({ items, limit, offset });
 	});
 
 	app.get("/api/knowledge/entities/:id/dependencies", async (c) => {
 		const requestedReadAgent = c.req.query("agent_id") ?? c.req.query("agentId");
 		const readScope = await resolveKnowledgeReadScope(c, requestedReadAgent);
-
-		const agentId = readScope.reach.kind === "all" ? "default" : readScope.reach.agentId;
 		const directionQuery = c.req.query("direction");
-		const direction =
-			directionQuery === "incoming" || directionQuery === "outgoing" || directionQuery === "both"
-				? directionQuery
-				: "both";
-		return c.json({
-			items: await getEntityDependenciesDetailed(
-				getDbAccessor(),
-				{
-					entityId: c.req.param("id"),
-					agentId,
-					direction,
-				},
-				readScope,
-			),
-		});
+		const direction = directionQuery === "incoming" || directionQuery === "outgoing" ? directionQuery : "both";
+		return c.json({ items: await graphRead(readScope, { op: "links", entityId: c.req.param("id"), direction }) });
 	});
 
 	app.get("/api/knowledge/stats", async (c) => {
 		const requestedReadAgent = c.req.query("agent_id") ?? c.req.query("agentId");
 		const readScope = await resolveKnowledgeReadScope(c, requestedReadAgent);
-
-		const agentId = readScope.reach.kind === "all" ? "default" : readScope.reach.agentId;
-		return c.json(await getKnowledgeStats(getDbAccessor(), agentId, readScope));
+		return c.json(await graphRead(readScope, { op: "stats" }, { deadlineMs: 5_000, estimatedWorkUnits: 12 }));
 	});
 
 	app.get("/api/knowledge/communities", async (c) => {
@@ -510,14 +385,10 @@ export function registerKnowledgeRoutes(app: Hono): void {
 		try {
 			const baseOwner = await getDbOwner(getDbAccessorPath());
 			const owner = await knowledgeReadOwner(baseOwner, readScope);
-			const resolved = await resolveNamedEntity(
-				getDbAccessor(),
-				{
-					agentId,
-					name: entityName,
-					deadlineAt: traversalDeadlineAt,
-				},
+			const resolved = await graphRead(
 				readScope,
+				{ op: "resolveEntity", name: entityName },
+				{ deadlineMs: Math.max(1, traversalDeadlineAt - Date.now()) },
 			);
 			const focal: Awaited<ReturnType<typeof resolveFocalEntitiesViaOwner>> =
 				resolved !== null
@@ -618,14 +489,7 @@ export function registerKnowledgeRoutes(app: Hono): void {
 			return c.json({ error: "entityName is required" }, 400);
 		}
 
-		const entity = await resolveNamedEntity(
-			getDbAccessor(),
-			{
-				agentId,
-				name: entityName,
-			},
-			readScope,
-		);
+		const entity = await graphRead(readScope, { op: "resolveEntity", name: entityName });
 		if (!entity) return c.json({ entityName, summaries: [], total: 0 });
 
 		return c.json(

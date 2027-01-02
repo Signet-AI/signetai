@@ -142,9 +142,9 @@ describe("knowledge expand API", () => {
 		expect(expandSource).toContain("resolveFocalEntitiesViaOwner");
 		expect(expandSource).toContain("traverseKnowledgeGraphViaOwner");
 		expect(expandSource).toContain("expandKnowledgeGraphViaOwner");
-		const exactResolutionStart = expandSource.indexOf("resolveNamedEntity");
+		const exactResolutionStart = expandSource.indexOf('op: "resolveEntity"');
 		const exactResolution = expandSource.slice(exactResolutionStart, exactResolutionStart + 240);
-		expect(exactResolution).toContain("deadlineAt: traversalDeadlineAt");
+		expect(exactResolution).toContain("deadlineMs: Math.max(1, traversalDeadlineAt - Date.now())");
 
 		expect(expandSource).not.toMatch(/\bresolveFocalEntities\s*\(/);
 		expect(expandSource).not.toMatch(/\btraverseKnowledgeGraph\s*\(/);

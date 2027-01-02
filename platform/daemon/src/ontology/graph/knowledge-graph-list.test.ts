@@ -6,22 +6,17 @@ import { join } from "node:path";
 import { closeDbAccessor, getDbAccessor, MAX_READ_CONNECTIONS } from "../../db/owner/accessor";
 import { searchEpisodicSources } from "../../dreaming/evidence/episodic-sources";
 import { getDbOwner } from "../../db/owner/runtime";
-import {
-	getAttributesForAspectFiltered,
-	getDependenciesFrom,
-	getDependenciesTo,
-	getEntityAspectsWithCounts,
-	getEntityDependenciesDetailed,
-	getKnowledgeEntityDetail,
-	getKnowledgeGraphForConstellation,
-	getKnowledgeStats,
-	listEntityAliases,
-	listKnowledgeEntities,
-} from "./knowledge-graph";
+import { localAllReadScope } from "@signet/core";
+import { memberPrincipal, readerScope } from "../../../test-support/reader-scope";
+import { graphRead } from "./graph-read";
+import { getKnowledgeGraphForConstellation } from "./knowledge-graph";
 import { applyOntologyOperation } from "../proposals/proposals";
 import { getDreamingEpisodicTokenBacklog } from "../../dreaming/passes/dreaming";
 import { renderDreamingEvidence } from "../../dreaming/evidence/evidence";
 import { countTokens } from "../../recall/text/tokenizer";
+
+const owned = (agentId: string) => localAllReadScope({ kind: "own", agentId });
+const scope = owned("default");
 
 function makeDbPath(): string {
 	const dir = join(tmpdir(), `signet-kg-list-${Date.now()}-${Math.random().toString(36).slice(2)}`);
@@ -163,10 +158,17 @@ function seedMention(memoryId: string, entityId: string): void {
 	getDbAccessor().withWriteTx((db) => {
 		db.prepare(
 			`INSERT INTO memory_entity_mentions
-			 (memory_id, entity_id)
-			 VALUES (?, ?)`,
+			 (memory_id, entity_id, agent_id)
+			 SELECT ?, id, agent_id FROM entities WHERE id = ?`,
 		).run(memoryId, entityId);
 	});
+}
+
+function seedMentions(entityId: string, count: number): void {
+	for (let i = 0; i < count; i++) {
+		seedMemory(`${entityId}-memory-${i}`);
+		seedMention(`${entityId}-memory-${i}`, entityId);
+	}
 }
 
 describe("listKnowledgeEntities (issue #515)", () => {
@@ -186,39 +188,46 @@ describe("listKnowledgeEntities (issue #515)", () => {
 		await initTestDbAccessor(dbPath);
 		seedEntity("scope-visible", "Visible");
 		seedAspect("scope-aspect", "scope-visible", "details");
-		const scope = { reach: { kind: "own", agentId: "default" }, compartments: [], projects: null } as const;
-		const params = { agentId: "default", limit: 1, offset: 0, readScope: scope };
-		const before = await listKnowledgeEntities(getDbAccessor(), params, scope);
+		const hidden = { reach: { kind: "own", agentId: "default" }, compartments: [], projects: null } as const;
+		const scope = readerScope(hidden, memberPrincipal("reader"));
+		const audience = readerScope({ ...hidden, compartments: [99] }, memberPrincipal("audience"));
+		const params = { op: "entities", limit: 1, offset: 0 } as const;
+		const before = await graphRead(scope, params);
 		seedEntity("scope-hidden", "A hidden", { pinned: true });
 		seedAttribute("scope-hidden-attribute", "scope-aspect");
 		getDbAccessor().withWriteTx((db) => {
 			db.prepare("INSERT INTO compartments (id, key, created_at) VALUES (99, 'scope-test', '2026-11-25')").run();
+			db.prepare("INSERT INTO classifications(id,name) VALUES('cls_scope','Scope')").run();
+			db.prepare("INSERT INTO classification_audience VALUES('cls_scope','user','audience')").run();
+			db.prepare("INSERT INTO compartment_members VALUES(99,'cls_scope')").run();
 			db.prepare("UPDATE entities SET compartment_id = 99 WHERE id = 'scope-hidden'").run();
 			db.prepare("UPDATE entity_attributes SET compartment_id = 99 WHERE id = 'scope-hidden-attribute'").run();
 		});
-		expect(await listKnowledgeEntities(getDbAccessor(), params, scope)).toEqual(before);
+		expect(await graphRead(scope, params)).toEqual(before);
 		getDbAccessor().withWriteTx((db) => {
 			db.prepare("UPDATE entities SET name = 'Changed hidden', mentions = 900 WHERE id = 'scope-hidden'").run();
 		});
-		expect(await listKnowledgeEntities(getDbAccessor(), params, scope)).toEqual(before);
-		expect(await listKnowledgeEntities(getDbAccessor(), params, { ...scope, compartments: [99] })).toHaveLength(1);
+		expect(await graphRead(scope, params)).toEqual(before);
+		expect((await graphRead(audience, params)).map((item) => item.entity.id)).toEqual(["scope-hidden"]);
 	});
 
 	test("returns entities in the documented order (pinned, pinned_at, mentions, updated_at, name)", async () => {
 		dbPath = makeDbPath();
 		await initTestDbAccessor(dbPath);
 
-		seedEntity("e-alpha", "Alpha", { mentions: 3, updatedAt: "2026-01-01T00:00:00Z" });
-		seedEntity("e-beta", "Beta", { mentions: 10, updatedAt: "2026-02-01T00:00:00Z" });
+		seedEntity("e-alpha", "Alpha", { updatedAt: "2026-01-01T00:00:00Z" });
+		seedEntity("e-beta", "Beta", { updatedAt: "2026-02-01T00:00:00Z" });
 		seedEntity("e-gamma", "Gamma", {
-			mentions: 5,
 			pinned: true,
 			pinnedAt: "2026-03-15T00:00:00Z",
 			updatedAt: "2026-01-10T00:00:00Z",
 		});
+		seedMentions("e-alpha", 3);
+		seedMentions("e-beta", 4);
+		seedMentions("e-gamma", 1);
 
-		const result = await listKnowledgeEntities(getDbAccessor(), {
-			agentId: "default",
+		const result = await graphRead(scope, {
+			op: "entities",
 			limit: 10,
 			offset: 0,
 		});
@@ -241,8 +250,8 @@ describe("listKnowledgeEntities (issue #515)", () => {
 		seedDependency("dep-1", "e-hub", "e-leaf");
 		seedDependency("dep-2", "e-leaf", "e-hub");
 
-		const result = await listKnowledgeEntities(getDbAccessor(), {
-			agentId: "default",
+		const result = await graphRead(scope, {
+			op: "entities",
 			limit: 10,
 			offset: 0,
 		});
@@ -271,8 +280,8 @@ describe("listKnowledgeEntities (issue #515)", () => {
 			db.prepare("UPDATE entity_aspects SET status = 'archived' WHERE id = ?").run("asp-archived");
 		});
 
-		const result = await listKnowledgeEntities(getDbAccessor(), {
-			agentId: "default",
+		const result = await graphRead(scope, {
+			op: "entities",
 			limit: 10,
 			offset: 0,
 		});
@@ -299,23 +308,24 @@ describe("listKnowledgeEntities (issue #515)", () => {
 			db.prepare("UPDATE entities SET status = 'archived' WHERE id = ?").run("e-archived");
 		});
 
-		expect((await getDependenciesFrom(getDbAccessor(), "e-active", "default")).map((dep) => dep.id)).toEqual([
-			"dep-visible-out",
-		]);
-		expect((await getDependenciesTo(getDbAccessor(), "e-active", "default")).map((dep) => dep.id)).toEqual([
-			"dep-visible-in",
-		]);
+		expect(
+			(await graphRead(scope, { op: "links", entityId: "e-active", direction: "outgoing" })).map((dep) => dep.id),
+		).toEqual(["dep-visible-out"]);
+		expect(
+			(await graphRead(scope, { op: "links", entityId: "e-active", direction: "incoming" })).map((dep) => dep.id),
+		).toEqual(["dep-visible-in"]);
 	});
 
 	test("respects limit and offset pagination", async () => {
 		dbPath = makeDbPath();
 		await initTestDbAccessor(dbPath);
 		for (let i = 0; i < 5; i++) {
-			seedEntity(`e-${i}`, `Name-${i}`, { mentions: 10 - i, updatedAt: "2026-01-01T00:00:00Z" });
+			seedEntity(`e-${i}`, `Name-${4 - i}`, { updatedAt: "2026-01-01T00:00:00Z" });
+			seedMentions(`e-${i}`, 5 - i);
 		}
 
-		const page1 = await listKnowledgeEntities(getDbAccessor(), { agentId: "default", limit: 2, offset: 0 });
-		const page2 = await listKnowledgeEntities(getDbAccessor(), { agentId: "default", limit: 2, offset: 2 });
+		const page1 = await graphRead(scope, { op: "entities", limit: 2, offset: 0 });
+		const page2 = await graphRead(scope, { op: "entities", limit: 2, offset: 2 });
 
 		expect(page1.map((r) => r.entity.id)).toEqual(["e-0", "e-1"]);
 		expect(page2.map((r) => r.entity.id)).toEqual(["e-2", "e-3"]);
@@ -329,16 +339,16 @@ describe("listKnowledgeEntities (issue #515)", () => {
 		seedEntity("e-proj-2", "XLNT", { entityType: "project" });
 		seedEntity("e-concept-1", "Muse Pipeline", { entityType: "concept" });
 
-		const projectsOnly = await listKnowledgeEntities(getDbAccessor(), {
-			agentId: "default",
+		const projectsOnly = await graphRead(scope, {
+			op: "entities",
 			type: "project",
 			limit: 10,
 			offset: 0,
 		});
 		expect(projectsOnly.map((r) => r.entity.id).sort()).toEqual(["e-proj-1", "e-proj-2"]);
 
-		const museMatches = await listKnowledgeEntities(getDbAccessor(), {
-			agentId: "default",
+		const museMatches = await graphRead(scope, {
+			op: "entities",
 			query: "muse",
 			limit: 10,
 			offset: 0,
@@ -347,8 +357,8 @@ describe("listKnowledgeEntities (issue #515)", () => {
 
 		seedEntity("literal", "a_b");
 		seedEntity("near", "aXb");
-		const literal = await listKnowledgeEntities(getDbAccessor(), {
-			agentId: "default",
+		const literal = await graphRead(scope, {
+			op: "entities",
 			query: "a_b",
 			limit: 10,
 			offset: 0,
@@ -363,11 +373,58 @@ describe("listKnowledgeEntities (issue #515)", () => {
 		seedEntity("e-main", "Main-scoped", { agentId: "main" });
 		seedEntity("e-def", "Default-scoped", { agentId: "default" });
 
-		const mainScope = await listKnowledgeEntities(getDbAccessor(), { agentId: "main", limit: 10, offset: 0 });
-		const defaultScope = await listKnowledgeEntities(getDbAccessor(), { agentId: "default", limit: 10, offset: 0 });
+		const mainScope = await graphRead(owned("main"), { op: "entities", limit: 10, offset: 0 });
+		const defaultScope = await graphRead(scope, { op: "entities", limit: 10, offset: 0 });
 
 		expect(mainScope.map((r) => r.entity.id)).toEqual(["e-main"]);
 		expect(defaultScope.map((r) => r.entity.id)).toEqual(["e-def"]);
+	});
+
+	test("an organization-wide read does not depend on the default agent", async () => {
+		dbPath = makeDbPath();
+		await initTestDbAccessor(dbPath);
+		seedAgent("company", "isolated");
+		seedEntity("e-company", "Company", { agentId: "company" });
+		seedEntity("e-retired", "Retired");
+		const member = memberPrincipal("reader");
+		getDbAccessor().withWriteTx((db) => {
+			db.prepare("UPDATE organization SET organization_agent_id = 'company' WHERE id = 1").run();
+			db.prepare("UPDATE agents SET archived_at = '2026-11-25' WHERE id = 'default'").run();
+		});
+		const all = readerScope({ reach: { kind: "all" }, compartments: [], projects: null }, member);
+		const ids = (await graphRead(all, { op: "entities", limit: 50, offset: 0 })).map((item) => item.entity.id);
+		expect(ids).toContain("e-company");
+		expect(ids).not.toContain("e-retired");
+		await expect(
+			graphRead(readerScope({ ...all, reach: { kind: "own", agentId: "default" } }, member), { op: "stats" }),
+		).rejects.toThrow("not_found");
+	});
+
+	test("unscoped workspace totals are refused to a signed-in reader", async () => {
+		dbPath = makeDbPath();
+		await initTestDbAccessor(dbPath);
+		seedEntity("e-one", "One");
+		expect((await graphRead(scope, { op: "workspaceStats", agentId: "default" })).entityCount).toBe(1);
+		const own = { reach: { kind: "own", agentId: "default" }, compartments: [], projects: null } as const;
+		await expect(
+			graphRead(readerScope(own, memberPrincipal("reader")), { op: "workspaceStats", agentId: "default" }),
+		).rejects.toThrow("permission");
+	});
+
+	test("evidence survives a quote that was cut inside a surrogate pair", async () => {
+		dbPath = makeDbPath();
+		await initTestDbAccessor(dbPath);
+		seedEntity("e-cut", "Cut");
+		getDbAccessor().withWriteTx((db) => {
+			db.prepare("UPDATE entities SET proposal_evidence = ? WHERE id = 'e-cut'").run(
+				String.raw`[{"quote":"cut \ud83d"},{"quote":"whole \ud83d\ude00 \\ud83d"}]`,
+			);
+		});
+		const detail = await graphRead(scope, { op: "entity", id: "e-cut" });
+		expect(detail?.entity.proposalEvidence).toEqual([
+			{ quote: "cut \ufffd" },
+			{ quote: String.raw`whole ${"\u{1f600}"} \ud83d` },
+		]);
 	});
 
 	test("entity alias archive is scoped to the owning entity", async () => {
@@ -395,7 +452,7 @@ describe("listKnowledgeEntities (issue #515)", () => {
 				payload: { entity_id: "e-other", alias_id: aliasId },
 			}),
 		).rejects.toThrow();
-		expect(await listEntityAliases(getDbAccessor(), { agentId: "default", entityId: "e-signet" })).toHaveLength(1);
+		expect(await graphRead(scope, { op: "aliases", entityId: "e-signet", status: "active" })).toHaveLength(1);
 
 		const archived = await applyOntologyOperation(getDbAccessor(), {
 			author: { userId: null, credential: "system" },
@@ -405,7 +462,7 @@ describe("listKnowledgeEntities (issue #515)", () => {
 			payload: { entity_id: "e-signet", alias_id: aliasId },
 		});
 		expect(archived.result?.archived).toBe(true);
-		expect(await listEntityAliases(getDbAccessor(), { agentId: "default", entityId: "e-signet" })).toHaveLength(0);
+		expect(await graphRead(scope, { op: "aliases", entityId: "e-signet", status: "active" })).toHaveLength(0);
 	});
 
 	test("builds a bounded constellation graph without loading every graph row", async () => {
@@ -724,7 +781,7 @@ describe("getKnowledgeEntityDetail (issue #515)", () => {
 		seedDependency("dep-out-2", "e-hub", "e-b");
 		seedDependency("dep-in-1", "e-c", "e-hub");
 
-		const detail = await getKnowledgeEntityDetail(getDbAccessor(), "e-hub", "default");
+		const detail = await graphRead(scope, { op: "entity", id: "e-hub" });
 		expect(detail).not.toBeNull();
 		expect(detail?.outgoingDependencyCount).toBe(2);
 		expect(detail?.incomingDependencyCount).toBe(1);
@@ -788,7 +845,7 @@ describe("getKnowledgeEntityDetail (issue #515)", () => {
 		dbPath = makeDbPath();
 		await initTestDbAccessor(dbPath);
 
-		const detail = await getKnowledgeEntityDetail(getDbAccessor(), "does-not-exist", "default");
+		const detail = await graphRead(scope, { op: "entity", id: "does-not-exist" });
 		expect(detail).toBeNull();
 	});
 
@@ -807,16 +864,15 @@ describe("getKnowledgeEntityDetail (issue #515)", () => {
 			{ operation: "test.long-owner-job", lane: "write", deadlineMs: 10_000 },
 		);
 
-		const accessor = getDbAccessor();
 		const reads = await Promise.allSettled([
-			listKnowledgeEntities(accessor, { agentId: "default", limit: 10, offset: 0 }),
-			getKnowledgeEntityDetail(accessor, "e-hub", "default"),
-			getEntityAspectsWithCounts(accessor, "e-hub", "default"),
-			getEntityDependenciesDetailed(accessor, { entityId: "e-hub", agentId: "default", direction: "both" }),
-			getAttributesForAspectFiltered(accessor, {
+			graphRead(scope, { op: "entities", limit: 10, offset: 0 }),
+			graphRead(scope, { op: "entity", id: "e-hub" }),
+			graphRead(scope, { op: "aspects", entityId: "e-hub" }),
+			graphRead(scope, { op: "links", entityId: "e-hub", direction: "both" }),
+			graphRead(scope, {
+				op: "attributes",
 				entityId: "e-hub",
 				aspectId: "asp-hub",
-				agentId: "default",
 				kind: "attribute",
 				status: "active",
 				limit: 10,
@@ -851,17 +907,17 @@ describe("getKnowledgeStats (issue #515)", () => {
 
 		seedMemory("m1");
 		seedMemory("m2");
-		seedMemory("m3");
+		seedMemory("m3", "main");
 		seedMention("m1", "e-def-1");
 		seedMention("m2", "e-def-1");
 		seedMention("m2", "e-def-2");
 		seedMention("m3", "e-main");
 
-		const defaultStats = await getKnowledgeStats(getDbAccessor(), "default");
+		const defaultStats = await graphRead(scope, { op: "stats" });
 		expect(defaultStats.entityCount).toBe(2);
 		expect(defaultStats.unassignedMemoryCount).toBe(2);
 
-		const mainStats = await getKnowledgeStats(getDbAccessor(), "main");
+		const mainStats = await graphRead(owned("main"), { op: "stats" });
 		expect(mainStats.entityCount).toBe(1);
 		expect(mainStats.unassignedMemoryCount).toBe(1);
 	});
@@ -878,7 +934,7 @@ describe("getKnowledgeStats (issue #515)", () => {
 			db.prepare("UPDATE memories SET is_deleted = 1 WHERE id = ?").run("m1");
 		});
 
-		const stats = await getKnowledgeStats(getDbAccessor(), "default");
+		const stats = await graphRead(scope, { op: "stats" });
 		expect(stats.unassignedMemoryCount).toBe(0);
 	});
 
@@ -903,7 +959,7 @@ describe("getKnowledgeStats (issue #515)", () => {
 			db.prepare("UPDATE entity_aspects SET status = 'archived' WHERE id = ?").run("asp-archived");
 		});
 
-		const stats = await getKnowledgeStats(getDbAccessor(), "default");
+		const stats = await graphRead(scope, { op: "stats" });
 		expect(stats.entityCount).toBe(1);
 		expect(stats.aspectCount).toBe(1);
 		expect(stats.attributeCount).toBe(1);

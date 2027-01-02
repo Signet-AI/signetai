@@ -315,7 +315,7 @@ this response only.
 | `connector` | string | no | Connector name, for example `pi`. |
 | `harness` | string | no | Defaults to `connector`. |
 | `agentId` | string | no | Binds the key to one agent, as `scope.agent` does. A key that names two different agents gets `401`. |
-| `allowedProjects` | string[] | no | The projects a write may name. Recall returns only memories from these projects. Sessions, memories, and documents that name no project are still accepted. |
+| `allowedProjects` | string[] | no | The projects a write may name. Recall returns only memories from these projects, and the knowledge graph reads as empty because its entries name no project. Sessions, memories, and documents that name no project are still accepted. |
 | `expiresAt` | string | no | ISO date-time with `Z` or an offset, such as `2027-01-31T00:00:00Z`. Default: no expiry. |
 
 When `permissions` is omitted, a key with a `connector` or `harness` gets

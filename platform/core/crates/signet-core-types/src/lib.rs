@@ -93,6 +93,21 @@ pub fn write(directory: &Path) -> Result<(), Box<dyn std::error::Error>> {
             .join("\n")
             + "\n",
     )?;
+    let vocabulary = [
+        ("ENTITY_TYPES", "EntityType"),
+        ("ATTRIBUTE_KINDS", "AttributeKind"),
+        ("ATTRIBUTE_STATUSES", "AttributeStatus"),
+        ("CLAIM_TIME_PRECISIONS", "ClaimTimePrecision"),
+        ("ONTOLOGY_ROW_STATUSES", "OntologyRowStatus"),
+        ("DEPENDENCY_TYPES", "DependencyType"),
+    ]
+    .map(|(name, kind)| {
+        format!(
+            "export const {name} = {} as const;\n",
+            output.schemas[kind]["enum"]
+        )
+    });
+    fs::write(directory.join("vocabulary.ts"), vocabulary.concat())?;
     let components = json!({ "schemas": output.schemas });
     let encoded =
         serde_json::to_string_pretty(&components)?.replace("#/$defs/", "#/components/schemas/");

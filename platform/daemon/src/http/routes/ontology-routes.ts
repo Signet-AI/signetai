@@ -5,7 +5,7 @@ import { resolveKnowledgeReadScope } from "./read-scope";
 import type { Context, Hono } from "hono";
 import { requirePermission } from "../../auth";
 import { getDbAccessor } from "../../db/owner/accessor";
-import { listEntityAliases } from "../../ontology/graph/knowledge-graph";
+import { graphRead } from "../../ontology/graph/graph-read";
 import { getInferenceProviderOrNull } from "../../inference/router/llm";
 import { graphWriteCaps, loadMemoryConfig } from "../../config/memory-config";
 import {
@@ -210,20 +210,15 @@ export function registerOntologyRoutes(app: Hono): void {
 		const requestedReadAgent = c.req.query("agent_id") ?? c.req.query("agentId");
 		const readScope = await resolveKnowledgeReadScope(c, requestedReadAgent);
 
-		const scoped = { agentId: readScope.reach.kind === "all" ? "default" : readScope.reach.agentId };
 		const status = c.req.query("status");
 		const parsedStatus = status === "active" || status === "archived" || status === "all" ? status : undefined;
 		if (status && !parsedStatus) return c.json({ error: "status is invalid" }, 400);
 		return c.json({
-			items: await listEntityAliases(
-				getDbAccessor(),
-				{
-					agentId: scoped.agentId,
-					entityId: c.req.param("id"),
-					status: parsedStatus,
-				},
-				readScope,
-			),
+			items: await graphRead(readScope, {
+				op: "aliases",
+				entityId: c.req.param("id"),
+				status: parsedStatus === "all" ? undefined : (parsedStatus ?? "active"),
+			}),
 		});
 	});
 
@@ -248,15 +243,7 @@ export function registerOntologyRoutes(app: Hono): void {
 				},
 			});
 			const readScope = await resolveKnowledgeReadScope(c);
-			const aliases = await listEntityAliases(
-				getDbAccessor(),
-				{
-					agentId: scoped.agentId,
-					entityId: c.req.param("id"),
-					status: "all",
-				},
-				readScope,
-			);
+			const aliases = await graphRead(readScope, { op: "aliases", entityId: c.req.param("id") });
 			const item = aliases.find((row) => row.id === result?.aliasId);
 			return c.json({ item }, 201);
 		} catch (err) {
@@ -287,15 +274,7 @@ export function registerOntologyRoutes(app: Hono): void {
 			return c.json({ error: messageForError(err) }, statusForError(err));
 		}
 		const readScope = await resolveKnowledgeReadScope(c);
-		const aliases = await listEntityAliases(
-			getDbAccessor(),
-			{
-				agentId: scoped.agentId,
-				entityId: c.req.param("id"),
-				status: "all",
-			},
-			readScope,
-		);
+		const aliases = await graphRead(readScope, { op: "aliases", entityId: c.req.param("id") });
 		const item = aliases.find((row) => row.id === c.req.param("aliasId"));
 		return c.json({ item });
 	});
@@ -450,7 +429,6 @@ export function registerOntologyRoutes(app: Hono): void {
 		try {
 			return c.json(
 				await getOntologyClaimEvidence(
-					getDbAccessor(),
 					{
 						agentId: scoped.agentId,
 						entity,
@@ -529,7 +507,6 @@ export function registerOntologyRoutes(app: Hono): void {
 		try {
 			return c.json(
 				await explainOntologyClaim(
-					getDbAccessor(),
 					{
 						agentId: scoped.agentId,
 						entity,
@@ -596,9 +573,7 @@ export function registerOntologyRoutes(app: Hono): void {
 
 		const scoped = { agentId: readScope.reach.kind === "all" ? "default" : readScope.reach.agentId };
 		try {
-			return c.json(
-				await getOntologyLinkEvidence(getDbAccessor(), { agentId: scoped.agentId, id: c.req.param("id") }, readScope),
-			);
+			return c.json(await getOntologyLinkEvidence({ agentId: scoped.agentId, id: c.req.param("id") }, readScope));
 		} catch (err) {
 			return c.json({ error: messageForError(err) }, statusForError(err));
 		}
@@ -620,7 +595,6 @@ export function registerOntologyRoutes(app: Hono): void {
 		if (c.req.query("status") && !status) return c.json({ error: "status is invalid" }, 400);
 		return c.json(
 			await listEpistemicAssertions(
-				getDbAccessor(),
 				{
 					agentId: scoped.agentId,
 					observerId: c.req.query("observer_id"),

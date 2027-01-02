@@ -76,6 +76,7 @@ run(
 		"build",
 		"--metafile=.bundle-inputs/bundle.json",
 		join(core, "binding/index.ts"),
+		join(core, "binding/generated/vocabulary.ts"),
 		"--target=node",
 		"--format=esm",
 		"--external",

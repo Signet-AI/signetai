@@ -25,6 +25,8 @@ pub enum IsolationOperation {
     ContentPublicResponse,
     #[serde(rename = "content.redactPointers")]
     ContentRedactPointers,
+    #[serde(rename = "graph.read")]
+    GraphRead,
     #[serde(rename = "classification.read")]
     ClassificationRead,
     #[serde(rename = "classification.mutate")]
@@ -48,11 +50,12 @@ pub enum IsolationOperation {
 }
 
 impl IsolationOperation {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::ScopeResolveWrite,
         Self::ContentRead,
         Self::ContentPublicResponse,
         Self::ContentRedactPointers,
+        Self::GraphRead,
         Self::ClassificationRead,
         Self::ClassificationMutate,
         Self::ClassificationImport,
@@ -71,6 +74,7 @@ impl IsolationOperation {
             Self::ContentRead => "content.read",
             Self::ContentPublicResponse => "content.publicResponse",
             Self::ContentRedactPointers => "content.redactPointers",
+            Self::GraphRead => "graph.read",
             Self::ClassificationRead => "classification.read",
             Self::ClassificationMutate => "classification.mutate",
             Self::ClassificationImport => "classification.import",
@@ -2992,6 +2996,7 @@ pub enum IsolationRequest {
     ContentRead(ContentReadRequest),
     ContentPublicResponse(ContentPublicResponseRequest),
     ContentRedactPointers(ContentRedactPointersRequest, bool),
+    GraphRead(crate::graph_read::types::GraphReadRequest),
     ClassificationRead(ClassificationReadRequest),
     ClassificationMutate(ClassificationMutateRequest),
     ClassificationImport(ClassificationImportRequest),
@@ -3083,6 +3088,7 @@ impl IsolationRequest {
             IsolationOperation::ContentRedactPointers => {
                 Self::ContentRedactPointers(typed(payload)?, escaped_utf16)
             }
+            IsolationOperation::GraphRead => Self::GraphRead(typed(payload)?),
             IsolationOperation::ClassificationRead => Self::ClassificationRead(typed(payload)?),
             IsolationOperation::ClassificationMutate => Self::ClassificationMutate(typed(payload)?),
             IsolationOperation::ClassificationImport => Self::ClassificationImport(typed(payload)?),
@@ -3122,6 +3128,7 @@ impl IsolationRequest {
             Self::ContentRead(_) => IsolationOperation::ContentRead,
             Self::ContentPublicResponse(_) => IsolationOperation::ContentPublicResponse,
             Self::ContentRedactPointers(..) => IsolationOperation::ContentRedactPointers,
+            Self::GraphRead(_) => IsolationOperation::GraphRead,
             Self::ClassificationRead(_) => IsolationOperation::ClassificationRead,
             Self::ClassificationMutate(_) => IsolationOperation::ClassificationMutate,
             Self::ClassificationImport(_) => IsolationOperation::ClassificationImport,
@@ -3295,6 +3302,7 @@ pub fn execute(tx: &mut Tx<'_>, request: &IsolationRequest) -> Result<serde_json
         IsolationRequest::ContentRedactPointers(request, escaped_utf16) => encode(
             crate::isolation_content::content_redact_pointers(tx, request, *escaped_utf16)?,
         ),
+        IsolationRequest::GraphRead(request) => encode(crate::graph_read::graph_read(tx, request)?),
         IsolationRequest::ClassificationRead(request) => encode(
             crate::isolation_classifications::classification_read(tx, request)?,
         ),

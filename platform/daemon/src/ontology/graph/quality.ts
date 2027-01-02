@@ -176,7 +176,6 @@ export async function getDreamingQualityReport(
 		for (let offset = 0; ; offset += 200) {
 			try {
 				const claimEvidence = await getOntologyClaimEvidence(
-					accessor,
 					{
 						agentId: path.agentId,
 						entity: path.entity,

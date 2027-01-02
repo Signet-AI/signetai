@@ -1,5 +1,5 @@
 import { knowledgeReadDb, type KnowledgeReadDb } from "../graph/hygiene";
-import type { ReadScope } from "../../recall/scope/read-scope";
+import { localAllReadScope, type ReadScope } from "../../recall/scope/read-scope";
 import {
 	ATTRIBUTE_KINDS,
 	ATTRIBUTE_STATUSES,
@@ -9,8 +9,7 @@ import {
 	type EntityAspect,
 	type EntityAttribute,
 } from "@signet/core";
-import type { DbAccessor } from "../../db/owner/accessor";
-import { listEntityAttributesByPath } from "../graph/knowledge-graph";
+import { graphRead } from "../graph/graph-read";
 import {
 	type OntologyEvidenceItem,
 	type OntologyEvidenceRef,
@@ -133,27 +132,22 @@ function attributeEvidenceRefs(attribute: EntityAttribute): OntologyEvidenceRef[
 }
 
 export async function getOntologyClaimEvidence(
-	accessor: DbAccessor,
 	params: GetOntologyClaimEvidenceParams,
 	readScope?: ReadScope,
 ): Promise<OntologyClaimEvidenceResult> {
 	const limit = Math.min(Math.max(params.limit ?? 20, 1), 200);
 	const offset = Math.max(params.offset ?? 0, 0);
-	const result = await listEntityAttributesByPath(
-		accessor,
-		{
-			agentId: params.agentId,
-			entity: params.entity,
-			aspect: params.aspect,
-			group: params.group,
-			claim: params.claim,
-			kind: params.kind,
-			status: params.status,
-			limit,
-			offset,
-		},
-		readScope,
-	);
+	const result = await graphRead(readScope ?? localAllReadScope({ kind: "own", agentId: params.agentId }), {
+		op: "claimAttributes",
+		entity: params.entity,
+		aspect: params.aspect,
+		group: params.group,
+		claim: params.claim,
+		kind: params.kind,
+		status: params.status === "all" ? undefined : (params.status ?? "active"),
+		limit,
+		offset,
+	});
 	if (result === null) throw new OntologyClaimEvidenceError("Claim path not found", 404);
 
 	const items = await (async (db: KnowledgeReadDb) =>

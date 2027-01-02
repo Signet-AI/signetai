@@ -4,16 +4,13 @@ import { afterEach, describe, expect, test, spyOn } from "bun:test";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { DbAccessor, ReadDb } from "../../db/owner/accessor";
 import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
-import {
-	getEntityAspectsByName,
-	getEntityKnowledgeTree,
-	getAttributesForAspectFiltered,
-	listEntityAttributesByPath,
-	listEntityClaims,
-	listEntityGroups,
-} from "./knowledge-graph";
+import { localAllReadScope } from "@signet/core";
+import { Hono } from "hono";
+import { registerKnowledgeRoutes } from "../../http/routes/knowledge-routes";
+import { graphRead } from "./graph-read";
+
+const scope = localAllReadScope({ kind: "own", agentId: "default" });
 
 function makeDbPath(): string {
 	const dir = join(tmpdir(), `signet-kg-nav-${Date.now()}-${Math.random().toString(36).slice(2)}`);
@@ -69,22 +66,6 @@ function seedAttribute(input: {
 	});
 }
 
-function rejectNestedReads(accessor: DbAccessor): DbAccessor {
-	let active = false;
-	return {
-		...accessor,
-		async withReadDbAsync<T>(fn: (db: ReadDb) => Promise<T>): Promise<T> {
-			if (active) throw new Error("nested read connection acquisition");
-			active = true;
-			try {
-				return await accessor.withReadDbAsync(fn);
-			} finally {
-				active = false;
-			}
-		},
-	};
-}
-
 describe("knowledge graph navigation", () => {
 	let dbPath = "";
 
@@ -129,19 +110,19 @@ describe("knowledge graph navigation", () => {
 			content: "Nicholai has no known shellfish allergy.",
 		});
 
-		const aspects = await getEntityAspectsByName(getDbAccessor(), { agentId: "default", entity: "Nicholai" });
+		const aspects = await graphRead(scope, { op: "aspectsByName", entity: "Nicholai" });
 		expect(aspects?.items.map((item) => item.aspect.canonicalName)).toEqual(["food"]);
 
-		const groups = await listEntityGroups(getDbAccessor(), {
-			agentId: "default",
+		const groups = await graphRead(scope, {
+			op: "groups",
 			entity: "Nicholai",
 			aspect: "food",
 		});
 		expect(groups?.items.map((item) => item.groupKey)).toEqual(["restaurants", "dietary_constraints"]);
 		expect(groups?.items[0]?.claimCount).toBe(2);
 
-		const claims = await listEntityClaims(getDbAccessor(), {
-			agentId: "default",
+		const claims = await graphRead(scope, {
+			op: "claims",
 			entity: "Nicholai",
 			aspect: "food",
 			group: "restaurants",
@@ -156,31 +137,31 @@ describe("knowledge graph navigation", () => {
 		expect(claims?.items[0]?.supersededCount).toBe(1);
 		expect(claims?.items[0]?.preview).toBe("Nicholai currently prefers Temaki Den.");
 
-		const active = await listEntityAttributesByPath(getDbAccessor(), {
-			agentId: "default",
+		const active = await graphRead(scope, {
+			op: "claimAttributes",
 			entity: "Nicholai",
 			aspect: "food",
 			group: "restaurants",
 			claim: "favorite_restaurant",
+			status: "active",
 			limit: 10,
 			offset: 0,
 		});
 		expect(active?.items.map((item) => item.content)).toEqual(["Nicholai currently prefers Temaki Den."]);
 
-		const all = await listEntityAttributesByPath(getDbAccessor(), {
-			agentId: "default",
+		const all = await graphRead(scope, {
+			op: "claimAttributes",
 			entity: "Nicholai",
 			aspect: "food",
 			group: "restaurants",
 			claim: "favorite_restaurant",
-			status: "all",
 			limit: 10,
 			offset: 0,
 		});
 		expect(all?.items.map((item) => item.status)).toEqual(["active", "superseded"]);
 	});
 
-	test("holds one read connection while resolving entity aspects by name", async () => {
+	test("resolves entity aspects by name in one owner job", async () => {
 		dbPath = makeDbPath();
 		await initTestDbAccessor(dbPath);
 		seedEntity();
@@ -191,11 +172,12 @@ describe("knowledge graph navigation", () => {
 			content: "Nicholai currently prefers Temaki Den.",
 		});
 
-		const result = await getEntityAspectsByName(rejectNestedReads(getDbAccessor()), {
-			agentId: "default",
-			entity: "Nicholai",
-		});
+		const submit = spyOn(await getDbOwner(), "submit");
+		const result = await graphRead(scope, { op: "aspectsByName", entity: "Nicholai" });
+		const jobs = submit.mock.calls.length;
+		submit.mockRestore();
 		expect(result?.items[0]?.attributeCount).toBe(1);
+		expect(jobs).toBe(1);
 	});
 
 	test("filters claim attributes without broadening to all kinds", async () => {
@@ -217,10 +199,10 @@ describe("knowledge graph navigation", () => {
 			kind: "constraint",
 		});
 
-		const claims = await getAttributesForAspectFiltered(getDbAccessor(), {
+		const claims = await graphRead(scope, {
+			op: "attributes",
 			entityId: "entity-nicholai",
 			aspectId: "aspect-food",
-			agentId: "default",
 			kind: "claim",
 			limit: 10,
 			offset: 0,
@@ -245,14 +227,16 @@ describe("knowledge graph navigation", () => {
 			content: "Nicholai has tried four Korean restaurants.",
 		});
 
-		const tree = await getEntityKnowledgeTree(getDbAccessor(), {
-			agentId: "default",
+		const tree = await graphRead(scope, {
+			op: "tree",
 			entity: "Nicholai",
-			maxAspects: 20,
-			maxGroups: 20,
-			maxClaims: 50,
-			maxTotalClaims: 1_000,
-			depth: 3,
+			limits: {
+				maxAspects: 20,
+				maxGroups: 20,
+				maxClaims: 50,
+				maxTotalClaims: 1_000,
+				depth: 3,
+			},
 		});
 
 		expect(tree?.entity.name).toBe("Nicholai");
@@ -287,22 +271,24 @@ describe("knowledge graph navigation", () => {
 			importance: 0.95,
 		});
 
-		const tree = await getEntityKnowledgeTree(getDbAccessor(), {
-			agentId: "default",
+		const tree = await graphRead(scope, {
+			op: "tree",
 			entity: "Nicholai",
-			maxAspects: 20,
-			maxGroups: 20,
-			maxClaims: 50,
-			maxTotalClaims: 1_000,
-			depth: 3,
+			limits: {
+				maxAspects: 20,
+				maxGroups: 20,
+				maxClaims: 50,
+				maxTotalClaims: 1_000,
+				depth: 3,
+			},
 		});
 		const general = tree?.items[0]?.groups.find((group) => group.groupKey === "general");
 		expect(general?.claims).toHaveLength(1);
 		expect(general?.claims[0]?.attributeCount).toBe(2);
 		expect(general?.claims[0]?.preview).toBe("Higher-priority explicit general-group value");
 
-		const claims = await listEntityClaims(getDbAccessor(), {
-			agentId: "default",
+		const claims = await graphRead(scope, {
+			op: "claims",
 			entity: "Nicholai",
 			aspect: "food",
 			group: "general",
@@ -314,7 +300,7 @@ describe("knowledge graph navigation", () => {
 		expect(claims?.items[0]?.preview).toBe("Higher-priority explicit general-group value");
 	});
 
-	test("loads aspects, groups, and claims in a fixed number of read statements", async () => {
+	test("loads aspects, groups, and claims in one owner job", async () => {
 		dbPath = makeDbPath();
 		await initTestDbAccessor(dbPath);
 		seedEntity();
@@ -325,38 +311,24 @@ describe("knowledge graph navigation", () => {
 		const owner = await getDbOwner();
 		const submit = spyOn(owner, "submit");
 
-		const tree = await getEntityKnowledgeTree(getDbAccessor(), {
-			agentId: "default",
+		const tree = await graphRead(scope, {
+			op: "tree",
 			entity: "Nicholai",
-			maxAspects: 20,
-			maxGroups: 20,
-			maxClaims: 50,
-			maxTotalClaims: 1_000,
-			depth: 3,
+			limits: {
+				maxAspects: 20,
+				maxGroups: 20,
+				maxClaims: 50,
+				maxTotalClaims: 1_000,
+				depth: 3,
+			},
 		});
 
 		expect(tree?.items).toHaveLength(1);
 		expect(tree?.items[0]?.groups).toHaveLength(4);
 		expect(tree?.items.flatMap((item) => item.groups.flatMap((group) => group.claims))).toHaveLength(4);
-		const statements = submit.mock.calls.flatMap(([request]) =>
-			request.kind === "query" ? [request.statement.sql] : [],
-		);
+		const requests = submit.mock.calls.map(([request]) => request.kind);
 		submit.mockRestore();
-		expect(statements.length).toBeLessThanOrEqual(4);
-
-		const groupQuery = statements.find((sql) => sql.includes("claim_stats AS"));
-		if (!groupQuery) throw new Error("Batched tree query was not captured");
-		const plan = await getDbAccessor().withReadDbAsync(
-			(db) =>
-				db
-					.prepare(`EXPLAIN QUERY PLAN ${groupQuery}`)
-					.all("aspect-food", 0, "default", 20, "default", "default", 50, 1_000) as Array<{ detail: string }>,
-		);
-		const scopedAttributeLookups = plan.filter(
-			(row) => row.detail.startsWith("SEARCH ea USING INDEX") && row.detail.includes("aspect_id=?"),
-		);
-		expect(scopedAttributeLookups.length).toBeGreaterThanOrEqual(2);
-		expect(plan.some((row) => row.detail.startsWith("CORRELATED SCALAR SUBQUERY"))).toBe(false);
+		expect(requests).toEqual(["graph_read"]);
 	});
 
 	test("keeps branches represented under the total claims budget and exposes claim pages", async () => {
@@ -368,22 +340,24 @@ describe("knowledge graph navigation", () => {
 		seedAttribute({ id: "attr-diet-a", groupKey: "dietary", claimKey: "allergy", content: "C" });
 		seedAttribute({ id: "attr-diet-b", groupKey: "dietary", claimKey: "avoid_nuts", content: "D" });
 
-		const tree = await getEntityKnowledgeTree(getDbAccessor(), {
-			agentId: "default",
+		const tree = await graphRead(scope, {
+			op: "tree",
 			entity: "Nicholai",
-			maxAspects: 20,
-			maxGroups: 20,
-			maxClaims: 50,
-			maxTotalClaims: 2,
-			depth: 3,
+			limits: {
+				maxAspects: 20,
+				maxGroups: 20,
+				maxClaims: 50,
+				maxTotalClaims: 2,
+				depth: 3,
+			},
 		});
 		const groups = tree?.items[0]?.groups ?? [];
 		expect(groups.map((group) => group.claims.length)).toEqual([1, 1]);
 		expect(groups.every((group) => group.claimsHasMore)).toBe(true);
 
-		const path = { agentId: "default", entity: "Nicholai", aspect: "food", group: "restaurants" };
-		const firstPage = await listEntityClaims(getDbAccessor(), Object.assign({}, path, { limit: 1, offset: 0 }));
-		const secondPage = await listEntityClaims(getDbAccessor(), Object.assign({}, path, { limit: 1, offset: 1 }));
+		const path = { op: "claims", entity: "Nicholai", aspect: "food", group: "restaurants" } as const;
+		const firstPage = await graphRead(scope, Object.assign({}, path, { limit: 1, offset: 0 }));
+		const secondPage = await graphRead(scope, Object.assign({}, path, { limit: 1, offset: 1 }));
 		expect(firstPage?.items).toHaveLength(1);
 		expect(firstPage?.hasMore).toBe(true);
 		expect(secondPage?.items).toHaveLength(1);
@@ -398,22 +372,14 @@ describe("knowledge graph navigation", () => {
 		seedAttribute({ id: "attr-claim-a", groupKey: "restaurants", claimKey: "favorite", content: "A" });
 		seedAttribute({ id: "attr-claim-b", groupKey: "restaurants", claimKey: "visited", content: "B" });
 
-		const firstPage = await listEntityClaims(getDbAccessor(), {
-			agentId: "default",
-			entity: "Nicholai",
-			aspect: "food",
-			group: "restaurants",
-			limit: -5,
-			offset: -1,
-		});
-		const beyondMaximum = await listEntityClaims(getDbAccessor(), {
-			agentId: "default",
-			entity: "Nicholai",
-			aspect: "food",
-			group: "restaurants",
-			limit: 1_000,
-			offset: Number.MAX_SAFE_INTEGER + 1,
-		});
+		const app = new Hono();
+		registerKnowledgeRoutes(app);
+		const page = async (bounds: string) =>
+			await (
+				await app.request(`/api/knowledge/navigation/claims?entity=Nicholai&aspect=food&group=restaurants&${bounds}`)
+			).json();
+		const firstPage = await page("limit=-5&offset=-1");
+		const beyondMaximum = await page("limit=1000&offset=9007199254740992");
 
 		expect(firstPage?.limit).toBe(1);
 		expect(firstPage?.offset).toBe(0);
@@ -434,14 +400,16 @@ describe("knowledge graph navigation", () => {
 			content: "Nicholai currently prefers Temaki Den.",
 		});
 
-		const tree = await getEntityKnowledgeTree(getDbAccessor(), {
-			agentId: "default",
+		const tree = await graphRead(scope, {
+			op: "tree",
 			entity: "Nicholai",
-			maxAspects: 20,
-			maxGroups: 20,
-			maxClaims: 50,
-			maxTotalClaims: 1_000,
-			depth: 2,
+			limits: {
+				maxAspects: 20,
+				maxGroups: 20,
+				maxClaims: 50,
+				maxTotalClaims: 1_000,
+				depth: 2,
+			},
 		});
 
 		expect(tree?.items[0]?.groupCount).toBe(1);

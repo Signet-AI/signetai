@@ -7,5 +7,5 @@
 		"types": ["bun-types"],
 		"allowImportingTsExtensions": true
 	},
-	"include": ["*.ts"]
+	"include": ["*.ts", "generated/*.ts"]
 }

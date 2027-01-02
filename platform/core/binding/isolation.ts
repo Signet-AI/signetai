@@ -6,6 +6,7 @@ export interface IsolationRequests {
 	readonly "content.read": Wire.ContentReadRequest;
 	readonly "content.publicResponse": Wire.ContentPublicResponseRequest;
 	readonly "content.redactPointers": Wire.ContentRedactPointersRequest;
+	readonly "graph.read": Wire.GraphReadRequest;
 	readonly "classification.read": Wire.ClassificationReadRequest;
 	readonly "classification.mutate": Wire.ClassificationMutateRequest;
 	readonly "classification.import": Wire.ClassificationImportRequest;
@@ -23,6 +24,7 @@ export interface IsolationResponses {
 	readonly "content.read": Wire.ContentReadResponse;
 	readonly "content.publicResponse": Wire.ProjectedValue;
 	readonly "content.redactPointers": Wire.RedactedValue;
+	readonly "graph.read": Wire.GraphReadResponse;
 	readonly "classification.read": Wire.ClassificationReadResponse;
 	readonly "classification.mutate": Wire.ClassificationMutateResponse;
 	readonly "classification.import": Wire.ClassificationImportResponse;
