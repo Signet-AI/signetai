@@ -68,11 +68,12 @@ describe("assertion write access", () => {
 		return routes;
 	}
 
-	function keyApp(): Hono {
+	function keyApp(allowedProjects?: readonly string[]): Hono {
 		const { id } = createApiKey(getDbAccessor(), {
 			name: "writer",
 			role: "operator",
 			agentId: "default",
+			allowedProjects,
 		});
 		return legacyApp(`api-key:${id}`);
 	}
@@ -157,6 +158,16 @@ describe("assertion write access", () => {
 		const before = stored();
 		for (const [, path, body] of writes({ link: "restricted", supersede: "restricted", archive: "restricted" }))
 			expect(await post(routes, path, body)).toEqual({ status: 404, body: { error: "assertion was not found" } });
+		expect(stored()).toEqual(before);
+	});
+
+	test("an API key limited to projects cannot write assertions", async () => {
+		const routes = keyApp(["alpha"]);
+		const before = stored();
+		const refused = { status: 403, body: { error: "project_scope_unsupported" } };
+		expect(await post(routes, ASSERTIONS, created)).toEqual(refused);
+		for (const [, path, body] of writes({ link: "linked", supersede: "replaced", archive: "archived" }))
+			expect(await post(routes, path, body)).toEqual(refused);
 		expect(stored()).toEqual(before);
 	});
 });
