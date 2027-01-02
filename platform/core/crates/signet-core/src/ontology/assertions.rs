@@ -12,7 +12,7 @@ use crate::isolation_classifications::{
     DreamingPartition, EvidenceKind, EvidenceRef, SemanticCitationKind, Store,
 };
 use crate::isolation_content::{decode, decode_one};
-use crate::isolation_contract::ReaderInput;
+use crate::isolation_contract::ReadLimits;
 use crate::isolation_scope::ReadScope;
 use crate::memory_heads::evidence::{cited_source, trim};
 use crate::memory_heads::transcript_json;
@@ -20,6 +20,8 @@ use crate::memory_lineage::ACTIVE_PREMISE;
 use crate::read_scope::{ScopeColumns, ScopePredicate, read_scope_sql};
 use crate::{Error, Params, Value};
 use serde::Deserialize;
+
+const ATTENTION: &str = "dreaming_attention";
 
 enum Halt {
     Refused(AssertionRefusal),
@@ -88,11 +90,8 @@ struct Assertions<'a, 'c> {
 }
 
 impl<'a, 'c> Assertions<'a, 'c> {
-    fn open(tx: &'a mut Tx<'c>, permit: &'a Permit, reader: &ReaderInput) -> Step<Self> {
-        let scope = permit.reader_scope(tx, reader)?;
-        if scope.projects().is_some() {
-            return refuse(AssertionRefusalKind::Forbidden, "project_scope_unsupported");
-        }
+    fn open(tx: &'a mut Tx<'c>, permit: &'a Permit, limits: &ReadLimits) -> Step<Self> {
+        let scope = permit.read_scope(tx, limits)?;
         Ok(Self {
             store: Store::new(tx, permit.request_id().unwrap_or_default(), permit.now())?,
             agent: &permit.scope()?.agent_id,
@@ -100,11 +99,23 @@ impl<'a, 'c> Assertions<'a, 'c> {
         })
     }
 
+    fn require_every_project(&self) -> Step<()> {
+        match self.scope.projects() {
+            Some(_) => refuse(AssertionRefusalKind::Forbidden, "project_scope_unsupported"),
+            None => Ok(()),
+        }
+    }
+
     fn readable(&self, alias: &str) -> crate::Result<ScopePredicate> {
-        let columns = ScopeColumns {
+        let mut columns = ScopeColumns {
             visibility: Some(None),
             ..ScopeColumns::default()
         };
+        if alias == ATTENTION {
+            columns.memory = Some(None);
+            columns.session = Some(None);
+            columns.source = Some(None);
+        }
         read_scope_sql(alias, &self.scope, &columns)
     }
 
@@ -127,6 +138,7 @@ impl<'a, 'c> Assertions<'a, 'c> {
     fn subject(&mut self, entity_id: Option<&str>, entity: Option<&str>) -> Step<Labeled> {
         const ENTITY: &str = "SELECT e.id,e.compartment_id FROM entities e WHERE e.id=? AND e.agent_id=? AND COALESCE(e.status,'active')='active'";
         if let Some(id) = given(entity_id) {
+            self.require_every_project()?;
             return match self.labeled(ENTITY, id, &["e"])? {
                 Some(subject) => Ok(subject),
                 None => refuse(AssertionRefusalKind::NotFound, "entity_id was not found"),
@@ -138,6 +150,7 @@ impl<'a, 'c> Assertions<'a, 'c> {
                 "entity or entity_id is required",
             );
         };
+        self.require_every_project()?;
         let readable = self.readable("stored")?;
         let found = match named_entity(entity) {
             Some((matching, named)) => {
@@ -185,6 +198,7 @@ impl<'a, 'c> Assertions<'a, 'c> {
     }
 
     fn current(&mut self, id: &str) -> Step<Current> {
+        self.require_every_project()?;
         let mut args = vec![id.into(), self.agent.into()];
         let mut sql = String::from(
             "SELECT a.*,e.compartment_id AS subject_compartment_id FROM epistemic_assertions a
@@ -242,7 +256,7 @@ impl<'a, 'c> Assertions<'a, 'c> {
         let attention = self.labeled(
             "SELECT dreaming_attention.id,dreaming_attention.compartment_id FROM dreaming_attention WHERE dreaming_attention.id=? AND dreaming_attention.agent_id=?",
             id,
-            &["dreaming_attention"],
+            &[ATTENTION],
         )?;
         Ok(attention.is_some())
     }
@@ -619,7 +633,7 @@ pub(super) fn create(
     input: &CreateAssertion,
 ) -> crate::Result<AssertionOutcome> {
     settled(
-        Assertions::open(tx, permit, &input.reader)
+        Assertions::open(tx, permit, &input.limits)
             .and_then(|mut assertions| assertions.create(&input.assertion, None)),
     )
 }
@@ -630,7 +644,7 @@ pub(super) fn link(
     input: &LinkAssertion,
 ) -> crate::Result<AssertionOutcome> {
     settled(
-        Assertions::open(tx, permit, &input.reader)
+        Assertions::open(tx, permit, &input.limits)
             .and_then(|mut assertions| assertions.link(input)),
     )
 }
@@ -641,7 +655,7 @@ pub(super) fn archive(
     input: &ArchiveAssertion,
 ) -> crate::Result<AssertionOutcome> {
     settled(
-        Assertions::open(tx, permit, &input.reader)
+        Assertions::open(tx, permit, &input.limits)
             .and_then(|mut assertions| assertions.archive(input)),
     )
 }
@@ -652,7 +666,7 @@ pub(super) fn supersede(
     input: &SupersedeAssertion,
 ) -> crate::Result<AssertionOutcome> {
     settled(
-        Assertions::open(tx, permit, &input.reader)
+        Assertions::open(tx, permit, &input.limits)
             .and_then(|mut assertions| assertions.supersede(input)),
     )
 }

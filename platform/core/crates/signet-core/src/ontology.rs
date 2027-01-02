@@ -9,7 +9,7 @@ use crate::domain_contract::{DomainRegistration, domain_registration};
 use crate::executor::Tx;
 use crate::graph_read::types::EpistemicAssertion;
 use crate::isolation_classifications::{DreamingPartition, Store};
-use crate::isolation_contract::{IsolationErrorCode, ReaderInput};
+use crate::isolation_contract::{IsolationErrorCode, ReadLimits};
 use crate::{Error, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -170,7 +170,7 @@ pub struct AssertionDraft {
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateAssertion {
-    pub reader: ReaderInput,
+    pub limits: ReadLimits,
     pub assertion: AssertionDraft,
 }
 
@@ -178,7 +178,7 @@ pub struct CreateAssertion {
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LinkAssertion {
-    pub reader: ReaderInput,
+    pub limits: ReadLimits,
     pub id: String,
     pub attribute_id: String,
 }
@@ -187,7 +187,7 @@ pub struct LinkAssertion {
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ArchiveAssertion {
-    pub reader: ReaderInput,
+    pub limits: ReadLimits,
     pub id: String,
     pub archived_by: String,
     #[cfg_attr(feature = "typegen", ts(optional))]
@@ -198,7 +198,7 @@ pub struct ArchiveAssertion {
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SupersedeAssertion {
-    pub reader: ReaderInput,
+    pub limits: ReadLimits,
     pub id: String,
     pub replacement: AssertionDraft,
 }

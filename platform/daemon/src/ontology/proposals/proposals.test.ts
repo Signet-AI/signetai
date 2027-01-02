@@ -2235,7 +2235,7 @@ describe("ontology proposals", () => {
 		).rejects.toThrow("Extraction produces proposals only; apply them explicitly");
 
 		expect((await listOntologyProposals(getDbAccessor(), { agentId: "ant" })).items).toHaveLength(0);
-		expect((await listAssertions({ agentId: "ant", status: "all" }, own("ant"))).items).toHaveLength(0);
+		expect((await listAssertions({ status: "all" }, own("ant"))).items).toHaveLength(0);
 	});
 
 	it("mechanically extracts conservative proposals from plain transcript text", async () => {

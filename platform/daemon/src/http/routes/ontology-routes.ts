@@ -614,7 +614,6 @@ export function registerOntologyRoutes(app: Hono): void {
 		return c.json(
 			await graphRead(readScope, {
 				op: "assertions",
-				agentId,
 				entity: c.req.query("entity"),
 				entityId: c.req.query("entity_id"),
 				predicate,
@@ -636,7 +635,6 @@ export function registerOntologyRoutes(app: Hono): void {
 		return c.json(
 			await graphRead(readScope, {
 				op: "contradictions",
-				agentId: readScope.reach.kind === "all" ? "default" : readScope.reach.agentId,
 				entity: c.req.query("entity"),
 				entityId: c.req.query("entity_id"),
 				aspectId: c.req.query("aspect_id"),
@@ -652,11 +650,7 @@ export function registerOntologyRoutes(app: Hono): void {
 
 	app.get("/api/ontology/contradictions/:id", async (c) => {
 		const readScope = await resolveKnowledgeReadScope(c, c.req.query("agent_id") ?? c.req.query("agentId"));
-		const contradiction = await graphRead(readScope, {
-			op: "contradiction",
-			agentId: readScope.reach.kind === "all" ? "default" : readScope.reach.agentId,
-			id: c.req.param("id"),
-		});
+		const contradiction = await graphRead(readScope, { op: "contradiction", id: c.req.param("id") });
 		if (contradiction === null) return c.json({ error: "Contradiction not found" }, 404);
 		return c.json(contradiction);
 	});
@@ -669,7 +663,7 @@ export function registerOntologyRoutes(app: Hono): void {
 		} catch (err) {
 			return c.json({ error: messageForError(err) }, statusForError(err));
 		}
-		const assertion = await graphRead(readScope, { op: "assertion", agentId, id: c.req.param("id") });
+		const assertion = await graphRead(readScope, { op: "assertion", id: c.req.param("id") });
 		if (assertion === null) return c.json({ error: "Assertion not found" }, 404);
 		return c.json(assertion);
 	});
@@ -682,9 +676,9 @@ export function registerOntologyRoutes(app: Hono): void {
 			const assertion = assertionDraft(c, body);
 			const readScope = await resolveKnowledgeReadScope(c, scoped.agentId);
 			return c.json(
-				await writeAssertion(readScope, scoped.agentId, (header, reader) => ({
+				await writeAssertion(readScope, scoped.agentId, (header, limits) => ({
 					op: "ontology.createAssertion",
-					payload: { ...header, input: { reader, assertion } },
+					payload: { ...header, input: { limits, assertion } },
 				})),
 				201,
 			);
@@ -702,9 +696,9 @@ export function registerOntologyRoutes(app: Hono): void {
 		try {
 			const readScope = await resolveKnowledgeReadScope(c, scoped.agentId);
 			return c.json(
-				await writeAssertion(readScope, scoped.agentId, (header, reader) => ({
+				await writeAssertion(readScope, scoped.agentId, (header, limits) => ({
 					op: "ontology.linkAssertion",
-					payload: { ...header, input: { reader, id: c.req.param("id"), attributeId } },
+					payload: { ...header, input: { limits, id: c.req.param("id"), attributeId } },
 				})),
 			);
 		} catch (err) {
@@ -720,11 +714,11 @@ export function registerOntologyRoutes(app: Hono): void {
 			const readScope = await resolveKnowledgeReadScope(c, scoped.agentId);
 			const archivedBy = resolveMutationActor(c, readString(body, "actor") ?? "operator").changedBy;
 			return c.json(
-				await writeAssertion(readScope, scoped.agentId, (header, reader) => ({
+				await writeAssertion(readScope, scoped.agentId, (header, limits) => ({
 					op: "ontology.archiveAssertion",
 					payload: {
 						...header,
-						input: { reader, id: c.req.param("id"), archivedBy, reason: readString(body, "reason") },
+						input: { limits, id: c.req.param("id"), archivedBy, reason: readString(body, "reason") },
 					},
 				})),
 			);
@@ -741,9 +735,9 @@ export function registerOntologyRoutes(app: Hono): void {
 			const replacement = assertionDraft(c, body);
 			const readScope = await resolveKnowledgeReadScope(c, scoped.agentId);
 			return c.json(
-				await writeAssertion(readScope, scoped.agentId, (header, reader) => ({
+				await writeAssertion(readScope, scoped.agentId, (header, limits) => ({
 					op: "ontology.supersedeAssertion",
-					payload: { ...header, input: { reader, id: c.req.param("id"), replacement } },
+					payload: { ...header, input: { limits, id: c.req.param("id"), replacement } },
 				})),
 			);
 		} catch (err) {

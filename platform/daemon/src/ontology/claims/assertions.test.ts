@@ -151,11 +151,11 @@ describe("epistemic assertions", () => {
 		expect(assertion.confidence).toBeCloseTo(0.91);
 		expect(assertion.evidence).toEqual([{ quote: "who believes what" }]);
 
-		const list = await listAssertions({ agentId: "ant", speaker: "Nicholai" }, own("ant"));
+		const list = await listAssertions({ speaker: "Nicholai" }, own("ant"));
 		expect(list.items).toHaveLength(1);
 		expect(list.items[0]?.id).toBe(assertion.id);
-		expect((await getAssertion({ agentId: "ant", id: assertion.id }, own("ant")))?.content).toContain("believes what");
-		expect((await listAssertions({ agentId: "dot", status: "all" }, own("dot"))).items).toHaveLength(0);
+		expect((await getAssertion(assertion.id, own("ant")))?.content).toContain("believes what");
+		expect((await listAssertions({ status: "all" }, own("dot"))).items).toHaveLength(0);
 	});
 
 	it("keeps directional beliefs separate by the agent-scoped observer", async () => {
@@ -180,13 +180,13 @@ describe("epistemic assertions", () => {
 
 		expect(ant.observerId).toBe("ant");
 		expect(dot.observerId).toBe("dot");
-		expect((await listAssertions({ agentId: "ant" }, own("ant"))).items).toEqual(
+		expect((await listAssertions({}, own("ant"))).items).toEqual(
 			expect.arrayContaining([expect.objectContaining({ id: ant.id, content: ant.content })]),
 		);
-		expect((await listAssertions({ agentId: "dot" }, own("dot"))).items).toEqual(
+		expect((await listAssertions({}, own("dot"))).items).toEqual(
 			expect.arrayContaining([expect.objectContaining({ id: dot.id, content: dot.content })]),
 		);
-		expect((await listAssertions({ agentId: "ant" }, own("ant"))).items).toHaveLength(1);
+		expect((await listAssertions({}, own("ant"))).items).toHaveLength(1);
 	});
 
 	it("exposes observer-scoped assertion queries through the API", async () => {
@@ -439,7 +439,7 @@ describe("epistemic assertions", () => {
 		});
 
 		expect(next.supersedesAssertionId).toBe(first.id);
-		expect((await getAssertion({ agentId: "ant", id: first.id }, own("ant")))?.status).toBe("superseded");
+		expect((await getAssertion(first.id, own("ant")))?.status).toBe("superseded");
 
 		const archived = await archiveAssertion({
 			agentId: "ant",
@@ -473,7 +473,7 @@ describe("epistemic assertions", () => {
 			}),
 		).rejects.toThrow(OntologyAssertionError);
 
-		expect((await getAssertion({ agentId: "ant", id: first.id }, own("ant")))?.status).toBe("active");
+		expect((await getAssertion(first.id, own("ant")))?.status).toBe("active");
 	});
 
 	it("preserves the old predicate when route supersede omits a replacement predicate", async () => {

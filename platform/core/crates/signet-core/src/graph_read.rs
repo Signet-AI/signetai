@@ -225,18 +225,18 @@ pub fn graph_read(tx: &mut Tx<'_>, request: &GraphReadRequest) -> Result<GraphRe
             &[],
         )?),
         R::Assertions(filter) => O::Assertions(graph.assertions(filter)?),
-        R::Assertion { agent_id, id } => O::Assertion(
+        R::Assertion { id } => O::Assertion(
             graph
-                .assertion_rows("a.id=? AND a.agent_id=?", vec![id.as_str().into(), agent_id.as_str().into()])?
+                .assertion_rows("a.id=?", vec![id.as_str().into()])?
                 .pop(),
         ),
         R::Contradictions(filter) => O::Contradictions(graph.contradictions(filter)?),
-        R::Contradiction { agent_id, id } => O::Contradiction(decode_one(
+        R::Contradiction { id } => O::Contradiction(decode_one(
             &graph.rows(
                 CONTRADICTION,
                 None,
-                " SELECT c.* FROM ontology_contradictions c WHERE c.id=? AND c.agent_id=?",
-                vec![id.as_str().into(), agent_id.as_str().into()],
+                " SELECT c.* FROM ontology_contradictions c WHERE c.id=?",
+                vec![id.as_str().into()],
             )?,
             &[],
         )?),
@@ -270,19 +270,13 @@ fn escape_like(text: &str) -> String {
         .replace('_', "\\_")
 }
 
+#[derive(Default)]
 struct Matching {
     sql: String,
     args: Vec<Value>,
 }
 
 impl Matching {
-    fn new(test: &str, value: &str) -> Self {
-        Self {
-            sql: test.into(),
-            args: vec![value.into()],
-        }
-    }
-
     fn add(&mut self, (clause, value): Filter) {
         self.sql.push_str(&clause);
         self.args.extend(value);
@@ -796,7 +790,7 @@ impl Graph<'_, '_> {
             },
             (entity_id, _) => entity_id,
         };
-        let mut matching = Matching::new("a.agent_id=?", &wanted.agent_id);
+        let mut matching = Matching::default();
         for clause in [
             filter("a.subject_entity_id", entity_id)?,
             filter("a.status", wanted.status)?,
@@ -817,7 +811,7 @@ impl Graph<'_, '_> {
             ASSERTION,
             None,
             &format!(
-                " SELECT COUNT(*) AS count {ASSERTION_ROWS} WHERE {}",
+                " SELECT COUNT(*) AS count {ASSERTION_ROWS} WHERE 1{}",
                 matching.sql
             ),
             matching.args.clone(),
@@ -828,13 +822,13 @@ impl Graph<'_, '_> {
             wanted.offset,
         );
         Ok(EpistemicAssertions {
-            items: self.assertion_rows(&sql, args)?,
+            items: self.assertion_rows(&format!("1{sql}"), args)?,
             count: counted(&count, "count"),
         })
     }
 
     fn contradictions(&mut self, wanted: &ContradictionFilter) -> Result<OntologyContradictions> {
-        let mut matching = Matching::new("c.agent_id=?", &wanted.agent_id);
+        let mut matching = Matching::default();
         for clause in [
             filter("c.status", wanted.status)?,
             filter("c.entity_id", wanted.entity_id.as_deref())?,
@@ -859,7 +853,7 @@ impl Graph<'_, '_> {
             CONTRADICTION,
             None,
             &format!(
-                " SELECT COUNT(*) AS count FROM ontology_contradictions c WHERE {}",
+                " SELECT COUNT(*) AS count FROM ontology_contradictions c WHERE 1{}",
                 matching.sql
             ),
             matching.args.clone(),
@@ -872,7 +866,7 @@ impl Graph<'_, '_> {
         let rows = self.rows(
             CONTRADICTION,
             None,
-            &format!(" SELECT c.* FROM ontology_contradictions c WHERE {sql}"),
+            &format!(" SELECT c.* FROM ontology_contradictions c WHERE 1{sql}"),
             args,
         )?;
         Ok(OntologyContradictions {

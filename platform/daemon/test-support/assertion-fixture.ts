@@ -53,17 +53,17 @@ function draft({ agentId: _agent, readScope: _scope, ...input }: AssertionFixtur
 
 export function createAssertion(input: AssertionFixture): Promise<EpistemicAssertion> {
 	const scope = input.readScope ?? restrictedScope(input.agentId);
-	return writeAssertion(scope, input.agentId, (header, reader) => ({
+	return writeAssertion(scope, input.agentId, (header, limits) => ({
 		op: "ontology.createAssertion",
-		payload: { ...header, input: { reader, assertion: draft(input) } },
+		payload: { ...header, input: { limits, assertion: draft(input) } },
 	}));
 }
 
 export function linkAssertion(input: AssertionTarget & { readonly attributeId: string }): Promise<EpistemicAssertion> {
 	const scope = input.readScope ?? restrictedScope(input.agentId);
-	return writeAssertion(scope, input.agentId, (header, reader) => ({
+	return writeAssertion(scope, input.agentId, (header, limits) => ({
 		op: "ontology.linkAssertion",
-		payload: { ...header, input: { reader, id: input.id, attributeId: input.attributeId } },
+		payload: { ...header, input: { limits, id: input.id, attributeId: input.attributeId } },
 	}));
 }
 
@@ -71,9 +71,9 @@ export function archiveAssertion(
 	input: AssertionTarget & { readonly actor: string; readonly reason?: string },
 ): Promise<EpistemicAssertion> {
 	const scope = input.readScope ?? restrictedScope(input.agentId);
-	return writeAssertion(scope, input.agentId, (header, reader) => ({
+	return writeAssertion(scope, input.agentId, (header, limits) => ({
 		op: "ontology.archiveAssertion",
-		payload: { ...header, input: { reader, id: input.id, archivedBy: input.actor, reason: input.reason } },
+		payload: { ...header, input: { limits, id: input.id, archivedBy: input.actor, reason: input.reason } },
 	}));
 }
 
@@ -82,9 +82,9 @@ export function supersedeAssertion({
 	...replacement
 }: AssertionFixture & { readonly oldAssertionId: string }): Promise<EpistemicAssertion> {
 	const scope = replacement.readScope ?? restrictedScope(replacement.agentId);
-	return writeAssertion(scope, replacement.agentId, (header, reader) => ({
+	return writeAssertion(scope, replacement.agentId, (header, limits) => ({
 		op: "ontology.supersedeAssertion",
-		payload: { ...header, input: { reader, id, replacement: draft(replacement) } },
+		payload: { ...header, input: { limits, id, replacement: draft(replacement) } },
 	}));
 }
 
@@ -103,11 +103,8 @@ export function listAssertions(
 	});
 }
 
-export function getAssertion(
-	target: { readonly agentId: string; readonly id: string },
-	scope: ReadScope,
-): Promise<EpistemicAssertion | null> {
-	return graphRead(scope, { op: "assertion", ...target });
+export function getAssertion(id: string, scope: ReadScope): Promise<EpistemicAssertion | null> {
+	return graphRead(scope, { op: "assertion", id });
 }
 
 export function listContradictions(
@@ -123,9 +120,6 @@ export function listContradictions(
 	});
 }
 
-export function getContradiction(
-	target: { readonly agentId: string; readonly id: string },
-	scope: ReadScope,
-): Promise<OntologyContradiction | null> {
-	return graphRead(scope, { op: "contradiction", ...target });
+export function getContradiction(id: string, scope: ReadScope): Promise<OntologyContradiction | null> {
+	return graphRead(scope, { op: "contradiction", id });
 }

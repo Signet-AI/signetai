@@ -184,10 +184,10 @@ describe("persisted ontology contradictions", () => {
 		});
 		const before = storedStatuses("owner");
 
-		const listed = await listContradictions({ agentId: "owner" }, own("owner"));
+		const listed = await listContradictions({}, own("owner"));
 		const contradiction = listed.items[0];
 		if (!contradiction) throw new Error("expected contradiction fixture");
-		expect((await getContradiction({ agentId: "owner", id: contradiction.id }, own("owner")))?.status).toBe("active");
+		expect((await getContradiction(contradiction.id, own("owner")))?.status).toBe("active");
 		expect(storedStatuses("owner")).toEqual(before);
 	});
 
@@ -309,7 +309,7 @@ describe("persisted ontology contradictions", () => {
 		const result = await setClaim("owner", "Runtime mode is disabled by default.", "source-disabled");
 
 		expect(result.result?.contradictionIds).toEqual([expect.any(String)]);
-		const all = await listContradictions({ agentId: "owner", status: "all" }, own("owner"));
+		const all = await listContradictions({ status: "all" }, own("owner"));
 		expect(all.items).toHaveLength(1);
 		expect(all.items[0]?.status).toBe("resolved");
 		expect([all.items[0]?.leftSourceId, all.items[0]?.rightSourceId]).toEqual(
@@ -321,7 +321,7 @@ describe("persisted ontology contradictions", () => {
 				expect.objectContaining({ source_id: "source-disabled" }),
 			]),
 		);
-		expect((await listContradictions({ agentId: "owner" }, own("owner"))).items).toHaveLength(0);
+		expect((await listContradictions({}, own("owner"))).items).toHaveLength(0);
 	});
 
 	it("records supersede-claim contradiction evidence atomically with replacement", async () => {
@@ -334,13 +334,13 @@ describe("persisted ontology contradictions", () => {
 		);
 
 		expect(result.result?.replacementCreated).toBe(true);
-		const all = await listContradictions({ agentId: "owner", status: "all" }, own("owner"));
+		const all = await listContradictions({ status: "all" }, own("owner"));
 		expect(all.items).toHaveLength(1);
 		expect(all.items[0]?.status).toBe("resolved");
 		expect([all.items[0]?.leftSourceId, all.items[0]?.rightSourceId]).toEqual(
 			expect.arrayContaining(["source-enabled", "source-disabled"]),
 		);
-		expect((await listContradictions({ agentId: "owner" }, own("owner"))).items).toHaveLength(0);
+		expect((await listContradictions({}, own("owner"))).items).toHaveLength(0);
 	});
 
 	it("keeps idempotent and non-contradictory set writes out of the ledger", async () => {
@@ -350,7 +350,7 @@ describe("persisted ontology contradictions", () => {
 		expect(first.result?.contradictionIds).toEqual([]);
 		expect(duplicate.result?.deduped).toBe(true);
 		expect(duplicate.result?.contradictionIds).toEqual([]);
-		expect((await listContradictions({ agentId: "owner", status: "all" }, own("owner"))).items).toHaveLength(0);
+		expect((await listContradictions({ status: "all" }, own("owner"))).items).toHaveLength(0);
 	});
 
 	it("rolls back set-claim mutation when contradiction ledger insertion fails", async () => {
@@ -378,7 +378,7 @@ describe("persisted ontology contradictions", () => {
 					.all("owner", "default_mode") as Array<{ content: string }>,
 		);
 		expect(active).toEqual([{ content: "Runtime mode is enabled by default." }]);
-		expect((await listContradictions({ agentId: "owner", status: "all" }, own("owner"))).items).toHaveLength(0);
+		expect((await listContradictions({ status: "all" }, own("owner"))).items).toHaveLength(0);
 	});
 
 	it("persists one evidence-linked observation for competing active claims", async () => {
@@ -396,7 +396,7 @@ describe("persisted ontology contradictions", () => {
 		const right = await addClaim("owner", "Runtime mode is disabled by default.", "source-disabled", "unverified");
 		await addClaim("other", "Runtime mode is enabled by default.", "other-enabled");
 
-		const active = await listContradictions({ agentId: "owner" }, own("owner"));
+		const active = await listContradictions({}, own("owner"));
 		expect(active.count).toBe(1);
 		expect(active.items).toHaveLength(1);
 		const contradiction = active.items[0];
@@ -435,11 +435,11 @@ describe("persisted ontology contradictions", () => {
 			expect.arrayContaining([contradiction.leftAttributeId, contradiction.rightAttributeId]),
 		);
 
-		const other = await listContradictions({ agentId: "other" }, own("other"));
+		const other = await listContradictions({}, own("other"));
 		expect(other.items).toHaveLength(0);
 		const duplicate = await addClaim("owner", "Runtime mode is disabled by default.", "source-disabled");
 		expect(duplicate.result?.deduped).toBe(true);
-		expect((await listContradictions({ agentId: "owner" }, own("owner"))).count).toBe(1);
+		expect((await listContradictions({}, own("owner"))).count).toBe(1);
 	});
 
 	it("resolves source removal while retaining snapshots and provenance", async () => {
@@ -462,7 +462,7 @@ describe("persisted ontology contradictions", () => {
 		expect(stored.flatMap((row) => [row.left_source_id, row.right_source_id])).toEqual(
 			expect.arrayContaining(["source-enabled", "source-disabled"]),
 		);
-		expect((await listContradictions({ agentId: "owner" }, own("owner"))).items).toHaveLength(0);
+		expect((await listContradictions({}, own("owner"))).items).toHaveLength(0);
 	});
 
 	it("keeps current-claim governance separate from contradiction state", async () => {
@@ -484,7 +484,7 @@ describe("persisted ontology contradictions", () => {
 		});
 		await addClaim("owner", "Runtime mode is disabled by default.", "source-disabled");
 
-		const activeBeforeSet = await listContradictions({ agentId: "owner" }, own("owner"));
+		const activeBeforeSet = await listContradictions({}, own("owner"));
 		expect(activeBeforeSet.items).toHaveLength(1);
 		await applyOntologyOperation(getDbAccessor(), {
 			author: { userId: null, credential: "system" },
@@ -503,7 +503,7 @@ describe("persisted ontology contradictions", () => {
 			sourceId: "source-automatic",
 		});
 
-		const all = await listContradictions({ agentId: "owner", status: "all" }, own("owner"));
+		const all = await listContradictions({ status: "all" }, own("owner"));
 		expect(all.items).toHaveLength(1);
 		expect(all.items[0]?.status).toBe("resolved");
 		const activeClaims = getDbAccessor().withReadDb(
@@ -522,7 +522,7 @@ describe("persisted ontology contradictions", () => {
 	it("exposes scoped contradiction reads through the recall-authorized route", async () => {
 		await addClaim("owner", "Runtime mode is enabled by default.", "source-enabled");
 		await addClaim("owner", "Runtime mode is disabled by default.", "source-disabled");
-		const contradiction = (await listContradictions({ agentId: "owner" }, own("owner"))).items[0];
+		const contradiction = (await listContradictions({}, own("owner"))).items[0];
 		if (!contradiction) throw new Error("expected contradiction fixture");
 
 		const app = new Hono();

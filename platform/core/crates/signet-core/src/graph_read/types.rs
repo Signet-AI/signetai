@@ -97,12 +97,10 @@ pub enum GraphRead {
     },
     Assertions(AssertionFilter),
     Assertion {
-        agent_id: String,
         id: String,
     },
     Contradictions(ContradictionFilter),
     Contradiction {
-        agent_id: String,
         id: String,
     },
     Stats,
@@ -600,7 +598,6 @@ pub struct KnowledgeStats {
 #[cfg_attr(feature = "typegen", ts(optional_fields))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AssertionFilter {
-    pub agent_id: String,
     pub entity: Option<String>,
     pub entity_id: Option<String>,
     pub predicate: Option<EpistemicAssertionPredicate>,
@@ -618,7 +615,6 @@ pub struct AssertionFilter {
 #[cfg_attr(feature = "typegen", ts(optional_fields))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ContradictionFilter {
-    pub agent_id: String,
     pub entity: Option<String>,
     pub entity_id: Option<String>,
     pub aspect_id: Option<String>,

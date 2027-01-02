@@ -10,10 +10,11 @@ use crate::isolation_authorization::{
     require_principal_in_tx, require_project,
 };
 use crate::isolation_contract::{
-    IsolationErrorCode, IsolationPermission, IsolationPrincipal, ReaderInput, RequestedReach,
+    IsolationErrorCode, IsolationPermission, IsolationPrincipal, ReadLimits, RequestedReach,
 };
 use crate::isolation_scope::{
-    Compartments, ReadScope, reached_scope_in_tx, require_reach, resolve_scope_in_tx,
+    Compartments, ReadScope, limited_scope_in_tx, reached_scope_in_tx, require_reach,
+    resolve_scope_in_tx,
 };
 use crate::{Error, Params, Result, Rows, Value};
 use std::cell::RefCell;
@@ -115,27 +116,24 @@ impl Permit<'_> {
             .borrow_mut()
             .take_if(|row| row.first("id").and_then(Value::as_str) == Some(id))
     }
-    pub(crate) fn reader_scope(&self, tx: &mut Tx<'_>, reader: &ReaderInput) -> Result<ReadScope> {
+    pub(crate) fn read_scope(&self, tx: &mut Tx<'_>, limits: &ReadLimits) -> Result<ReadScope> {
         let scope = self.scope()?;
         let authority = self.principal().ok_or(Error::AuthorityChanged)?;
-        let asking = require_principal_in_tx(tx, &reader.principal, Some(self.now()))?;
-        let same_agent = match &reader.requested_reach {
+        let same_agent = match &limits.requested_reach {
             RequestedReach::All => authority.bound_agent_id().is_none(),
             RequestedReach::Own { agent_id }
             | RequestedReach::Shared { agent_id }
             | RequestedReach::Group { agent_id, .. } => *agent_id == scope.agent_id,
         };
         if !same_agent
-            || authority.kind() != asking.kind()
-            || authority.credential() != asking.credential()
-            || authority.user_id() != asking.user_id()
             || scope.project.is_some()
             || scope.compartment_id.is_some()
             || scope.session_key.is_some()
         {
             return Err(Error::AuthorityChanged);
         }
-        resolve_scope_in_tx(tx, authority, reader)
+        require_reach(tx, authority, &limits.requested_reach)?;
+        limited_scope_in_tx(tx, authority, limits)
     }
     pub fn target(&self) -> &DomainTarget {
         &self.target

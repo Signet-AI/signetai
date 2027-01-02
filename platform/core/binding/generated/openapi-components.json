@@ -663,8 +663,8 @@
         "id": {
           "type": "string"
         },
-        "reader": {
-          "$ref": "#/components/schemas/ReaderInput"
+        "limits": {
+          "$ref": "#/components/schemas/ReadLimits"
         },
         "reason": {
           "type": [
@@ -674,7 +674,7 @@
         }
       },
       "required": [
-        "reader",
+        "limits",
         "id",
         "archivedBy"
       ],
@@ -816,9 +816,6 @@
     "AssertionFilter": {
       "additionalProperties": false,
       "properties": {
-        "agentId": {
-          "type": "string"
-        },
         "entity": {
           "type": [
             "string",
@@ -886,7 +883,6 @@
         }
       },
       "required": [
-        "agentId",
         "limit",
         "offset"
       ],
@@ -7313,9 +7309,6 @@
     "ContradictionFilter": {
       "additionalProperties": false,
       "properties": {
-        "agentId": {
-          "type": "string"
-        },
         "aspectId": {
           "type": [
             "string",
@@ -7373,7 +7366,6 @@
         }
       },
       "required": [
-        "agentId",
         "limit",
         "offset"
       ],
@@ -7436,12 +7428,12 @@
         "assertion": {
           "$ref": "#/components/schemas/AssertionDraft"
         },
-        "reader": {
-          "$ref": "#/components/schemas/ReaderInput"
+        "limits": {
+          "$ref": "#/components/schemas/ReadLimits"
         }
       },
       "required": [
-        "reader",
+        "limits",
         "assertion"
       ],
       "title": "CreateAssertion",
@@ -13467,9 +13459,6 @@
         {
           "additionalProperties": false,
           "properties": {
-            "agentId": {
-              "type": "string"
-            },
             "entity": {
               "type": [
                 "string",
@@ -13542,7 +13531,6 @@
           },
           "required": [
             "op",
-            "agentId",
             "limit",
             "offset"
           ],
@@ -13551,9 +13539,6 @@
         {
           "additionalProperties": false,
           "properties": {
-            "agentId": {
-              "type": "string"
-            },
             "id": {
               "type": "string"
             },
@@ -13564,7 +13549,6 @@
           },
           "required": [
             "op",
-            "agentId",
             "id"
           ],
           "type": "object"
@@ -13572,9 +13556,6 @@
         {
           "additionalProperties": false,
           "properties": {
-            "agentId": {
-              "type": "string"
-            },
             "aspectId": {
               "type": [
                 "string",
@@ -13637,7 +13618,6 @@
           },
           "required": [
             "op",
-            "agentId",
             "limit",
             "offset"
           ],
@@ -13646,9 +13626,6 @@
         {
           "additionalProperties": false,
           "properties": {
-            "agentId": {
-              "type": "string"
-            },
             "id": {
               "type": "string"
             },
@@ -13659,7 +13636,6 @@
           },
           "required": [
             "op",
-            "agentId",
             "id"
           ],
           "type": "object"
@@ -17078,12 +17054,12 @@
         "id": {
           "type": "string"
         },
-        "reader": {
-          "$ref": "#/components/schemas/ReaderInput"
+        "limits": {
+          "$ref": "#/components/schemas/ReadLimits"
         }
       },
       "required": [
-        "reader",
+        "limits",
         "id",
         "attributeId"
       ],
@@ -22363,6 +22339,38 @@
       "title": "ReadAgentPurgePayload",
       "type": "object"
     },
+    "ReadLimits": {
+      "additionalProperties": false,
+      "properties": {
+        "projects": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "requestedReach": {
+          "$ref": "#/components/schemas/RequestedReach"
+        },
+        "restrictions": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/ReadRestrictions"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "requestedReach"
+      ],
+      "title": "ReadLimits",
+      "type": "object"
+    },
     "ReadMemoryHeadPayload": {
       "additionalProperties": false,
       "properties": {
@@ -26223,15 +26231,15 @@
         "id": {
           "type": "string"
         },
-        "reader": {
-          "$ref": "#/components/schemas/ReaderInput"
+        "limits": {
+          "$ref": "#/components/schemas/ReadLimits"
         },
         "replacement": {
           "$ref": "#/components/schemas/AssertionDraft"
         }
       },
       "required": [
-        "reader",
+        "limits",
         "id",
         "replacement"
       ],

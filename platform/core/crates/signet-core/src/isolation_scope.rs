@@ -5,8 +5,8 @@ use crate::isolation_authorization::{
     Authority, AuthorityKind, denied, require_principal_in_tx, rows, table_exists, text, texts,
 };
 use crate::isolation_contract::{
-    IsolationErrorCode, ReaderInput, RequestedReach, ScopeFingerprint, ScopeFingerprintAgent,
-    ScopeFingerprintMaterial, ScopeFingerprintPrincipal,
+    IsolationErrorCode, ReadLimits, ReaderInput, RequestedReach, ScopeFingerprint,
+    ScopeFingerprintAgent, ScopeFingerprintMaterial, ScopeFingerprintPrincipal,
 };
 use crate::maintenance_contract::{MaintenancePrincipal, MaintenanceScope};
 use crate::{Error, Result, Value};
@@ -435,7 +435,23 @@ pub(crate) fn reached_scope_in_tx(
     authority: &Authority,
     reader: &ReaderInput,
 ) -> Result<ReadScope> {
-    let projects = match (&reader.projects, authority.allowed_projects()) {
+    let limits = ReadLimits {
+        requested_reach: reader.requested_reach.clone(),
+        projects: reader.projects.clone(),
+        restrictions: reader.restrictions.clone(),
+    };
+    Ok(ReadScope {
+        session_key: reader.session_key.clone(),
+        ..limited_scope_in_tx(tx, authority, &limits)?
+    })
+}
+
+pub(crate) fn limited_scope_in_tx(
+    tx: &mut Tx<'_>,
+    authority: &Authority,
+    limits: &ReadLimits,
+) -> Result<ReadScope> {
+    let projects = match (&limits.projects, authority.allowed_projects()) {
         (None, allowed) => allowed.map(<[String]>::to_vec),
         (Some(requested), None) => Some(requested.clone()),
         (Some(requested), Some(allowed)) => {
@@ -451,7 +467,7 @@ pub(crate) fn reached_scope_in_tx(
         (AuthorityKind::Legacy, _) => Some(format!("unauthenticated:{}", authority.credential())),
         _ => None,
     };
-    let compartments = match &reader.restrictions {
+    let compartments = match &limits.restrictions {
         Some(restrictions) => {
             if restrictions.compartments.iter().any(|c| *c < 1) {
                 return Err(Error::Invalid("Invalid compartment".into()));
@@ -461,13 +477,13 @@ pub(crate) fn reached_scope_in_tx(
         None => compartments,
     };
     Ok(ReadScope {
-        reach: reader.requested_reach.clone(),
+        reach: limits.requested_reach.clone(),
         compartments,
         projects,
         in_flight_user_id,
         organization_mode: authority.organization_mode()
             || authority.kind() == AuthorityKind::HostOperator,
-        session_key: reader.session_key.clone(),
+        session_key: None,
     })
 }
 

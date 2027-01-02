@@ -1,0 +1,181 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+	type AssertionDraft,
+	type AssertionOutcome,
+	type DomainCommand,
+	type DomainWriteHeader,
+	type IsolationPrincipal,
+	type ReadLimits,
+	domainCall,
+	open,
+} from "@signet/core-binding";
+
+const now = "2026-12-28T00:00:00.000Z";
+const options = { now, networkFilesystem: false, lock: "external" } as const;
+const limits: ReadLimits = { requestedReach: { kind: "own", agentId: "writer" }, projects: null };
+const draft: AssertionDraft = {
+	entityId: "subject",
+	predicate: "claims",
+	content: "The port is open.",
+	evidence: '[{"quote":"open"}]',
+	createdBy: "test",
+};
+
+type AssertionCommand = Extract<DomainCommand, { op: `ontology.${string}` }>;
+type Write = (header: DomainWriteHeader, text: string) => AssertionCommand;
+
+const writes: readonly (readonly [string, Write])[] = [
+	[
+		"create",
+		(header, text) => ({
+			op: "ontology.createAssertion",
+			payload: { ...header, input: { limits, assertion: { ...draft, content: text } } },
+		}),
+	],
+	[
+		"link",
+		(header, text) => ({
+			op: "ontology.linkAssertion",
+			payload: {
+				...header,
+				input: { limits, id: "stored", attributeId: text === "changed" ? "other-claim" : "claim" },
+			},
+		}),
+	],
+	[
+		"archive",
+		(header, text) => ({
+			op: "ontology.archiveAssertion",
+			payload: { ...header, input: { limits, id: "stored", archivedBy: "test", reason: text } },
+		}),
+	],
+	[
+		"supersede",
+		(header, text) => ({
+			op: "ontology.supersedeAssertion",
+			payload: { ...header, input: { limits, id: "stored", replacement: { ...draft, content: text } } },
+		}),
+	],
+];
+
+function header(
+	requestId: string,
+	agentId = "writer",
+	at = now,
+	principal: IsolationPrincipal = { kind: "local" },
+): DomainWriteHeader {
+	return {
+		requestId,
+		now: at,
+		deadlineMs: 5000,
+		actor: { kind: "principal", principal },
+		target: { kind: "agent", scope: { agentId, project: null, compartmentId: null, sessionKey: null } },
+	};
+}
+
+describe("assertion writes", () => {
+	const directory = mkdtempSync(join(tmpdir(), "core-assertions-"));
+	const template = join(directory, "template.db");
+	let copies = 0;
+
+	beforeAll(() => {
+		const handle = open(template, options);
+		handle.connection().exec(
+			`INSERT INTO agents(id,name,created_at,updated_at) VALUES('writer','writer','${now}','${now}'),('other','other','${now}','${now}');
+			INSERT INTO entities(id,name,canonical_name,entity_type,agent_id,created_at,updated_at) VALUES('subject','Port','port','system','writer','${now}','${now}');
+			INSERT INTO entity_aspects(id,entity_id,agent_id,name,canonical_name,created_at,updated_at) VALUES('aspect','subject','writer','state','state','${now}','${now}');
+			INSERT INTO entity_attributes(id,aspect_id,agent_id,kind,content,normalized_content,status,claim_key,created_at,updated_at) VALUES
+				('claim','aspect','writer','attribute','open','open','active','port','${now}','${now}'),('other-claim','aspect','writer','attribute','shut','shut','active','door','${now}','${now}');
+			INSERT INTO epistemic_assertions(id,agent_id,subject_entity_id,predicate,content,normalized_content,asserted_at,created_by,created_at,updated_at)
+				VALUES('stored','writer','subject','believes','It is open.','it is open.','${now}','test','${now}','${now}')`,
+		);
+		handle.close();
+	});
+	afterAll(() => rmSync(directory, { recursive: true, force: true }));
+
+	function workspace(): string {
+		const path = join(directory, `${copies++}.db`);
+		copyFileSync(template, path);
+		return path;
+	}
+
+	function rows(handle: ReturnType<typeof open>) {
+		const db = handle.connection();
+		return {
+			assertions: db.prepare("SELECT * FROM epistemic_assertions ORDER BY id").all(),
+			citations: db.prepare("SELECT * FROM evidence_citations ORDER BY rowid").all(),
+		};
+	}
+
+	const run = (handle: ReturnType<typeof open>, command: AssertionCommand): AssertionOutcome =>
+		domainCall(handle, command.op, command.payload);
+
+	test.each(writes)("%s answers a replay from its receipt and refuses another payload", (_name, write) => {
+		const handle = open(workspace(), options);
+		const first = run(handle, write(header("once"), "first"));
+		expect(first.status).toBe("saved");
+		const stored = rows(handle);
+		expect(run(handle, write(header("once", "writer", "2026-12-28T00:05:00.000Z"), "first"))).toEqual(first);
+		expect(() => run(handle, write(header("once"), "changed"))).toThrow(
+			expect.objectContaining({ code: "REQUEST_ID_CONFLICT" }),
+		);
+		expect(rows(handle)).toEqual(stored);
+		handle.close();
+	});
+
+	test.each(writes)("%s survives an owner killed between commit and reply", async (_name, write) => {
+		const path = workspace();
+		const command = write(header("crash"), "first");
+		const child = Bun.spawn(
+			[process.execPath, join(import.meta.dir, "fixtures", "killed-domain-write.ts"), path, JSON.stringify(command)],
+			{ stdout: "pipe", stderr: "inherit" },
+		);
+		expect(await new Response(child.stdout).text()).toBe("");
+		await child.exited;
+		expect(child.signalCode).toBe("SIGKILL");
+		const handle = open(path, options);
+		const stored = rows(handle);
+		const outcome = run(handle, command);
+		if (outcome.status !== "saved") throw new Error(outcome.value.message);
+		expect(stored.assertions).toContainEqual(expect.objectContaining({ id: outcome.value.id }));
+		expect(rows(handle)).toEqual(stored);
+		handle.close();
+	});
+
+	test.each(writes)("%s is refused under an old owner epoch", (_name, write) => {
+		const path = workspace();
+		const old = open(path, options);
+		const current = open(path, options);
+		const stored = rows(current);
+		expect(() => run(old, write(header("late"), "first"))).toThrow(expect.objectContaining({ code: "STALE_EPOCH" }));
+		expect(rows(current)).toEqual(stored);
+		old.close();
+		current.close();
+	});
+
+	test.each(writes)("%s refuses a missing, mismatched or foreign agent", (_name, write) => {
+		const handle = open(workspace(), options);
+		const stored = rows(handle);
+		const token: IsolationPrincipal = {
+			kind: "legacy",
+			credential: { kind: "token", id: "peer" },
+			role: "operator",
+			permissions: ["modify"],
+			boundAgentId: "other",
+			allowedProjects: null,
+		};
+		for (const [id, agentId, principal, code] of [
+			["missing", "", undefined, "INVALID_REQUEST"],
+			["mismatched", "other", undefined, "AUTHORITY_CHANGED"],
+			["foreign", "writer", token, "agent_binding_conflict"],
+		] as const)
+			expect(() => run(handle, write(header(id, agentId, now, principal), "first"))).toThrow(
+				expect.objectContaining({ code }),
+			);
+		expect(rows(handle)).toEqual(stored);
+		handle.close();
+	});
+});

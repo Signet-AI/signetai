@@ -4,7 +4,7 @@ import type {
 	DomainCommand,
 	DomainWriteHeader,
 	EpistemicAssertion,
-	ReaderInput,
+	ReadLimits,
 } from "@signet/core-binding";
 import { isAgentWriteFenced } from "../../agents/identity/removal";
 import { DbOwnerError } from "../../db/owner/errors";
@@ -52,19 +52,18 @@ export function assertedAtInstant(value: string | undefined): string | undefined
 export async function writeAssertion(
 	scope: ReadScope,
 	agentId: string,
-	make: (header: DomainWriteHeader, reader: ReaderInput) => AssertionCommand,
-	requestId: string = randomUUID(),
+	make: (header: DomainWriteHeader, limits: ReadLimits) => AssertionCommand,
 ): Promise<EpistemicAssertion> {
-	const reader = scopeReader(scope);
+	const { principal, requestedReach, projects, restrictions } = scopeReader(scope);
 	const command = make(
 		{
-			requestId,
+			requestId: randomUUID(),
 			now: new Date().toISOString(),
 			deadlineMs: DEADLINE_MS,
-			actor: { kind: "principal", principal: reader.principal },
+			actor: { kind: "principal", principal },
 			target: { kind: "agent", scope: { agentId, project: null, compartmentId: null, sessionKey: null } },
 		},
-		reader,
+		{ requestedReach, projects, restrictions },
 	);
 	const owner = await getDbOwner();
 	try {
