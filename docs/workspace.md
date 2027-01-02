@@ -32,6 +32,16 @@ Why: a failed secret migration locks users out of credentials that Signet cannot
 
 Owner: `platform/core/src/secrets.ts`.
 
+## A move commits by selecting the new path
+
+The CLI moves a workspace offline and holds its startup and database locks until the new path is selected. It builds the copy in `<name>.signet-move-<id>/workspace` beside the destination, renames that directory to the destination, then selects it. The rename of `workspace.json` is the commit. The destination is untouched, or a complete workspace, and nothing in it is ever removed.
+
+Why: the old workspace must stay complete and selected after a stop at any point. A copy built in place leaves Signet to guess later which files at the destination are its own, and a wrong guess deletes memories.
+
+Traps: a rename cannot replace a mount point, so that is refused before the copy. A read-only directory cannot be renamed into another parent, so the source mode is applied after the rename. A later run removes a staging directory only if its `source` file names this workspace, its startup lock is free, and its database has no `.core.lock`; opening the database creates that file, and the copy never contains one. Two workspaces must not share state that Signet writes, so external state directories are copied and their overrides dropped; a missing one is refused, because its disk may not be mounted. The keyring account of the secret key is derived from the path, so the copied store is encrypted for the final path. `storage.snapshot` is capped at 1 GiB; the move uses `VACUUM INTO`.
+
+Owner: `surfaces/cli/src/features/workspace-move.ts`, `carryLocalSecrets` in `platform/core/src/secrets.ts`.
+
 ## A brand-new database migrates in batched transactions
 
 Each migration runs under its own savepoint and records its `schema_migrations` row in the same transaction, so a crash never records a migration whose schema is missing. On a database with no applied migrations, `runMigrations` wraps consecutive migrations in one `BEGIN IMMEDIATE` transaction instead of committing each one, which removes one disk sync per migration from first start. A crash mid-batch rolls the whole batch back to the last commit. A migration marked `foreign_keys_off` ends the batch first, because `PRAGMA foreign_keys` cannot change inside a transaction. A database that already has migrations still commits every pending migration on its own, so a long data migration on a real corpus never holds one write transaction for the whole upgrade.

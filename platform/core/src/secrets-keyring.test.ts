@@ -16,6 +16,7 @@ import {
 	type SecretKeyringState,
 } from "./secrets-keyring";
 import {
+	carryLocalSecrets,
 	getLocalSecretProviderHealth,
 	getLocalSecretValue,
 	hasLocalSecret,
@@ -366,6 +367,31 @@ module.exports.AsyncEntry = class {
 		expect(permissions).toEqual([false]);
 		expect(await readFile(file, "utf8")).toBe(saved);
 		expect(writes).toBe(0);
+	});
+
+	test("a key that changes at the destination is not blamed on the source", async () => {
+		const directory = await mkdtemp(join(tmpdir(), "signet-keyring-carry-"));
+		directories.push(directory);
+		const [from, to, stage] = ["from", "to", "stage"].map((name) => join(directory, name));
+		process.env.SIGNET_PATH = from;
+		const key = (fill: number): SecretKeyringResult => ({
+			state: "found",
+			value: Buffer.alloc(32, fill).toString("base64"),
+		});
+		const destination: SecretKeyringResult[] = [{ state: "locked" }, key(8), key(9)];
+		const answers = [key(7), key(7), ...destination];
+		setSecretKeyringAdapterForTests({
+			platform: "darwin",
+			service: "test",
+			account: "test",
+			get: async () => answers.shift() ?? { state: "missing" },
+			set: async () => ({ state: "unavailable" }),
+		});
+		await putLocalSecret("EXISTING", "fixture-existing");
+		await expect(carryLocalSecrets(from, to, stage, { allowInteraction: true })).rejects.toThrow(
+			`no valid key for ${to}`,
+		);
+		expect(answers).toEqual([]);
 	});
 
 	test("non-macOS locked keyrings never request macOS authorization", async () => {

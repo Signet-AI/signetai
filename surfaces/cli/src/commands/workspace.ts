@@ -8,11 +8,22 @@ import {
 	listWorkspaceCandidates,
 	setWorkspacePath,
 } from "../features/workspace.js";
+import type { WorkspaceMoveStep } from "../features/workspace-move.js";
 import { normalizeWorkspacePath } from "../lib/workspace.js";
 
 interface WorkspaceDeps {
 	readonly signetLogo: () => string;
 }
+
+const STEP_TEXT: Readonly<Record<WorkspaceMoveStep, string>> = {
+	locked: "Preparing the copy...",
+	staged: "Carrying over secrets...",
+	secrets: "Copying files...",
+	files: "Copying the database...",
+	database: "Finishing the copy...",
+	renamed: "Selecting the new workspace...",
+	selected: "Updating settings...",
+};
 
 export function registerWorkspaceCommands(program: Command, deps: WorkspaceDeps): void {
 	const workspaceCmd = program.command("workspace").description("Manage the default Signet workspace location");
@@ -37,10 +48,10 @@ export function registerWorkspaceCommands(program: Command, deps: WorkspaceDeps)
 
 	workspaceCmd
 		.command("set [path]")
-		.description("Set the default Signet workspace path")
-		.option("--force", "Overwrite conflicting files in destination during migration", false)
+		.description("Move the Signet workspace to another path and select it")
+		.option("--use-existing", "Select a workspace that already exists at the path, without copying", false)
 		.option("--no-patch-openclaw", "Do not patch discovered OpenClaw-family configs")
-		.action(async (path: string | undefined, options: { force?: boolean; patchOpenclaw?: boolean }) => {
+		.action(async (path: string | undefined, options: { useExisting?: boolean; patchOpenclaw?: boolean }) => {
 			console.log(deps.signetLogo());
 			const status = getWorkspaceStatus();
 			let spinner: ReturnType<typeof ora> | null = null;
@@ -49,21 +60,41 @@ export function registerWorkspaceCommands(program: Command, deps: WorkspaceDeps)
 				spinner = ora("Updating workspace...").start();
 				const result = await setWorkspacePath(target, {
 					currentPath: status.path,
-					force: options.force === true,
+					useExisting: options.useExisting === true,
 					patchOpenClaw: options.patchOpenclaw !== false,
+					move: {
+						interactive: process.stdin.isTTY === true,
+						onKeyringAuthorization: async () => {
+							spinner?.stop();
+							console.log(chalk.yellow("  The keychain asks for access to the key of your saved secrets."));
+						},
+						onStep: (step) => {
+							if (spinner) spinner.text = STEP_TEXT[step];
+						},
+					},
 				});
-				spinner.succeed("Workspace updated");
+				spinner.succeed(result.migrated ? "Workspace moved" : "Workspace selected");
 				console.log(chalk.dim(`  Previous: ${result.previousPath}`));
-				console.log(chalk.dim(`  Active:   ${result.nextPath}`));
+				console.log(chalk.dim(`  Selected: ${result.nextPath}`));
 				console.log(chalk.dim(`  Config:   ${result.configPath}`));
 				if (result.migrated) {
-					console.log(chalk.dim(`  Migrated: ${result.copiedFiles} copied, ${result.overwrittenFiles} overwritten`));
+					console.log(chalk.dim(`  Copied:   ${result.copiedFiles} files`));
+					if (result.removedUnfinishedCopy)
+						console.log(chalk.dim("  An unfinished copy from an earlier attempt was removed."));
 				}
 				if (options.patchOpenclaw !== false) {
 					console.log(chalk.dim(`  OpenClaw configs patched: ${result.patchedConfigs.length}`));
 				}
-				if (result.changed) {
-					console.log(chalk.dim("  Restart the daemon to apply this workspace to active runtime processes."));
+				for (const note of result.notes) console.log(chalk.yellow(`  Note:     ${note}`));
+				if (result.migrated) {
+					console.log(`\n  The old workspace is still complete at ${result.previousPath}.`);
+					console.log("  Its logs were not copied. Keep them somewhere else if you need them.\n\n  Next:");
+					console.log("  1. signet daemon start");
+					console.log("  2. signet sync, so that connected harnesses use the new path");
+					console.log("  3. Check your memories and secrets");
+					console.log(`  4. Delete ${result.previousPath}`);
+				} else if (result.changed) {
+					console.log("  Nothing was copied. Start the daemon to use this workspace: signet daemon start");
 				}
 				console.log();
 			} catch (err) {

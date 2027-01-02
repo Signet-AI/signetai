@@ -69,11 +69,15 @@ The plugin uses the daemon and credential saved by `signet connect openclaw`.
 
 To turn the plugin off, set `plugins.entries.signet-memory-openclaw.enabled` to `false`.
 
-To move the Signet workspace and update `agents.defaults.workspace` in every OpenClaw config, run:
+To move the Signet workspace to a missing or empty directory and update `agents.defaults.workspace` in the OpenClaw configs that Signet finds and can read, stop the daemon first and start it again afterwards:
 
 ```bash
+signet daemon stop
 signet workspace set <path>
+signet daemon start
 ```
+
+See [Move a workspace](/configuration/workspace-identity/#change-the-saved-workspace) for what is copied.
 
 Add `--no-patch-openclaw` to leave the OpenClaw configs alone.
 

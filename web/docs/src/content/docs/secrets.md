@@ -72,7 +72,7 @@ Secrets are stored in `$SIGNET_WORKSPACE/.secrets/`. Keep this directory and its
 
 To back up your secrets, copy `.secrets/`. If the key is in your keychain, back up that entry too; the secrets can't be decrypted without it.
 
-A keychain entry works only for the workspace path it was made for. Before you move a workspace, back up `.secrets/` and have the secret values ready, because Signet doesn't print them. If Signet can't read the secrets at the new path, remove `.secrets/` there, add your secrets again, and sign in to your AI providers again.
+A keychain entry works only for the workspace path it was made for. [`signet workspace set`](/configuration/workspace-identity/#change-the-saved-workspace) carries your secrets to the new path and makes a keychain entry for it. If you move the directory yourself, Signet can't read the secrets at the new path: remove `.secrets/` there, add your secrets again, and sign in to your AI providers again.
 
 ## Troubleshooting
 

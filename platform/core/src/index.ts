@@ -55,6 +55,7 @@ export type MemoryStore = CoreMemoryStore<Memory, MemoryHistory, MemoryJob>;
 export {
 	__setSecretStoreLockHookForTests,
 	__setSecretStoreWriteHookForTests,
+	carryLocalSecrets,
 	deleteLocalSecret,
 	execWithSecrets,
 	getLocalSecretProviderHealth,

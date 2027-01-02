@@ -42,12 +42,12 @@ function getAgentsDir(): string {
 	return resolveWorkspacePath().path;
 }
 
-function getSecretsDir(): string {
-	return join(getAgentsDir(), ".secrets");
+function getSecretsDir(workspace = getAgentsDir()): string {
+	return join(workspace, ".secrets");
 }
 
-function getSecretsFile(): string {
-	return join(getSecretsDir(), "secrets.enc");
+function getSecretsFile(workspace = getAgentsDir()): string {
+	return join(getSecretsDir(workspace), "secrets.enc");
 }
 
 function getMachineIdFile(): string {
@@ -313,25 +313,28 @@ function clearDegradedWarning(): void {
 		if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
 	}
 }
-async function migrateLegacyStore(store: SecretsStore, legacyKey: Uint8Array, nativeKey: Uint8Array): Promise<void> {
-	const plaintexts = new Map<string, string>();
-	for (const [name, entry] of Object.entries(store.secrets)) {
-		plaintexts.set(name, await decryptWithKey(entry.ciphertext, legacyKey));
-	}
+async function encryptStoreForKeyring(
+	store: SecretsStore,
+	currentKey: Uint8Array,
+	nativeKey: Uint8Array,
+): Promise<SecretsStore> {
 	const migrated: SecretsStore = {
 		version: NATIVE_STORE_VERSION,
 		provider: "native-keyring",
 		secrets: Object.create(null),
 	};
-	for (const [name, plaintext] of plaintexts) {
-		const entry = store.secrets[name];
-		if (!entry) continue;
+	for (const [name, entry] of Object.entries(store.secrets)) {
 		migrated.secrets[name] = {
-			ciphertext: await encryptWithKey(plaintext, nativeKey),
+			ciphertext: await encryptWithKey(await decryptWithKey(entry.ciphertext, currentKey), nativeKey),
 			created: entry.created,
 			updated: entry.updated,
 		};
 	}
+	return migrated;
+}
+
+async function migrateLegacyStore(store: SecretsStore, legacyKey: Uint8Array, nativeKey: Uint8Array): Promise<void> {
+	const migrated = await encryptStoreForKeyring(store, legacyKey, nativeKey);
 	store.version = migrated.version;
 	store.provider = migrated.provider;
 	store.secrets = migrated.secrets;
@@ -339,14 +342,18 @@ async function migrateLegacyStore(store: SecretsStore, legacyKey: Uint8Array, na
 	clearDegradedWarning();
 }
 
-async function resolveMasterKey(
-	store: SecretsStore,
-	options: SecretKeyringAccessOptions & {
-		readonly allowLegacyFallback?: boolean;
-		readonly onKeyringAuthorization?: () => Promise<void>;
-	} = {},
-): Promise<MasterKeyResolution> {
-	const keyring = getSecretKeyring(`${KEYRING_ACCOUNT_SCOPE}:${getAgentsDir()}`);
+interface SecretKeyringAuthorization extends SecretKeyringAccessOptions {
+	readonly onKeyringAuthorization?: () => Promise<void>;
+}
+
+function workspaceKeyring(workspace = getAgentsDir()): SecretKeyringAdapter {
+	return getSecretKeyring(`${KEYRING_ACCOUNT_SCOPE}:${workspace}`);
+}
+
+async function readKeyring(
+	keyring: SecretKeyringAdapter,
+	options: SecretKeyringAuthorization,
+): Promise<SecretKeyringResult> {
 	let result = await keyring.get();
 	if (
 		keyring.platform === "darwin" &&
@@ -370,6 +377,15 @@ async function resolveMasterKey(
 				throw new SecretKeyringError({ state: "corrupt", message: "Master key changed during authorization" });
 		}
 	}
+	return result;
+}
+
+async function resolveMasterKey(
+	store: SecretsStore,
+	options: SecretKeyringAuthorization & { readonly allowLegacyFallback?: boolean } = {},
+): Promise<MasterKeyResolution> {
+	const keyring = workspaceKeyring();
+	const result = await readKeyring(keyring, options);
 	if (options.signal?.aborted) throw new Error("Secret write cancelled");
 	if (store.version === NATIVE_STORE_VERSION || store.provider === "native-keyring") {
 		if (result.state !== "found") throw new SecretKeyringError(result);
@@ -458,8 +474,7 @@ function isSecretStoreTempProcessLive(name: string): boolean {
 	}
 }
 
-function cleanupStaleSecretStoreTemps(): void {
-	const dir = getSecretsDir();
+function cleanupStaleSecretStoreTemps(dir: string): void {
 	let names: string[];
 	try {
 		names = readdirSync(dir);
@@ -475,9 +490,9 @@ function cleanupStaleSecretStoreTemps(): void {
 	}
 }
 
-function loadStore(): SecretsStore {
-	cleanupStaleSecretStoreTemps();
-	const file = getSecretsFile();
+function loadStore(workspace = getAgentsDir()): SecretsStore {
+	cleanupStaleSecretStoreTemps(getSecretsDir(workspace));
+	const file = getSecretsFile(workspace);
 	if (!existsSync(file)) {
 		return { version: 1, secrets: Object.create(null) };
 	}
@@ -496,10 +511,10 @@ export function __setSecretStoreWriteHookForTests(hook: SecretStoreWriteHookForT
 	secretStoreWriteHookForTests = hook;
 }
 
-function saveStore(store: SecretsStore): void {
-	const file = getSecretsFile();
+function saveStore(store: SecretsStore, workspace = getAgentsDir()): void {
+	const file = getSecretsFile(workspace);
 	const tmp = `${file}.tmp-${process.pid}-${randomUUID()}`;
-	mkdirSync(getSecretsDir(), { recursive: true });
+	mkdirSync(getSecretsDir(workspace), { recursive: true });
 
 	let fd: number | null = null;
 	try {
@@ -772,6 +787,43 @@ export async function putLocalSecret(
 	});
 }
 
+async function destinationKey(workspace: string, options: SecretKeyringAuthorization): Promise<Uint8Array> {
+	try {
+		const keyring = workspaceKeyring(workspace);
+		let result = await readKeyring(keyring, options);
+		if (result.state === "missing") {
+			const saved = await keyring.set(randomBytes(32).toString("base64"));
+			if (saved.state !== "found") throw new SecretKeyringError(saved, false);
+			result = await readKeyring(keyring, options);
+		}
+		if (result.state !== "found") throw new SecretKeyringError(result);
+		return decodeKeyringValue(result);
+	} catch (error) {
+		if (!(error instanceof SecretKeyringError) || (error.state !== "missing" && error.state !== "corrupt")) throw error;
+		throw new Error(`The system keyring has no valid key for ${workspace}. Choose another path.`, { cause: error });
+	}
+}
+
+export async function carryLocalSecrets(
+	from: string,
+	to: string,
+	stage: string,
+	options: SecretKeyringAuthorization = {},
+): Promise<void> {
+	if (!existsSync(getSecretsFile(from))) return;
+	const store = loadStore(from);
+	if (Object.keys(store.secrets).length === 0) return;
+	mkdirSync(getSecretsDir(stage), { recursive: true, mode: 0o700 });
+	if (store.version !== NATIVE_STORE_VERSION && store.provider !== "native-keyring") {
+		saveStore(store, stage);
+		return;
+	}
+	const current = await readKeyring(workspaceKeyring(from), options);
+	if (current.state !== "found") throw new SecretKeyringError(current);
+	const currentKey = decodeKeyringValue(current);
+	saveStore(await encryptStoreForKeyring(store, currentKey, await destinationKey(to, options)), stage);
+}
+
 async function readSecretValue(store: SecretsStore, name: string, resolution: MasterKeyResolution): Promise<string> {
 	const localName = parseLocalSecretName(name);
 	const entry = store.secrets[localName];
@@ -904,7 +956,7 @@ export async function getLocalSecretProviderHealth(): Promise<SecretProviderHeal
 			};
 		}
 		if (store.version === NATIVE_STORE_VERSION || store.provider === "native-keyring") {
-			const keyring = getSecretKeyring(`${KEYRING_ACCOUNT_SCOPE}:${getAgentsDir()}`);
+			const keyring = workspaceKeyring();
 			const state = await (keyring.getStatus?.() ?? keyring.get());
 			if (state.state !== "found") return healthForKeyringState(state);
 			if (state.value === undefined) return healthForKeyringState(state);
