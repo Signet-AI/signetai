@@ -37,7 +37,7 @@ fn duplicate_mode(mode: ImportDuplicateMode) -> &'static str {
     }
 }
 
-pub(super) struct ImportCreate<'a> {
+pub(crate) struct ImportCreate<'a> {
     pub job_id: &'a str,
     pub agent_id: &'a str,
     pub schema_id: Option<&'a str>,
@@ -46,7 +46,7 @@ pub(super) struct ImportCreate<'a> {
     pub classification_id: Option<&'a str>,
 }
 
-pub(super) struct ImportIdentity<'a> {
+pub(crate) struct ImportIdentity<'a> {
     pub agent_id: &'a str,
     pub classification_id: Option<&'a str>,
     pub job_id: Option<&'a str>,
@@ -55,7 +55,7 @@ pub(super) struct ImportIdentity<'a> {
     pub legacy_sources: &'a [LegacyImportSource],
 }
 
-pub(super) struct ImportBind<'a> {
+pub(crate) struct ImportBind<'a> {
     pub agent_id: &'a str,
     pub job_id: &'a str,
     pub file_id: &'a str,

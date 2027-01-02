@@ -1,10 +1,9 @@
-import { coreCall, type DomainProgress } from "@signet/core-binding";
+import { coreCall, type DomainProgress, reconcileContradictionsInTx } from "@signet/core-binding";
 import type { SourcePurgeAdmission } from "../../db/owner/protocol";
 import { SOURCE_CHUNK_SOURCE_TYPE } from "@signet/core";
 import { readScopeSql, type ReadScope } from "../../recall/scope/read-scope";
 import type { WriteDb } from "../../db/owner/accessor";
 import { countChanges, syncVecDeleteByEmbeddingIds, tableExists } from "../../db/owner/helpers";
-import { reconcileOntologyContradictionsInTx } from "../../ontology/contradictions/state";
 import { purgeAttributeMemoryProjectionsInTx } from "./semantic-memory-projection";
 import { purgeTranscriptImportSourceInTx, transcriptImportSourceRemains } from "../../transcripts/import/commit";
 
@@ -384,7 +383,7 @@ export function purgeSourceOwnedRowsInTx(db: WriteDb, input: PurgeSourceOwnedRow
 	}
 	if (tableExists(db, "ontology_contradictions")) {
 		if (input.agentId !== undefined) {
-			reconcileOntologyContradictionsInTx(db, { agentId: input.agentId, sourceId });
+			reconcileContradictionsInTx(db, { agentId: input.agentId, affected: { kind: "source", id: sourceId } });
 		} else {
 			const agents = db
 				.prepare(
@@ -392,7 +391,7 @@ export function purgeSourceOwnedRowsInTx(db: WriteDb, input: PurgeSourceOwnedRow
 				)
 				.all(sourceId, sourceId) as Array<{ agent_id: string }>;
 			for (const agent of agents) {
-				reconcileOntologyContradictionsInTx(db, { agentId: agent.agent_id, sourceId });
+				reconcileContradictionsInTx(db, { agentId: agent.agent_id, affected: { kind: "source", id: sourceId } });
 			}
 		}
 	}

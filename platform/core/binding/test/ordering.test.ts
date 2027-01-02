@@ -11,6 +11,7 @@ import type { Context, Fixtures } from "./ordering-domain-fixtures";
 import { headFixtures } from "./ordering-head-fixtures";
 import { jobFixtures } from "./ordering-job-fixtures";
 import { memoryFixtures } from "./ordering-memory-fixtures";
+import { ontologyFixtures } from "./ordering-ontology-fixtures";
 
 const directories: string[] = [];
 const handles: ReturnType<typeof open>[] = [];
@@ -338,6 +339,7 @@ test("dispatcher mutations replay once and bind receipts to payload identity", (
 		...captureFixtures(fixtureContext),
 		...headFixtures(fixtureContext),
 		...jobFixtures(fixtureContext),
+		...ontologyFixtures(fixtureContext),
 		"offline_store.addMemory": () => ({
 			input: {
 				memory: {

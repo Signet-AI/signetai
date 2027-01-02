@@ -1,10 +1,9 @@
-import { dreamingPassPartition } from "@signet/core-binding";
+import { contradictionRisk, dreamingPassPartition } from "@signet/core-binding";
 import { watchAgentRelabel, dreamingReadScope } from "../../recall/scope/read-scope";
 import { attempt, redactCredentialsDeep } from "@signet/core";
 import { prepareTypedStatement } from "../../db/owner/accessor";
 import { readScopeSql } from "../../recall/scope/read-scope";
 import { classifyEntityQuality } from "../../ontology/graph/entity-quality";
-import { detectProspectiveContradictionRisk } from "../../ontology/contradictions/antonyms";
 import { z } from "zod";
 import { getDbOwnerForAccessor, runDbOwnerDomainOperation } from "../../db/owner/runtime";
 import { ownerQueryAll } from "../../db/maintenance/maintenance";
@@ -1365,7 +1364,7 @@ export function validateProposalInDb(
 		).all(...scope.args, input.entityId, input.aspectId);
 		result.contradiction = items.map((item) => ({
 			...item,
-			...detectProspectiveContradictionRisk(value, item.content),
+			...contradictionRisk(value, item.content),
 		}));
 	}
 	return { ok: true, ...result };

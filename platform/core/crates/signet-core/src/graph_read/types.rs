@@ -1,5 +1,6 @@
 use crate::graph_vocabulary::{
-    AttributeKind, AttributeStatus, ClaimTimePrecision, OntologyRowStatus,
+    AttributeKind, AttributeStatus, ClaimTimePrecision, EpistemicAssertionPredicate,
+    EpistemicAssertionStatus, OntologyContradictionStatus, OntologyRowStatus,
 };
 use crate::isolation_contract::{JsonValue, ReaderInput};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -94,6 +95,14 @@ pub enum GraphRead {
     Link {
         id: String,
     },
+    Assertions(AssertionFilter),
+    Assertion {
+        id: String,
+    },
+    Contradictions(ContradictionFilter),
+    Contradiction {
+        id: String,
+    },
     Stats,
     WorkspaceStats {
         agent_id: String,
@@ -119,6 +128,10 @@ pub enum GraphReadResponse {
     Attributes(Vec<EntityAttribute>),
     Links(Vec<KnowledgeDependencyEdge>),
     Link(Option<EntityDependency>),
+    Assertions(EpistemicAssertions),
+    Assertion(Option<EpistemicAssertion>),
+    Contradictions(OntologyContradictions),
+    Contradiction(Option<OntologyContradiction>),
     Stats(KnowledgeStats),
     WorkspaceStats(KnowledgeStats),
 }
@@ -163,6 +176,24 @@ fn evidence<'de, D: Deserializer<'de>>(row: D) -> Result<Vec<JsonValue>, D::Erro
     Ok(serde_json::from_str(&stored)
         .or_else(|_| serde_json::from_str(&without_lone_surrogates(&stored)))
         .unwrap_or_default())
+}
+
+fn recorded_evidence<'de, D: Deserializer<'de>>(row: D) -> Result<Vec<JsonValue>, D::Error> {
+    let stored = String::deserialize(row)?;
+    let parsed = serde_json::from_str(&stored)
+        .or_else(|_| serde_json::from_str(&without_lone_surrogates(&stored)));
+    Ok(match parsed {
+        Ok(JsonValue::Array(items)) => items,
+        Ok(_) => Vec::new(),
+        Err(_) => vec![JsonValue::Object(
+            [
+                ("raw", stored.as_str()),
+                ("parseError", "invalid_json_array"),
+            ]
+            .map(|(key, text)| (key.into(), JsonValue::Text(text.into())))
+            .into(),
+        )],
+    })
 }
 
 fn without_lone_surrogates(json: &str) -> String {
@@ -560,4 +591,137 @@ pub struct KnowledgeStats {
     pub average_aspect_weight: f64,
     pub max_weight_aspect_count: i64,
     pub min_weight_aspect_count: i64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[cfg_attr(feature = "typegen", ts(optional_fields))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AssertionFilter {
+    pub entity: Option<String>,
+    pub entity_id: Option<String>,
+    pub predicate: Option<EpistemicAssertionPredicate>,
+    pub status: Option<EpistemicAssertionStatus>,
+    pub speaker: Option<String>,
+    pub source_kind: Option<String>,
+    pub source_id: Option<String>,
+    pub query: Option<String>,
+    pub limit: u32,
+    pub offset: i64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[cfg_attr(feature = "typegen", ts(optional_fields))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ContradictionFilter {
+    pub entity: Option<String>,
+    pub entity_id: Option<String>,
+    pub aspect_id: Option<String>,
+    pub group_key: Option<String>,
+    pub claim_key: Option<String>,
+    pub source_id: Option<String>,
+    pub status: Option<OntologyContradictionStatus>,
+    pub limit: u32,
+    pub offset: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct EpistemicAssertion {
+    pub id: String,
+    pub agent_id: String,
+    pub observer_id: String,
+    pub subject_entity_id: String,
+    pub subject_entity_name: Option<String>,
+    pub claim_attribute_id: Option<String>,
+    #[cfg_attr(feature = "typegen", ts(as = "EpistemicAssertionPredicate"))]
+    pub predicate: String,
+    pub content: String,
+    pub normalized_content: String,
+    pub speaker: Option<String>,
+    pub asserted_at: String,
+    pub confidence: f64,
+    #[serde(deserialize_with = "evidence")]
+    pub evidence: Vec<JsonValue>,
+    pub source_kind: Option<String>,
+    pub source_id: Option<String>,
+    pub source_path: Option<String>,
+    pub source_root: Option<String>,
+    #[cfg_attr(feature = "typegen", ts(as = "EpistemicAssertionStatus"))]
+    pub status: String,
+    pub supersedes_assertion_id: Option<String>,
+    pub archived_at: Option<String>,
+    pub archived_by: Option<String>,
+    pub archive_reason: Option<String>,
+    pub created_by: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+pub struct EpistemicAssertions {
+    pub items: Vec<EpistemicAssertion>,
+    pub count: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct OntologyContradiction {
+    pub id: String,
+    pub agent_id: String,
+    pub entity_id: Option<String>,
+    pub entity_name: String,
+    pub aspect_id: Option<String>,
+    pub aspect_name: String,
+    pub group_key: String,
+    pub claim_key: String,
+    pub left_attribute_id: Option<String>,
+    pub right_attribute_id: Option<String>,
+    pub left_content: String,
+    pub right_content: String,
+    pub left_confidence: f64,
+    pub right_confidence: f64,
+    pub left_scope: Option<String>,
+    pub right_scope: Option<String>,
+    pub left_visibility: Option<String>,
+    pub right_visibility: Option<String>,
+    pub left_source_kind: Option<String>,
+    pub left_source_id: Option<String>,
+    pub left_source_path: Option<String>,
+    pub left_source_root: Option<String>,
+    pub right_source_kind: Option<String>,
+    pub right_source_id: Option<String>,
+    pub right_source_path: Option<String>,
+    pub right_source_root: Option<String>,
+    #[serde(deserialize_with = "recorded_evidence")]
+    pub left_evidence: Vec<JsonValue>,
+    #[serde(deserialize_with = "recorded_evidence")]
+    pub right_evidence: Vec<JsonValue>,
+    #[cfg_attr(
+        feature = "typegen",
+        ts(type = "\"lexical\" | \"semantic\" | \"manual\"")
+    )]
+    pub detector: String,
+    pub reason: String,
+    pub confidence: f64,
+    #[cfg_attr(feature = "typegen", ts(as = "OntologyContradictionStatus"))]
+    pub status: String,
+    pub detected_at: String,
+    pub resolved_at: Option<String>,
+    pub resolution_reason: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+pub struct OntologyContradictions {
+    pub items: Vec<OntologyContradiction>,
+    pub count: u64,
+    pub limit: u32,
+    pub offset: i64,
 }

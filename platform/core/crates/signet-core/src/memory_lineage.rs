@@ -590,6 +590,14 @@ fn evidence_kind(kind: &DomainEvidenceKind) -> Result<(&'static str, &'static st
     }
 }
 
+pub(crate) const ACTIVE_PREMISE: &str = "SELECT a.compartment_id,a.source_id,NULL AS session_key,m.project FROM entity_attributes a
+            JOIN entity_aspects p ON p.id=a.aspect_id AND p.agent_id=a.agent_id
+            JOIN entities e ON e.id=p.entity_id AND e.agent_id=a.agent_id
+            LEFT JOIN memories m ON m.id=a.memory_id WHERE a.id=?1 AND a.agent_id=?2 AND (?4 OR m.project IS ?3)
+            AND a.status='active' AND a.superseded_by IS NULL AND a.archived_at IS NULL
+            AND p.status='active' AND p.archived_at IS NULL AND e.status='active' AND e.archived_at IS NULL
+            AND (a.memory_id IS NULL OR (m.agent_id=a.agent_id AND m.is_deleted=0 AND m.stale_at IS NULL AND m.superseded_by IS NULL))";
+
 fn validate_premise(
     tx: &mut Tx<'_>,
     permit: &Permit,
@@ -616,13 +624,7 @@ fn validate_premise(
         i64::from(proposal).into(),
     ];
     let rows = if kind == "attribute" {
-        tx.query("SELECT a.compartment_id,a.source_id,NULL AS session_key,m.project FROM entity_attributes a
-            JOIN entity_aspects p ON p.id=a.aspect_id AND p.agent_id=a.agent_id
-            JOIN entities e ON e.id=p.entity_id AND e.agent_id=a.agent_id
-            LEFT JOIN memories m ON m.id=a.memory_id WHERE a.id=?1 AND a.agent_id=?2 AND (?4 OR m.project IS ?3)
-            AND a.status='active' AND a.superseded_by IS NULL AND a.archived_at IS NULL
-            AND p.status='active' AND p.archived_at IS NULL AND e.status='active' AND e.archived_at IS NULL
-            AND (a.memory_id IS NULL OR (m.agent_id=a.agent_id AND m.is_deleted=0 AND m.stale_at IS NULL AND m.superseded_by IS NULL))", Params::Positional(&params))?
+        tx.query(ACTIVE_PREMISE, Params::Positional(&params))?
     } else if kind == "memory" {
         if crate::memory_write::resolve_mutation_scope_in_tx(
             tx,

@@ -88,7 +88,7 @@ test("reflection answers inherit the brief evidence label", () => {
 });
 
 test("contradictions outside passes copy both attribute labels and citations", async () => {
-	const { recordOntologyContradictionsForAttributeInTx } = await import("../ontology/contradictions/state");
+	const { recordContradictionsInTx } = await import("@signet/core-binding");
 	const { db, a, b } = fixture();
 	db.exec(
 		"INSERT INTO entity_aspects(id,entity_id,agent_id,name,canonical_name) VALUES('aspect','e','default','mode','mode')",
@@ -101,12 +101,10 @@ test("contradictions outside passes copy both attribute labels and citations", a
 			"INSERT INTO entity_attributes(id,aspect_id,agent_id,kind,content,normalized_content,claim_key,compartment_id) VALUES(?,'aspect','default','attribute',?,?,'mode',?)",
 		).run(id, content, content, compartment);
 	}
-	const ids = db.transaction(() =>
-		recordOntologyContradictionsForAttributeInTx(db, { agentId: "default", attributeId: "right" }),
-	)();
+	const ids = db.transaction(() => recordContradictionsInTx(db, { agentId: "default", attributeId: "right" }))();
 	expect(() =>
 		db.transaction(() =>
-			recordOntologyContradictionsForAttributeInTx(db, {
+			recordContradictionsInTx(db, {
 				agentId: "default",
 				attributeId: "right",
 				partition: { agentId: "default", compartmentId: null },

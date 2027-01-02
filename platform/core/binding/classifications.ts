@@ -1,11 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { coreCall } from "./index.ts";
-import type { ClassificationVisibility, ReaderInput } from "./generated/index.ts";
+import type { ClassificationVisibility, DreamingPartition, ReaderInput } from "./generated/index.ts";
 
-export interface DreamingPartition {
-	readonly agentId: string;
-	readonly compartmentId: number | null;
-}
 export type ScopeSource = { readonly dreaming: DreamingPartition } | { readonly reader: ReaderInput };
 export type DreamingMutationTable =
 	| "entity_aliases"

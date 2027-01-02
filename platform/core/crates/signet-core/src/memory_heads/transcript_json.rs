@@ -1,10 +1,11 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use regex::Regex;
 
-pub(super) const SURROGATE: char = '\u{fdd0}';
-pub(super) const ESCAPED: &str = "\u{fdd0}n";
+pub(crate) const SURROGATE: char = '\u{fdd0}';
+pub(crate) const ESCAPED: &str = "\u{fdd0}n";
 const SURROGATE_OFFSET: u16 = 0x800;
 
 enum Node {
@@ -17,7 +18,7 @@ enum Node {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Json<'a> {
+pub(crate) struct Json<'a> {
     nodes: &'a [Node],
     index: usize,
 }
@@ -27,7 +28,7 @@ impl<'a> Json<'a> {
         &self.nodes[self.index]
     }
 
-    pub(super) fn get(self, key: &str) -> Option<Self> {
+    pub(crate) fn get(self, key: &str) -> Option<Self> {
         match self.node() {
             Node::Object(fields) => Some(Self {
                 index: *fields.get(key)?,
@@ -37,7 +38,7 @@ impl<'a> Json<'a> {
         }
     }
 
-    pub(super) fn array(self) -> Option<impl ExactSizeIterator<Item = Self> + 'a> {
+    pub(crate) fn array(self) -> Option<impl ExactSizeIterator<Item = Self> + 'a> {
         match self.node() {
             Node::Array(values) => Some(values.iter().map(move |index| Self {
                 index: *index,
@@ -47,20 +48,29 @@ impl<'a> Json<'a> {
         }
     }
 
-    pub(super) fn text(self) -> Option<&'a str> {
+    pub(crate) fn text(self) -> Option<&'a str> {
         match self.node() {
             Node::String(value) => Some(value),
             _ => None,
         }
     }
 
-    pub(super) fn is_object(self) -> bool {
+    pub(crate) fn decoded(self) -> Option<Cow<'a, str>> {
+        let text = self.text()?;
+        if !text.contains(SURROGATE) {
+            return Some(text.into());
+        }
+        let units: Vec<u16> = units(text, true).collect();
+        Some(String::from_utf16_lossy(&units).into())
+    }
+
+    pub(crate) fn is_object(self) -> bool {
         matches!(self.node(), Node::Object(_))
     }
-    pub(super) fn is_null(self) -> bool {
+    pub(crate) fn is_null(self) -> bool {
         matches!(self.node(), Node::Null)
     }
-    pub(super) fn is_true(self) -> bool {
+    pub(crate) fn is_true(self) -> bool {
         matches!(self.node(), Node::True)
     }
 }
@@ -75,10 +85,10 @@ enum State {
     ObjectAfter,
 }
 
-pub(super) struct Document(Vec<Node>);
+pub(crate) struct Document(Vec<Node>);
 
 impl Document {
-    pub(super) fn root(&self) -> Json<'_> {
+    pub(crate) fn root(&self) -> Json<'_> {
         Json {
             nodes: &self.0,
             index: 0,
@@ -86,7 +96,7 @@ impl Document {
     }
 }
 
-pub(super) fn parse(mut input: &str) -> Option<Document> {
+pub(crate) fn parse(mut input: &str) -> Option<Document> {
     let mut stack = Vec::new();
     let mut nodes = Vec::new();
     value(&mut input, &mut nodes, &mut stack)?;
@@ -269,7 +279,7 @@ fn string(input: &mut &str) -> Option<String> {
     }
 }
 
-pub(super) fn units(evidence: &str, encoded: bool) -> impl Iterator<Item = u16> + '_ {
+pub(crate) fn units(evidence: &str, encoded: bool) -> impl Iterator<Item = u16> + '_ {
     let mut scalars = evidence.chars();
     std::iter::from_fn(move || {
         let scalar = scalars.next()?;

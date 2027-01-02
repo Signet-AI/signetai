@@ -12,7 +12,7 @@ import { Hono } from "hono";
 import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { domainParentCall } from "@signet/core-binding";
 import type { WriteDb } from "../../db/owner/accessor";
-import { listEpistemicAssertions } from "../claims/assertions";
+import { listAssertions } from "../../../test-support/assertion-fixture";
 import { getOntologyClaimEvidence } from "../claims/evidence";
 import { consolidateOntologyProposals } from "./consolidation";
 import { extractOntologyProposals } from "../extraction/source-extraction";
@@ -2235,7 +2235,7 @@ describe("ontology proposals", () => {
 		).rejects.toThrow("Extraction produces proposals only; apply them explicitly");
 
 		expect((await listOntologyProposals(getDbAccessor(), { agentId: "ant" })).items).toHaveLength(0);
-		expect((await listEpistemicAssertions({ agentId: "ant", status: "all" }, own("ant"))).items).toHaveLength(0);
+		expect((await listAssertions({ status: "all" }, own("ant"))).items).toHaveLength(0);
 	});
 
 	it("mechanically extracts conservative proposals from plain transcript text", async () => {

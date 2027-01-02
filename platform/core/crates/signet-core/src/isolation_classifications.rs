@@ -8,11 +8,20 @@ mod store;
 mod supersede;
 
 use access::{APPLIERS, AUDIENCE, Actor, Caller, compliance};
-use dreaming::{
-    DreamingMutationTable, DreamingPartition, EvidenceRef, ScopeSource, SemanticCitationKind,
+pub(crate) use dreaming::{
+    DreamingMutationTable, EvidenceKind, EvidenceRef, ScopeSource, SemanticCitationKind,
 };
 use imports::{ImportBind, ImportCreate, ImportIdentity};
-use store::{Store, denied, text};
+pub(crate) use store::Store;
+use store::{denied, text};
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DreamingPartition {
+    pub agent_id: String,
+    pub compartment_id: Option<i64>,
+}
 
 pub(crate) fn check_memory_pass_in_tx(
     tx: &mut Tx<'_>,

@@ -574,6 +574,58 @@ describe("source artifact graph structure", () => {
 		expect(counts).toEqual({ derived: 0, other: 1, semanticMemory: 1 });
 	});
 
+	it("keeps a claim whose quote is not plain text until its source drops it", () => {
+		const path = "/vault/\ufdd0.md";
+		const base = {
+			agentId: "default",
+			sourceId: "odd-source",
+			sourceKind: "note",
+			sourceRoot: "/vault",
+			sourcePath: path,
+		};
+		const cited = { source_path: path };
+		const evidence = {
+			cut: [{ ...cited, quote: "The port \ud83d" }],
+			spaced: [{ ...cited, quote: "\udea2  is\nopen" }],
+			noncharacter: [{ ...cited, quote: "Mark \ufdd0n stays" }],
+			tail: [{ ...cited, quote: "stays. \ud83d" }],
+			reference: [{ source_ref: `artifact:${path}`, quote: "is open" }],
+			session: [{ source_ref: "artifact:odd-\ufdd0", quote: "is open" }],
+			absent: [{ ...cited, quote: "The port \ud83e" }],
+		};
+		getDbAccessor().withWriteTx((db) => {
+			db.exec(
+				`INSERT INTO entities(id,name,canonical_name,entity_type,agent_id,created_at,updated_at) VALUES('odd','Odd','odd','project','default',datetime('now'),datetime('now'));
+				INSERT INTO entity_aspects(id,entity_id,agent_id,name,canonical_name,created_at,updated_at) VALUES('odd','odd','default','state','state',datetime('now'),datetime('now'))`,
+			);
+			db.prepare(
+				`INSERT INTO memory_artifacts(agent_id,source_id,source_path,source_sha256,source_kind,session_id,session_token,content,captured_at,updated_at)
+				VALUES('default','odd-source',?,'x','note',?,'odd','x',datetime('now'),datetime('now'))`,
+			).run(path, "odd-\ufdd0");
+			for (const [id, items] of Object.entries(evidence))
+				db.prepare(
+					`INSERT INTO entity_attributes(id,aspect_id,agent_id,kind,content,normalized_content,status,claim_key,source_id,source_path,source_root,proposal_evidence,created_at,updated_at)
+					VALUES(?,'odd','default','attribute',?,?,'active',?,'odd-source',?,'dreaming',?,datetime('now'),datetime('now'))`,
+				).run(id, id, id, id, path, JSON.stringify(items));
+		});
+		const flagged = () =>
+			getDbAccessor().withReadDb((db) =>
+				db
+					.prepare("SELECT subject_ref FROM dreaming_attention WHERE kind = 'contested_claim' ORDER BY subject_ref")
+					.all()
+					.map((row) => row.subject_ref),
+			);
+
+		indexSourceArtifactStructure({ ...base, content: "The port 🚢 is open. Mark \ufdd0n stays. \ud83d" });
+		expect(flagged()).toEqual(["attribute:absent"]);
+		indexSourceArtifactStructure({ ...base, content: "The port is shut." });
+		expect(flagged()).toEqual(
+			Object.keys(evidence)
+				.map((id) => `attribute:${id}`)
+				.sort(),
+		);
+	});
+
 	it("stamps source-backed Dreaming writes with the purge key end to end", async () => {
 		const quote = "Nightly drift detection protects the edge fleet.";
 		getDbAccessor().withWriteTx((db) => {

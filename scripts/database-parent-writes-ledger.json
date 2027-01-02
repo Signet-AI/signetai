@@ -279,30 +279,6 @@
 			"step": "2.10"
 		},
 		{
-			"path": "platform/daemon/src/ontology/claims/assertions.ts",
-			"line": 407,
-			"call": "accessor.withWriteTx",
-			"step": "2.6"
-		},
-		{
-			"path": "platform/daemon/src/ontology/claims/assertions.ts",
-			"line": 521,
-			"call": "accessor.withWriteTx",
-			"step": "2.6"
-		},
-		{
-			"path": "platform/daemon/src/ontology/claims/assertions.ts",
-			"line": 571,
-			"call": "accessor.withWriteTx",
-			"step": "2.6"
-		},
-		{
-			"path": "platform/daemon/src/ontology/claims/assertions.ts",
-			"line": 606,
-			"call": "accessor.withWriteTx",
-			"step": "2.6"
-		},
-		{
 			"path": "platform/daemon/src/ontology/extraction/source-extraction.ts",
 			"line": 742,
 			"call": "accessor.withWriteTx",

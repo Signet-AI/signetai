@@ -95,6 +95,7 @@ pub fn mutates(op: &str) -> bool {
     matches!(
         op,
         "domain.parent"
+            | "ontology.effect"
             | "head.contentPassRevision"
             | "compartments.compartment_for"
             | "compartments.compartment_for_write"
@@ -308,6 +309,10 @@ pub fn call(conn: Option<&mut dyn Connection>, op: &str, p: &Value) -> Result<Va
                 optional_text(p, "type")?,
             ))
         }
+        "ontology.contradictionRisk" => value(signet_core::ontology::contradiction_risk(
+            text(p, "candidate")?,
+            text(p, "existing")?,
+        )),
         "isolation.policy" => {
             policy(rmpv::ext::from_value(p.clone()).map_err(|e| invalid(e.to_string()))?)
         }
@@ -601,6 +606,16 @@ pub fn call(conn: Option<&mut dyn Connection>, op: &str, p: &Value) -> Result<Va
         }
         "domain.parentKernels" => {
             value(signet_core::domain_parent::enabled_kernels().collect::<Vec<_>>())
+        }
+        "ontology.effect" => {
+            let payload: serde_json::Value =
+                rmpv::ext::from_value(p.clone()).map_err(|e| invalid(e.to_string()))?;
+            let request = serde_json::from_value(payload).map_err(|e| invalid(e.to_string()))?;
+            value(signet_core::executor::on_connection(
+                db(conn)?,
+                true,
+                |tx| signet_core::ontology::apply_effect_in_tx(tx, &request),
+            )?)
         }
         "domain.parent" => {
             let conn = db(conn)?;

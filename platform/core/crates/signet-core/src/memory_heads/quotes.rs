@@ -24,6 +24,15 @@ pub(super) fn quote_units(quote: &HeadQuote) -> Option<Vec<u16>> {
     Some(units)
 }
 
+pub(crate) fn includes(text: &str, encoded: bool, quote: &str) -> bool {
+    let marked = |text: &str| text.contains(transcript_json::SURROGATE);
+    if !marked(quote) && !(encoded && marked(text)) {
+        return text.contains(quote);
+    }
+    let quote: Vec<u16> = transcript_json::units(quote, true).collect();
+    quote.is_empty() || contains_units(transcript_json::units(text, encoded), &quote)
+}
+
 pub(super) fn contains_units(text: impl Iterator<Item = u16>, quote: &[u16]) -> bool {
     let mut prefix = vec![0; quote.len()];
     let mut matched = 0;

@@ -10,6 +10,7 @@ import {
 	type MemoryDedupResult,
 	type OperationOutcome,
 	type ReaderInput,
+	reconcileContradictionsInTx,
 } from "@signet/core-binding";
 import { QUEUE_BATCH } from "../../runtime/operator/queue-batch";
 import { linkMemoryToEntities, previewMemoryEntityLinks } from "../../recall/graph/inline-entity-linker.js";
@@ -84,7 +85,6 @@ import {
 } from "../../embeddings/index/repair-state";
 import { classifyEntityQuality } from "../../ontology/graph/entity-quality";
 import { logger } from "../../runtime/logging/logger";
-import { reconcileOntologyContradictionsInTx } from "../../ontology/contradictions/state";
 import type { EmbeddingConfig, PipelineV2Config } from "../../config/memory-config";
 import { randomUUID } from "node:crypto";
 import { coreOperation } from "./core-operation";
@@ -2949,7 +2949,8 @@ export async function pruneGenericEntities(
 				if (ids.length === 0) return 0;
 
 				deleteEntityGraphRows(db, ids);
-				for (const entityId of ids) reconcileOntologyContradictionsInTx(db, { agentId, entityId });
+				for (const entityId of ids)
+					reconcileContradictionsInTx(db, { agentId, affected: { kind: "entity", id: entityId } });
 				writeRepairAudit(
 					db,
 					action,

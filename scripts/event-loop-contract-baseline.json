@@ -1842,38 +1842,6 @@
       "category": "hot-path"
     },
     {
-      "path": "ontology/claims/assertions.ts",
-      "line": 419,
-      "api": "withWriteTx",
-      "source": "return accessor.withWriteTx((db: WriteDb) => insertAssertion(db, input), \"db:ontology.assertion.create.write\");",
-      "category": "hot-path",
-      "siteToken": "db:ontology.assertion.create.write"
-    },
-    {
-      "path": "ontology/claims/assertions.ts",
-      "line": 531,
-      "api": "withWriteTx",
-      "source": "return accessor.withWriteTx((db: WriteDb) => {",
-      "category": "hot-path",
-      "siteToken": "db:ontology.assertion.link-claim.write"
-    },
-    {
-      "path": "ontology/claims/assertions.ts",
-      "line": 582,
-      "api": "withWriteTx",
-      "source": "return accessor.withWriteTx((db: WriteDb) => {",
-      "category": "hot-path",
-      "siteToken": "db:ontology.assertion.archive.write"
-    },
-    {
-      "path": "ontology/claims/assertions.ts",
-      "line": 618,
-      "api": "withWriteTx",
-      "source": "return accessor.withWriteTx((db: WriteDb) => {",
-      "category": "hot-path",
-      "siteToken": "db:ontology.assertion.supersede.write"
-    },
-    {
       "path": "ontology/extraction/source-extraction.ts",
       "line": 655,
       "api": "withReadDb",
@@ -1907,7 +1875,7 @@
     },
     {
       "path": "ontology/proposals/proposals.ts",
-      "line": 4296,
+      "line": 4294,
       "api": "withReadDbAsync",
       "source": "return await accessor.withReadDbAsync(async (db) => duplicateMergeCandidates(db, agentId, 1, canonicalName, true), {",
       "category": "hot-path",
@@ -1915,7 +1883,7 @@
     },
     {
       "path": "ontology/proposals/proposals.ts",
-      "line": 4307,
+      "line": 4305,
       "api": "withReadDbAsync",
       "source": "const items = await accessor.withReadDbAsync(async (db) => duplicateMergeCandidates(db, agentId, limit), {",
       "category": "hot-path",
@@ -1923,7 +1891,7 @@
     },
     {
       "path": "ontology/proposals/proposals.ts",
-      "line": 4358,
+      "line": 4356,
       "api": "withReadDbAsync",
       "source": "const plan = await accessor.withReadDbAsync(",
       "category": "hot-path",
@@ -2640,7 +2608,7 @@
     },
     {
       "path": "sources/lifecycle/artifact-graph.ts",
-      "line": 380,
+      "line": 376,
       "api": "withWriteTx",
       "source": "return getDbAccessor().withWriteTx(",
       "category": "hot-path",
@@ -2648,7 +2616,7 @@
     },
     {
       "path": "sources/lifecycle/artifact-graph.ts",
-      "line": 404,
+      "line": 400,
       "api": "withWriteTx",
       "source": "return getDbAccessor().withWriteTx(",
       "category": "hot-path",
@@ -3030,21 +2998,21 @@
     },
     {
       "path": "sources/providers/obsidian/graph.ts",
-      "line": 339,
+      "line": 334,
       "api": "existsSync",
       "source": "return existsSync(path) && statSync(path).isFile() ? normalizedPath(path) : null;",
       "category": "hot-path"
     },
     {
       "path": "sources/providers/obsidian/graph.ts",
-      "line": 339,
+      "line": 334,
       "api": "statSync",
       "source": "return existsSync(path) && statSync(path).isFile() ? normalizedPath(path) : null;",
       "category": "hot-path"
     },
     {
       "path": "sources/providers/obsidian/graph.ts",
-      "line": 725,
+      "line": 716,
       "api": "withWriteTx",
       "source": "return getDbAccessor().withWriteTx(",
       "category": "hot-path",
@@ -3052,7 +3020,7 @@
     },
     {
       "path": "sources/providers/obsidian/graph.ts",
-      "line": 735,
+      "line": 726,
       "api": "withWriteTx",
       "source": "return getDbAccessor().withWriteTx(",
       "category": "hot-path",
@@ -3060,7 +3028,7 @@
     },
     {
       "path": "sources/providers/obsidian/graph.ts",
-      "line": 814,
+      "line": 805,
       "api": "withWriteTx",
       "source": "return getDbAccessor().withWriteTx(",
       "category": "hot-path",
@@ -3577,7 +3545,7 @@
     },
     {
       "path": "workers/skills/graph.ts",
-      "line": 58,
+      "line": 57,
       "api": "withReadDbAsync",
       "source": "return await accessor.withReadDbAsync(",
       "category": "hot-path",
@@ -3585,7 +3553,7 @@
     },
     {
       "path": "workers/skills/graph.ts",
-      "line": 148,
+      "line": 147,
       "api": "withWriteTxAsync",
       "source": "await accessor.withWriteTxAsync(",
       "category": "hot-path",
@@ -3593,7 +3561,7 @@
     },
     {
       "path": "workers/skills/graph.ts",
-      "line": 263,
+      "line": 262,
       "api": "withReadDbAsync",
       "source": "const writeConfig = await accessor.withReadDbAsync(",
       "category": "hot-path",
@@ -3601,7 +3569,7 @@
     },
     {
       "path": "workers/skills/graph.ts",
-      "line": 276,
+      "line": 275,
       "api": "withWriteTxAsync",
       "source": "embeddingCreated = await accessor.withWriteTxAsync(",
       "category": "hot-path",
@@ -3609,7 +3577,7 @@
     },
     {
       "path": "workers/skills/graph.ts",
-      "line": 334,
+      "line": 333,
       "api": "withWriteTxAsync",
       "source": "await accessor.withWriteTxAsync(",
       "category": "hot-path",
@@ -3617,7 +3585,7 @@
     },
     {
       "path": "workers/skills/graph.ts",
-      "line": 347,
+      "line": 346,
       "api": "withWriteTxAsync",
       "source": "await accessor.withWriteTxAsync(",
       "category": "hot-path",

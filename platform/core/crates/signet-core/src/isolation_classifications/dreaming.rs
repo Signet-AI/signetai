@@ -1,18 +1,12 @@
 use std::collections::BTreeSet;
 
+use super::DreamingPartition;
 use super::store::{Store, denied, integer, invalid, text};
 use crate::isolation_admission::CompartmentWriteScope;
 use crate::isolation_contract::{IsolationErrorCode, ReaderInput};
 use crate::isolation_scope::{ReadScope, resolve_reader_in_tx};
 use crate::read_scope::{ScopeColumns, ScopePredicate, read_scope_sql};
 use crate::{Result, Value};
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct DreamingPartition {
-    pub agent_id: String,
-    pub compartment_id: Option<i64>,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -170,7 +164,7 @@ impl Store<'_, '_> {
         Ok(compartments)
     }
 
-    fn dreaming_scope(&mut self, partition: &DreamingPartition) -> Result<ReadScope> {
+    pub fn dreaming_scope(&mut self, partition: &DreamingPartition) -> Result<ReadScope> {
         let compartments =
             self.dreaming_compartments(&partition.agent_id, partition.compartment_id)?;
         Ok(ReadScope::system(&partition.agent_id, compartments))
@@ -366,6 +360,16 @@ impl Store<'_, '_> {
         parents: &[i64],
     ) -> Result<DreamingPartition> {
         let scope = self.scope_of(source)?;
+        self.write_partition(agent, &scope, evidence, parents)
+    }
+
+    pub fn write_partition(
+        &mut self,
+        agent: &str,
+        scope: &ReadScope,
+        evidence: &[EvidenceRef],
+        parents: &[i64],
+    ) -> Result<DreamingPartition> {
         let mut labels: BTreeSet<String> = self.write_labels(&CompartmentWriteScope {
             agent_id: agent,
             ..CompartmentWriteScope::default()
@@ -381,7 +385,7 @@ impl Store<'_, '_> {
             let (table, key) = evidence_source(citation.kind);
             let predicate = read_scope_sql(
                 "e",
-                &scope,
+                scope,
                 &ScopeColumns {
                     visibility: Some(
                         (citation.kind == EvidenceKind::Memory).then_some("visibility"),
@@ -429,6 +433,15 @@ impl Store<'_, '_> {
                 compartment_id: integer(&row, "compartment_id"),
                 author_user_id: text(&row, "author_user_id").map(str::to_owned),
             }))
+    }
+
+    pub fn evidence_missing(&mut self, agent: &str, evidence: &EvidenceRef) -> Result<bool> {
+        let (table, key) = evidence_source(evidence.kind);
+        Ok(self.dreaming_evidence_record(agent, evidence)?.is_none()
+            && !self.exists(
+                &format!("SELECT 1 FROM {table} WHERE {key}=? LIMIT 1"),
+                &[evidence.id.as_str().into()],
+            )?)
     }
 
     fn readable_in_partition(

@@ -1,4 +1,4 @@
-import { compartmentForWrite } from "@signet/core-binding";
+import { compartmentForWrite, reconcileContradictionsInTx, reviewSourceClaimsInTx } from "@signet/core-binding";
 
 import { createHash } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
@@ -13,12 +13,7 @@ import {
 } from "../../../db/owner/helpers";
 import { escapeLike } from "../../../db/owner/sql-utils";
 import { requireDependencyReason } from "../../../ontology/history/history";
-import { reconcileOntologyContradictionsInTx } from "../../../ontology/contradictions/state";
 import { purgeAttributeMemoryProjectionsInTx } from "../../lifecycle/semantic-memory-projection";
-import {
-	flagDreamingClaimsForRemovedSourcePathInTx,
-	flagDreamingClaimsForSourceRevisionInTx,
-} from "../../../ontology/claims/source-claim-review";
 
 import { purgeSourceStructureCitationsInTx, sourceStructureEvidenceInTx } from "../../lifecycle/artifact-graph";
 
@@ -442,10 +437,10 @@ export function purgeObsidianSourceFileStructureInTx(
 	input: PurgeObsidianSourceFileStructureInput,
 ): PurgeObsidianSourceStructureResult {
 	const removed = removeObsidianSourceFileStructureInTx(db, input);
-	flagDreamingClaimsForRemovedSourcePathInTx(db, {
+	reviewSourceClaimsInTx(db, {
 		agentId: input.agentId,
 		sourceId: input.sourceId,
-		sourcePath: normalizedPath(input.filePath),
+		change: { kind: "removed", path: normalizedPath(input.filePath) },
 	});
 	return removed;
 }
@@ -531,10 +526,7 @@ function removeObsidianSourceFileStructureInTx(
 			)
 			.run(input.agentId, input.sourceId, root, filePath).changes +
 		purgeOrphanedDocumentReferences(db, input.agentId, input.sourceId, root);
-	reconcileOntologyContradictionsInTx(db, {
-		agentId: input.agentId,
-		sourceId: input.sourceId,
-	});
+	reconcileContradictionsInTx(db, { agentId: input.agentId, affected: { kind: "source", id: input.sourceId } });
 	return { entities, attributes, dependencies, communities: aspects };
 }
 
@@ -548,11 +540,10 @@ export function applyObsidianSourceStructureInTx(
 	const now = new Date().toISOString();
 	const content = stripFrontmatter(input.content);
 	removeObsidianSourceFileStructureInTx(db, input);
-	flagDreamingClaimsForSourceRevisionInTx(db, {
+	reviewSourceClaimsInTx(db, {
 		agentId: input.agentId,
 		sourceId: input.sourceId,
-		sourcePath: filePath,
-		content: input.content,
+		change: { kind: "revised", path: filePath, contentJson: JSON.stringify(input.content) },
 	});
 
 	const evidence = sourceStructureEvidenceInTx(db, input.agentId, input.sourceId, filePath);
@@ -787,7 +778,7 @@ export function applyObsidianSourceStructurePurgeInTx(
 		.run(...derivedParams).changes;
 	if (tableExists(db, "ontology_contradictions")) {
 		if (input.agentId) {
-			reconcileOntologyContradictionsInTx(db, { agentId: input.agentId, sourceId: input.sourceId });
+			reconcileContradictionsInTx(db, { agentId: input.agentId, affected: { kind: "source", id: input.sourceId } });
 		} else {
 			const agents = db
 				.prepare(
@@ -795,7 +786,7 @@ export function applyObsidianSourceStructurePurgeInTx(
 				)
 				.all(input.sourceId, input.sourceId) as Array<{ agent_id: string }>;
 			for (const agent of agents) {
-				reconcileOntologyContradictionsInTx(db, { agentId: agent.agent_id, sourceId: input.sourceId });
+				reconcileContradictionsInTx(db, { agentId: agent.agent_id, affected: { kind: "source", id: input.sourceId } });
 			}
 		}
 	}

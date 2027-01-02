@@ -1,4 +1,4 @@
-import { compartmentForWrite } from "@signet/core-binding";
+import { compartmentForWrite, reconcileContradictionsInTx } from "@signet/core-binding";
 
 import { createHash } from "node:crypto";
 import type { DbAccessor } from "../../db/owner/accessor";
@@ -9,7 +9,6 @@ import { isActiveEmbeddingConfig, resolveActiveEmbeddingConfig } from "../../emb
 import type { EmbeddingRole } from "../../embeddings/index/profile";
 import { logger } from "../../runtime/logging/logger";
 import type { EmbeddingConfig, PipelineV2Config } from "../../config/memory-config";
-import { reconcileOntologyContradictionsInTx } from "../../ontology/contradictions/state";
 
 export interface SkillFrontmatter {
 	readonly name: string;
@@ -370,7 +369,7 @@ export async function uninstallSkillNode(
 				db.prepare("DELETE FROM skill_meta WHERE entity_id = ? AND agent_id = ?").run(metaId, agentId);
 			}
 			db.prepare("DELETE FROM entities WHERE id = ?").run(entityId);
-			reconcileOntologyContradictionsInTx(db, { agentId, entityId });
+			reconcileContradictionsInTx(db, { agentId, affected: { kind: "entity", id: entityId } });
 		},
 		{ siteToken: "db:pipeline.skill-graph.site.332", operation: "pipeline.skill-graph.uninstall" },
 	);

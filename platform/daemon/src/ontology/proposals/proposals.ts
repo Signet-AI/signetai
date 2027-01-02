@@ -8,6 +8,8 @@ import {
 	dreamingPassPartition,
 	evidenceCitation,
 	ontologyTargetLabels,
+	reconcileContradictionsInTx,
+	recordContradictionsInTx,
 	recordSemanticCitations,
 	semanticWritePartition,
 	type DreamingMutationTable,
@@ -38,10 +40,6 @@ import { requireDependencyReason } from "../history/history";
 import { renderDreamingEvidence } from "../../dreaming/evidence/evidence";
 import { classifyEntityQuality } from "../graph/entity-quality";
 import { readEpisodicSource, resolveStrictEpisodicSourceRef } from "../../dreaming/evidence/episodic-sources";
-import {
-	reconcileOntologyContradictionsInTx,
-	recordOntologyContradictionsForAttributeInTx,
-} from "../contradictions/state";
 import {
 	type OntologyEvidenceItem,
 	type OntologyEvidenceRef,
@@ -1455,7 +1453,7 @@ function applyAddClaimValue(
 			aspectId,
 			attributeId: existing.id,
 			deduped: true,
-			contradictionIds: recordOntologyContradictionsForAttributeInTx(db, {
+			contradictionIds: recordContradictionsInTx(db, {
 				agentId,
 				partition: ontologyPartitionInDb(db, agentId, proposal.dreaming_pass_id ?? proposal),
 				attributeId: existing.id,
@@ -1543,7 +1541,7 @@ function applyAddClaimValue(
 		attributeId: id,
 		memoryId,
 		deduped: false,
-		contradictionIds: recordOntologyContradictionsForAttributeInTx(db, {
+		contradictionIds: recordContradictionsInTx(db, {
 			agentId,
 			partition: ontologyPartitionInDb(db, agentId, proposal.dreaming_pass_id ?? proposal),
 			attributeId: id,
@@ -1745,7 +1743,7 @@ function applySetClaimValue(
 			contradictionIds: [],
 		};
 	}
-	const contradictionIds = recordOntologyContradictionsForAttributeInTx(db, {
+	const contradictionIds = recordContradictionsInTx(db, {
 		agentId,
 		partition: ontologyPartitionInDb(db, agentId, proposal.dreaming_pass_id ?? proposal),
 		attributeId: id,
@@ -2281,7 +2279,7 @@ function applyRestoreClaimVersion(
 		     archive_reason = NULL, proposal_id = ?, proposal_evidence = ?, updated_at = datetime('now')
 		 WHERE id = ? AND agent_id = ?`,
 	).run(proposal.id, JSON.stringify(proposalAuditEvidence(proposal)), attributeId, agentId);
-	recordOntologyContradictionsForAttributeInTx(db, {
+	recordContradictionsInTx(db, {
 		agentId,
 		partition: ontologyPartitionInDb(db, agentId, proposal.dreaming_pass_id ?? proposal),
 		attributeId,
@@ -3037,7 +3035,7 @@ function ontologyPartitionInDb(db: ReadDb, agentId: string, passId?: OntologyPar
 	return { agentId, compartmentId: null };
 }
 
-export function proposalCitationsInDb(
+function proposalCitationsInDb(
 	db: WriteDb,
 	agentId: string,
 	evidence: readonly unknown[],
@@ -3091,7 +3089,7 @@ export function proposalCitationsInDb(
 	return citations;
 }
 
-export function proposalTargetCitationsInDb(
+function proposalTargetCitationsInDb(
 	db: WriteDb,
 	targets: readonly OntologyMutationTarget[],
 	partition: DreamingPartition,
@@ -3515,7 +3513,7 @@ function applyOperation(
 		}
 	}
 	for (const id of contradictions) {
-		reconcileOntologyContradictionsInTx(db, { agentId: proposal.agent_id, contradictionId: id, partition });
+		reconcileContradictionsInTx(db, { agentId: proposal.agent_id, affected: { kind: "contradiction", id }, partition });
 		targets.push({ table: "ontology_contradictions", id });
 	}
 	for (const target of targets) {

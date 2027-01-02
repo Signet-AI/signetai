@@ -2,23 +2,24 @@ import { isAgentWriteFenceError } from "../../agents/identity/removal";
 import { rethrowCoreIsolationError } from "../../auth/write-destination";
 import { registerPublicReadResponse } from "../../recall/scope/public-response";
 import { resolveKnowledgeReadScope } from "./read-scope";
+import {
+	EPISTEMIC_ASSERTION_PREDICATES,
+	EPISTEMIC_ASSERTION_STATUSES,
+	ONTOLOGY_CONTRADICTION_STATUSES,
+} from "@signet/core";
+import type { AssertionDraft } from "@signet/core-binding";
 import type { Context, Hono } from "hono";
 import { requirePermission } from "../../auth";
 import { getDbAccessor } from "../../db/owner/accessor";
+import { isDbOwnerUnavailable } from "../../db/owner/client";
 import { graphRead } from "../../ontology/graph/graph-read";
 import { getInferenceProviderOrNull } from "../../inference/router/llm";
 import { graphWriteCaps, loadMemoryConfig } from "../../config/memory-config";
 import {
-	archiveEpistemicAssertion,
-	createEpistemicAssertion,
-	getEpistemicAssertion,
-	linkEpistemicAssertionClaim,
-	listEpistemicAssertions,
+	assertedAtInstant,
 	OntologyAssertionError,
-	parseEpistemicAssertionPredicate,
-	parseEpistemicAssertionStatus,
-	supersedeEpistemicAssertion,
-	validateEpistemicObserverScope,
+	requireOwnObserver,
+	writeAssertion,
 } from "../../ontology/claims/assertions";
 import {
 	getOntologyClaimEvidence,
@@ -28,11 +29,6 @@ import {
 } from "../../ontology/claims/evidence";
 import { explainOntologyClaim, OntologyClaimTraceError } from "../../ontology/claims/trace";
 import { consolidateOntologyProposals, OntologyConsolidationError } from "../../ontology/proposals/consolidation";
-import {
-	getOntologyContradiction,
-	listOntologyContradictions,
-	parseOntologyContradictionStatus,
-} from "../../ontology/contradictions/state";
 import { extractOntologyProposals, OntologyExtractionError } from "../../ontology/extraction/source-extraction";
 import { getOntologyLinkEvidence, OntologyLinkEvidenceError } from "../../ontology/evidence/link-evidence";
 import {
@@ -120,7 +116,33 @@ function statusForError(err: unknown): 400 | 403 | 404 | 409 | 500 {
 
 function messageForError(err: unknown): string {
 	rethrowCoreIsolationError(err);
+	if (isDbOwnerUnavailable(err)) throw err;
 	return err instanceof Error ? err.message : "Ontology proposal request failed";
+}
+
+function listed<T extends string>(names: readonly T[], value: string | undefined): T | undefined {
+	const wanted = value?.trim();
+	return names.find((name) => name === wanted);
+}
+
+function assertionDraft(c: Context, body: Record<string, unknown>): AssertionDraft {
+	return {
+		observerId: readString(body, "observer_id"),
+		entity: readString(body, "entity"),
+		entityId: readString(body, "entity_id"),
+		predicate: readString(body, "predicate") ?? "",
+		content: readString(body, "content") ?? "",
+		speaker: readString(body, "speaker"),
+		assertedAt: assertedAtInstant(readString(body, "asserted_at")),
+		confidence: readNumber(body, "confidence"),
+		evidence: JSON.stringify(readArray(body, "evidence") ?? []),
+		sourceKind: readString(body, "source_kind"),
+		sourceId: readString(body, "source_id"),
+		sourcePath: readString(body, "source_path"),
+		sourceRoot: readString(body, "source_root"),
+		claimAttributeId: readString(body, "claim_attribute_id"),
+		createdBy: resolveMutationActor(c, readString(body, "created_by") ?? "operator").changedBy,
+	};
 }
 
 function resolveAgent(c: Context, requested: string | undefined): { agentId: string; response?: Response } {
@@ -580,103 +602,70 @@ export function registerOntologyRoutes(app: Hono): void {
 	});
 
 	app.get("/api/ontology/assertions", async (c) => {
-		const requestedReadAgent = c.req.query("agent_id") ?? c.req.query("agentId");
-		const readScope = await resolveKnowledgeReadScope(c, requestedReadAgent);
-
-		const scoped = { agentId: readScope.reach.kind === "all" ? "default" : readScope.reach.agentId };
+		const readScope = await resolveKnowledgeReadScope(c, c.req.query("agent_id") ?? c.req.query("agentId"));
+		const agentId = readScope.reach.kind === "all" ? "default" : readScope.reach.agentId;
 		try {
-			validateEpistemicObserverScope(scoped.agentId, c.req.query("observer_id"));
+			requireOwnObserver(agentId, c.req.query("observer_id"));
 		} catch (err) {
 			return c.json({ error: messageForError(err) }, statusForError(err));
 		}
-		const predicate = parseEpistemicAssertionPredicate(c.req.query("predicate"));
+		const predicate = listed(EPISTEMIC_ASSERTION_PREDICATES, c.req.query("predicate"));
 		if (c.req.query("predicate") && !predicate) return c.json({ error: "predicate is invalid" }, 400);
-		const status = parseEpistemicAssertionStatus(c.req.query("status"));
+		const status = listed([...EPISTEMIC_ASSERTION_STATUSES, "all"] as const, c.req.query("status"));
 		if (c.req.query("status") && !status) return c.json({ error: "status is invalid" }, 400);
 		return c.json(
-			await listEpistemicAssertions(
-				{
-					agentId: scoped.agentId,
-					observerId: c.req.query("observer_id"),
-					entity: c.req.query("entity"),
-					entityId: c.req.query("entity_id"),
-					predicate,
-					status,
-					speaker: c.req.query("speaker"),
-					sourceKind: c.req.query("source_kind"),
-					sourceId: c.req.query("source_id"),
-					query: c.req.query("query"),
-					limit: parseBoundedInt(c.req.query("limit"), 50, 1, 200),
-					offset: parseBoundedInt(c.req.query("offset"), 0, 0, 10_000),
-				},
-				readScope,
-			),
+			await graphRead(readScope, {
+				op: "assertions",
+				entity: c.req.query("entity"),
+				entityId: c.req.query("entity_id"),
+				predicate,
+				status: status === "all" ? undefined : (status ?? "active"),
+				speaker: c.req.query("speaker"),
+				sourceKind: c.req.query("source_kind"),
+				sourceId: c.req.query("source_id"),
+				query: c.req.query("query"),
+				limit: parseBoundedInt(c.req.query("limit"), 50, 1, 200),
+				offset: parseBoundedInt(c.req.query("offset"), 0, 0, 10_000),
+			}),
 		);
 	});
 
 	app.get("/api/ontology/contradictions", async (c) => {
-		const requestedReadAgent = c.req.query("agent_id") ?? c.req.query("agentId");
-		const readScope = await resolveKnowledgeReadScope(c, requestedReadAgent);
-
-		const scoped = { agentId: readScope.reach.kind === "all" ? "default" : readScope.reach.agentId };
-		const status = parseOntologyContradictionStatus(c.req.query("status"));
+		const readScope = await resolveKnowledgeReadScope(c, c.req.query("agent_id") ?? c.req.query("agentId"));
+		const status = listed([...ONTOLOGY_CONTRADICTION_STATUSES, "all"] as const, c.req.query("status"));
 		if (c.req.query("status") && !status) return c.json({ error: "status is invalid" }, 400);
 		return c.json(
-			await listOntologyContradictions(
-				getDbAccessor(),
-				{
-					agentId: scoped.agentId,
-					entity: c.req.query("entity"),
-					entityId: c.req.query("entity_id"),
-					aspectId: c.req.query("aspect_id"),
-					groupKey: c.req.query("group"),
-					claimKey: c.req.query("claim"),
-					sourceId: c.req.query("source_id"),
-					status,
-					limit: parseBoundedInt(c.req.query("limit"), 50, 1, 200),
-					offset: parseBoundedInt(c.req.query("offset"), 0, 0, 10_000),
-				},
-				readScope,
-			),
+			await graphRead(readScope, {
+				op: "contradictions",
+				entity: c.req.query("entity"),
+				entityId: c.req.query("entity_id"),
+				aspectId: c.req.query("aspect_id"),
+				groupKey: c.req.query("group"),
+				claimKey: c.req.query("claim"),
+				sourceId: c.req.query("source_id"),
+				status: status === "all" ? undefined : (status ?? "active"),
+				limit: parseBoundedInt(c.req.query("limit"), 50, 1, 200),
+				offset: parseBoundedInt(c.req.query("offset"), 0, 0, 10_000),
+			}),
 		);
 	});
 
 	app.get("/api/ontology/contradictions/:id", async (c) => {
-		const requestedReadAgent = c.req.query("agent_id") ?? c.req.query("agentId");
-		const readScope = await resolveKnowledgeReadScope(c, requestedReadAgent);
-
-		const scoped = { agentId: readScope.reach.kind === "all" ? "default" : readScope.reach.agentId };
-		const contradiction = await getOntologyContradiction(
-			getDbAccessor(),
-			{
-				agentId: scoped.agentId,
-				id: c.req.param("id"),
-			},
-			readScope,
-		);
+		const readScope = await resolveKnowledgeReadScope(c, c.req.query("agent_id") ?? c.req.query("agentId"));
+		const contradiction = await graphRead(readScope, { op: "contradiction", id: c.req.param("id") });
 		if (contradiction === null) return c.json({ error: "Contradiction not found" }, 404);
 		return c.json(contradiction);
 	});
 
 	app.get("/api/ontology/assertions/:id", async (c) => {
-		const requestedReadAgent = c.req.query("agent_id") ?? c.req.query("agentId");
-		const readScope = await resolveKnowledgeReadScope(c, requestedReadAgent);
-
-		const scoped = { agentId: readScope.reach.kind === "all" ? "default" : readScope.reach.agentId };
+		const readScope = await resolveKnowledgeReadScope(c, c.req.query("agent_id") ?? c.req.query("agentId"));
+		const agentId = readScope.reach.kind === "all" ? "default" : readScope.reach.agentId;
 		try {
-			validateEpistemicObserverScope(scoped.agentId, c.req.query("observer_id"));
+			requireOwnObserver(agentId, c.req.query("observer_id"));
 		} catch (err) {
 			return c.json({ error: messageForError(err) }, statusForError(err));
 		}
-		const assertion = await getEpistemicAssertion(
-			getDbAccessor(),
-			{
-				agentId: scoped.agentId,
-				id: c.req.param("id"),
-				observerId: c.req.query("observer_id"),
-			},
-			readScope,
-		);
+		const assertion = await graphRead(readScope, { op: "assertion", id: c.req.param("id") });
 		if (assertion === null) return c.json({ error: "Assertion not found" }, 404);
 		return c.json(assertion);
 	});
@@ -686,27 +675,13 @@ export function registerOntologyRoutes(app: Hono): void {
 		const scoped = resolveAgent(c, c.req.query("agent_id") ?? readString(body, "agent_id"));
 		if (scoped.response) return scoped.response;
 		try {
+			const assertion = assertionDraft(c, body);
+			const readScope = await resolveKnowledgeReadScope(c, scoped.agentId);
 			return c.json(
-				createEpistemicAssertion(getDbAccessor(), {
-					readScope: await resolveKnowledgeReadScope(c, scoped.agentId),
-					agentId: scoped.agentId,
-					observerId: readString(body, "observer_id") ?? null,
-					entity: readString(body, "entity"),
-					entityId: readString(body, "entity_id"),
-					predicate: readString(body, "predicate") ?? "",
-					content: readString(body, "content") ?? "",
-					speaker: readString(body, "speaker") ?? null,
-					assertedAt: readString(body, "asserted_at") ?? null,
-					confidence: readNumber(body, "confidence"),
-					evidence: readArray(body, "evidence"),
-					sourceKind: readString(body, "source_kind") ?? null,
-					sourceId: readString(body, "source_id") ?? null,
-					sourcePath: readString(body, "source_path") ?? null,
-					sourceRoot: readString(body, "source_root") ?? null,
-					claimAttributeId: readString(body, "claim_attribute_id") ?? null,
-					createdBy: resolveMutationActor(c, readString(body, "created_by") ?? "operator").changedBy,
-					author: c.get("author"),
-				}),
+				await writeAssertion(readScope, scoped.agentId, (header, limits) => ({
+					op: "ontology.createAssertion",
+					payload: { ...header, input: { limits, assertion } },
+				})),
 				201,
 			);
 		} catch (err) {
@@ -721,13 +696,12 @@ export function registerOntologyRoutes(app: Hono): void {
 		const attributeId = readString(body, "attribute_id");
 		if (!attributeId) return c.json({ error: "attribute_id is required" }, 400);
 		try {
+			const readScope = await resolveKnowledgeReadScope(c, scoped.agentId);
 			return c.json(
-				linkEpistemicAssertionClaim(getDbAccessor(), {
-					readScope: await resolveKnowledgeReadScope(c, scoped.agentId),
-					agentId: scoped.agentId,
-					id: c.req.param("id"),
-					attributeId,
-				}),
+				await writeAssertion(readScope, scoped.agentId, (header, limits) => ({
+					op: "ontology.linkAssertion",
+					payload: { ...header, input: { limits, id: c.req.param("id"), attributeId } },
+				})),
 			);
 		} catch (err) {
 			return c.json({ error: messageForError(err) }, statusForError(err));
@@ -739,15 +713,16 @@ export function registerOntologyRoutes(app: Hono): void {
 		const scoped = resolveAgent(c, c.req.query("agent_id") ?? readString(body, "agent_id"));
 		if (scoped.response) return scoped.response;
 		try {
+			const readScope = await resolveKnowledgeReadScope(c, scoped.agentId);
+			const archivedBy = resolveMutationActor(c, readString(body, "actor") ?? "operator").changedBy;
 			return c.json(
-				archiveEpistemicAssertion(getDbAccessor(), {
-					readScope: await resolveKnowledgeReadScope(c, scoped.agentId),
-					agentId: scoped.agentId,
-					id: c.req.param("id"),
-					actor: resolveMutationActor(c, readString(body, "actor") ?? "operator").changedBy,
-					author: c.get("author"),
-					reason: readString(body, "reason") ?? null,
-				}),
+				await writeAssertion(readScope, scoped.agentId, (header, limits) => ({
+					op: "ontology.archiveAssertion",
+					payload: {
+						...header,
+						input: { limits, id: c.req.param("id"), archivedBy, reason: readString(body, "reason") },
+					},
+				})),
 			);
 		} catch (err) {
 			return c.json({ error: messageForError(err) }, statusForError(err));
@@ -759,28 +734,13 @@ export function registerOntologyRoutes(app: Hono): void {
 		const scoped = resolveAgent(c, c.req.query("agent_id") ?? readString(body, "agent_id"));
 		if (scoped.response) return scoped.response;
 		try {
+			const replacement = assertionDraft(c, body);
+			const readScope = await resolveKnowledgeReadScope(c, scoped.agentId);
 			return c.json(
-				supersedeEpistemicAssertion(getDbAccessor(), {
-					readScope: await resolveKnowledgeReadScope(c, scoped.agentId),
-					agentId: scoped.agentId,
-					observerId: readString(body, "observer_id") ?? null,
-					oldAssertionId: c.req.param("id"),
-					entity: readString(body, "entity"),
-					entityId: readString(body, "entity_id"),
-					predicate: readString(body, "predicate") ?? "",
-					content: readString(body, "content") ?? "",
-					speaker: readString(body, "speaker") ?? null,
-					assertedAt: readString(body, "asserted_at") ?? null,
-					confidence: readNumber(body, "confidence"),
-					evidence: readArray(body, "evidence"),
-					sourceKind: readString(body, "source_kind") ?? null,
-					sourceId: readString(body, "source_id") ?? null,
-					sourcePath: readString(body, "source_path") ?? null,
-					sourceRoot: readString(body, "source_root") ?? null,
-					claimAttributeId: readString(body, "claim_attribute_id") ?? null,
-					createdBy: resolveMutationActor(c, readString(body, "created_by") ?? "operator").changedBy,
-					author: c.get("author"),
-				}),
+				await writeAssertion(readScope, scoped.agentId, (header, limits) => ({
+					op: "ontology.supersedeAssertion",
+					payload: { ...header, input: { limits, id: c.req.param("id"), replacement } },
+				})),
 			);
 		} catch (err) {
 			return c.json({ error: messageForError(err) }, statusForError(err));

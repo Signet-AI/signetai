@@ -243,7 +243,6 @@ describe("MemoryBench Dreaming gate", () => {
 			"platform/daemon/src/memory/derived-memory-provenance.ts",
 			"platform/daemon/src/ontology/graph/hygiene.ts",
 			"platform/daemon/src/recall/text/tokenizer.ts",
-			"platform/daemon/src/ontology/contradictions/state.ts",
 			"platform/daemon/src/ontology/evidence/evidence.ts",
 		];
 		const gateDependencies = readGateDependencyPaths();

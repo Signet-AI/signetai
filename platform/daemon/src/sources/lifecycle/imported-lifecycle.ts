@@ -1,10 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
-import { coreCall, type ChangedRows } from "@signet/core-binding";
+import { coreCall, type ChangedRows, reconcileContradictionsInTx } from "@signet/core-binding";
 import { SOURCE_CHUNK_SOURCE_TYPE } from "@signet/core";
 import type { WriteDb } from "../../db/owner/accessor";
 import { dbOwnerMarkImportedSourceUnsupported } from "../../db/owner/runtime";
 import { countChanges, syncVecDeleteByEmbeddingIds } from "../../db/owner/helpers";
-import { reconcileOntologyContradictionsInTx } from "../../ontology/contradictions/state";
 import { enqueueDreamingAttentionInTx } from "../../dreaming/passes/attention";
 
 export interface MarkImportedSourceUnsupportedInput {
@@ -133,8 +132,9 @@ export function markImportedSourceUnsupportedInTx(
 			)
 			.run(now, "source-lifecycle", archiveReason, now, agentId, sourceId),
 	);
-	reconcileOntologyContradictionsInTx(db, { agentId, sourceId });
-	for (const entityId of entityIdValues) reconcileOntologyContradictionsInTx(db, { agentId, entityId });
+	reconcileContradictionsInTx(db, { agentId, affected: { kind: "source", id: sourceId } });
+	for (const entityId of entityIdValues)
+		reconcileContradictionsInTx(db, { agentId, affected: { kind: "entity", id: entityId } });
 
 	enqueueDreamingAttentionInTx(db, {
 		agentId,

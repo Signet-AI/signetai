@@ -7,15 +7,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
 import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
+import { OntologyAssertionError, requireOwnObserver } from "./assertions";
 import {
-	archiveEpistemicAssertion,
-	createEpistemicAssertion,
-	getEpistemicAssertion,
-	linkEpistemicAssertionClaim,
-	listEpistemicAssertions,
-	OntologyAssertionError,
-	supersedeEpistemicAssertion,
-} from "./assertions";
+	archiveAssertion,
+	createAssertion,
+	getAssertion,
+	linkAssertion,
+	listAssertions,
+	supersedeAssertion,
+} from "../../../test-support/assertion-fixture";
 import { extractOntologyProposals } from "../extraction/source-extraction";
 import { registerOntologyRoutes } from "../../http/routes/ontology-routes";
 
@@ -90,8 +90,7 @@ describe("epistemic assertions", () => {
 		rmSync(dir, { recursive: true, force: true });
 	});
 
-	it("rejects mutations of an existing assertion after its agent is archived", () => {
-		const accessor = getDbAccessor();
+	it("rejects mutations of an existing assertion after its agent is archived", async () => {
 		const input = {
 			agentId: "ant",
 			entityId: "entity-signet",
@@ -100,7 +99,7 @@ describe("epistemic assertions", () => {
 			createdBy: "test",
 			evidence: [{ source_kind: "test", quote: "assertion" }],
 		};
-		const assertion = createEpistemicAssertion(accessor, input);
+		const assertion = await createAssertion(input);
 		const read = () =>
 			getSyncDbAccessor().withReadDb((db) => ({
 				assertions: db.prepare("SELECT * FROM epistemic_assertions ORDER BY id").all(),
@@ -115,13 +114,12 @@ describe("epistemic assertions", () => {
 			);
 		});
 		const writes = [
-			() => archiveEpistemicAssertion(accessor, { id: assertion.id, agentId: "ant", actor: "test" }),
-			() => linkEpistemicAssertionClaim(accessor, { id: assertion.id, agentId: "ant", attributeId: "attr-signet" }),
-			() =>
-				supersedeEpistemicAssertion(accessor, { ...input, oldAssertionId: assertion.id, content: "Do not write this" }),
+			() => archiveAssertion({ id: assertion.id, agentId: "ant", actor: "test" }),
+			() => linkAssertion({ id: assertion.id, agentId: "ant", attributeId: "attr-signet" }),
+			() => supersedeAssertion({ ...input, oldAssertionId: assertion.id, content: "Do not write this" }),
 		];
 		for (const write of writes) {
-			expect(write).toThrow("agent_write_fenced");
+			await expect(write()).rejects.toThrow("agent_write_fenced");
 			expect(read()).toEqual(before);
 		}
 	});
@@ -134,7 +132,7 @@ describe("epistemic assertions", () => {
 				)
 				.run(),
 		);
-		const assertion = createEpistemicAssertion(getDbAccessor(), {
+		const assertion = await createAssertion({
 			agentId: "ant",
 			entity: "Signet",
 			predicate: "believes",
@@ -153,17 +151,15 @@ describe("epistemic assertions", () => {
 		expect(assertion.confidence).toBeCloseTo(0.91);
 		expect(assertion.evidence).toEqual([{ quote: "who believes what" }]);
 
-		const list = await listEpistemicAssertions({ agentId: "ant", speaker: "Nicholai" }, own("ant"));
+		const list = await listAssertions({ speaker: "Nicholai" }, own("ant"));
 		expect(list.items).toHaveLength(1);
 		expect(list.items[0]?.id).toBe(assertion.id);
-		expect((await getEpistemicAssertion(getDbAccessor(), { agentId: "ant", id: assertion.id }))?.content).toContain(
-			"believes what",
-		);
-		expect((await listEpistemicAssertions({ agentId: "dot", status: "all" }, own("dot"))).items).toHaveLength(0);
+		expect((await getAssertion(assertion.id, own("ant")))?.content).toContain("believes what");
+		expect((await listAssertions({ status: "all" }, own("dot"))).items).toHaveLength(0);
 	});
 
 	it("keeps directional beliefs separate by the agent-scoped observer", async () => {
-		const ant = createEpistemicAssertion(getDbAccessor(), {
+		const ant = await createAssertion({
 			agentId: "ant",
 			observerId: "ant",
 			entity: "Signet",
@@ -172,7 +168,7 @@ describe("epistemic assertions", () => {
 			speaker: "Alice",
 			evidence: [{ quote: "Alice believes local-first" }],
 		});
-		const dot = createEpistemicAssertion(getDbAccessor(), {
+		const dot = await createAssertion({
 			agentId: "dot",
 			observerId: "dot",
 			entity: "Other",
@@ -184,17 +180,17 @@ describe("epistemic assertions", () => {
 
 		expect(ant.observerId).toBe("ant");
 		expect(dot.observerId).toBe("dot");
-		expect((await listEpistemicAssertions({ agentId: "ant", observerId: "ant" }, own("ant"))).items).toEqual(
+		expect((await listAssertions({}, own("ant"))).items).toEqual(
 			expect.arrayContaining([expect.objectContaining({ id: ant.id, content: ant.content })]),
 		);
-		expect((await listEpistemicAssertions({ agentId: "dot", observerId: "dot" }, own("dot"))).items).toEqual(
+		expect((await listAssertions({}, own("dot"))).items).toEqual(
 			expect.arrayContaining([expect.objectContaining({ id: dot.id, content: dot.content })]),
 		);
-		expect((await listEpistemicAssertions({ agentId: "ant" }, own("ant"))).items).toHaveLength(1);
+		expect((await listAssertions({}, own("ant"))).items).toHaveLength(1);
 	});
 
 	it("exposes observer-scoped assertion queries through the API", async () => {
-		const assertion = createEpistemicAssertion(getDbAccessor(), {
+		const assertion = await createAssertion({
 			agentId: "ant",
 			entity: "Signet",
 			predicate: "believes",
@@ -290,10 +286,16 @@ describe("epistemic assertions", () => {
 			["dot", extractedDot],
 		] as const)
 			for (const assertion of result.assertions)
-				createEpistemicAssertion(getDbAccessor(), {
+				await createAssertion({
 					agentId,
-					...assertion,
+					entity: assertion.entity,
 					entityId: assertion.entity_id,
+					predicate: assertion.predicate,
+					content: assertion.content,
+					speaker: assertion.speaker,
+					assertedAt: assertion.asserted_at,
+					confidence: assertion.confidence,
+					evidence: assertion.evidence,
 					sourceKind: "transcript",
 					sourceId: `shared-conversation-${agentId}`,
 				});
@@ -322,8 +324,8 @@ describe("epistemic assertions", () => {
 	});
 
 	it("rejects a peer observer and cross-scope semantic premise", async () => {
-		expect(() =>
-			createEpistemicAssertion(getDbAccessor(), {
+		await expect(
+			createAssertion({
 				agentId: "ant",
 				observerId: "dot",
 				entity: "Signet",
@@ -331,10 +333,10 @@ describe("epistemic assertions", () => {
 				content: "A peer observer must not be fabricated.",
 				evidence: [{ quote: "fabricated observer" }],
 			}),
-		).toThrow(OntologyAssertionError);
+		).rejects.toThrow(OntologyAssertionError);
 
-		expect(() =>
-			createEpistemicAssertion(getDbAccessor(), {
+		await expect(
+			createAssertion({
 				agentId: "ant",
 				observerId: "ant",
 				entity: "Signet",
@@ -344,14 +346,12 @@ describe("epistemic assertions", () => {
 				sourceKind: "ontology_claim",
 				sourceId: "attr-other",
 			}),
-		).toThrow(OntologyAssertionError);
+		).rejects.toThrow(OntologyAssertionError);
 
-		await expect(listEpistemicAssertions({ agentId: "ant", observerId: "dot" }, own("ant"))).rejects.toThrow(
-			OntologyAssertionError,
-		);
+		expect(() => requireOwnObserver("ant", "dot")).toThrow(OntologyAssertionError);
 
-		expect(() =>
-			createEpistemicAssertion(getDbAccessor(), {
+		await expect(
+			createAssertion({
 				agentId: "ant",
 				entity: "Signet",
 				predicate: "claims",
@@ -359,11 +359,11 @@ describe("epistemic assertions", () => {
 				evidence: [{ quote: "missing source" }],
 				sourceKind: "ontology_claim",
 			}),
-		).toThrow(OntologyAssertionError);
+		).rejects.toThrow(OntologyAssertionError);
 	});
 
-	it("links assertions to same-agent claim attributes and rejects cross-entity links", () => {
-		const assertion = createEpistemicAssertion(getDbAccessor(), {
+	it("links assertions to same-agent claim attributes and rejects cross-entity links", async () => {
+		const assertion = await createAssertion({
 			agentId: "ant",
 			entityId: "entity-signet",
 			predicate: "claims",
@@ -371,24 +371,24 @@ describe("epistemic assertions", () => {
 			evidence: [{ source_kind: "test", quote: "assertion" }],
 		});
 
-		const linked = linkEpistemicAssertionClaim(getDbAccessor(), {
+		const linked = await linkAssertion({
 			agentId: "ant",
 			id: assertion.id,
 			attributeId: "attr-signet",
 		});
 		expect(linked.claimAttributeId).toBe("attr-signet");
 
-		expect(() =>
-			linkEpistemicAssertionClaim(getDbAccessor(), {
+		await expect(
+			linkAssertion({
 				agentId: "dot",
 				id: assertion.id,
 				attributeId: "attr-signet",
 			}),
-		).toThrow(OntologyAssertionError);
+		).rejects.toThrow(OntologyAssertionError);
 	});
 
-	it("rejects links to inactive claim attribute versions", () => {
-		const assertion = createEpistemicAssertion(getDbAccessor(), {
+	it("rejects links to inactive claim attribute versions", async () => {
+		const assertion = await createAssertion({
 			agentId: "ant",
 			entityId: "entity-signet",
 			predicate: "claims",
@@ -397,17 +397,17 @@ describe("epistemic assertions", () => {
 		});
 
 		for (const attributeId of ["attr-superseded", "attr-deleted"]) {
-			expect(() =>
-				linkEpistemicAssertionClaim(getDbAccessor(), {
+			await expect(
+				linkAssertion({
 					agentId: "ant",
 					id: assertion.id,
 					attributeId,
 				}),
-			).toThrow(OntologyAssertionError);
+			).rejects.toThrow(OntologyAssertionError);
 		}
 
-		expect(() =>
-			createEpistemicAssertion(getDbAccessor(), {
+		await expect(
+			createAssertion({
 				agentId: "ant",
 				entityId: "entity-signet",
 				predicate: "claims",
@@ -415,11 +415,11 @@ describe("epistemic assertions", () => {
 				evidence: [{ source_kind: "test", quote: "inactive claim" }],
 				claimAttributeId: "attr-superseded",
 			}),
-		).toThrow(OntologyAssertionError);
+		).rejects.toThrow(OntologyAssertionError);
 	});
 
 	it("archives and supersedes assertions without deleting evidence", async () => {
-		const first = createEpistemicAssertion(getDbAccessor(), {
+		const first = await createAssertion({
 			agentId: "ant",
 			entity: "Signet",
 			predicate: "claims",
@@ -428,7 +428,7 @@ describe("epistemic assertions", () => {
 			sourceKind: "transcript",
 		});
 
-		const next = supersedeEpistemicAssertion(getDbAccessor(), {
+		const next = await supersedeAssertion({
 			agentId: "ant",
 			oldAssertionId: first.id,
 			entity: "Signet",
@@ -439,9 +439,9 @@ describe("epistemic assertions", () => {
 		});
 
 		expect(next.supersedesAssertionId).toBe(first.id);
-		expect((await getEpistemicAssertion(getDbAccessor(), { agentId: "ant", id: first.id }))?.status).toBe("superseded");
+		expect((await getAssertion(first.id, own("ant")))?.status).toBe("superseded");
 
-		const archived = archiveEpistemicAssertion(getDbAccessor(), {
+		const archived = await archiveAssertion({
 			agentId: "ant",
 			id: next.id,
 			actor: "test",
@@ -452,7 +452,7 @@ describe("epistemic assertions", () => {
 	});
 
 	it("rejects supersede requests that change the subject entity", async () => {
-		const first = createEpistemicAssertion(getDbAccessor(), {
+		const first = await createAssertion({
 			agentId: "ant",
 			entity: "Signet",
 			predicate: "believes",
@@ -461,8 +461,8 @@ describe("epistemic assertions", () => {
 			sourceKind: "transcript",
 		});
 
-		expect(() =>
-			supersedeEpistemicAssertion(getDbAccessor(), {
+		await expect(
+			supersedeAssertion({
 				agentId: "ant",
 				oldAssertionId: first.id,
 				entityId: "entity-rival",
@@ -471,13 +471,13 @@ describe("epistemic assertions", () => {
 				evidence: [{ quote: "different entity" }],
 				sourceKind: "transcript",
 			}),
-		).toThrow(OntologyAssertionError);
+		).rejects.toThrow(OntologyAssertionError);
 
-		expect((await getEpistemicAssertion(getDbAccessor(), { agentId: "ant", id: first.id }))?.status).toBe("active");
+		expect((await getAssertion(first.id, own("ant")))?.status).toBe("active");
 	});
 
 	it("preserves the old predicate when route supersede omits a replacement predicate", async () => {
-		const first = createEpistemicAssertion(getDbAccessor(), {
+		const first = await createAssertion({
 			agentId: "ant",
 			entity: "Signet",
 			predicate: "believes",
@@ -503,24 +503,24 @@ describe("epistemic assertions", () => {
 		expect(next.supersedesAssertionId).toBe(first.id);
 	});
 
-	it("rejects invalid assertions before writing", () => {
-		expect(() =>
-			createEpistemicAssertion(getDbAccessor(), {
+	it("rejects invalid assertions before writing", async () => {
+		await expect(
+			createAssertion({
 				agentId: "ant",
 				entity: "Signet",
 				predicate: "maybe",
 				content: "Invalid predicate.",
 				evidence: [{ quote: "invalid" }],
 			}),
-		).toThrow(OntologyAssertionError);
+		).rejects.toThrow(OntologyAssertionError);
 
-		expect(() =>
-			createEpistemicAssertion(getDbAccessor(), {
+		await expect(
+			createAssertion({
 				agentId: "ant",
 				entity: "Signet",
 				predicate: "claims",
 				content: "No provenance.",
 			}),
-		).toThrow(OntologyAssertionError);
+		).rejects.toThrow(OntologyAssertionError);
 	});
 });

@@ -10,10 +10,11 @@ use crate::isolation_authorization::{
     require_principal_in_tx, require_project,
 };
 use crate::isolation_contract::{
-    IsolationErrorCode, IsolationPermission, IsolationPrincipal, RequestedReach,
+    IsolationErrorCode, IsolationPermission, IsolationPrincipal, ReadLimits, RequestedReach,
 };
 use crate::isolation_scope::{
-    Compartments, ReadScope, reached_scope_in_tx, require_reach, resolve_scope_in_tx,
+    Compartments, ReadScope, limited_scope_in_tx, reached_scope_in_tx, require_reach,
+    resolve_scope_in_tx,
 };
 use crate::{Error, Params, Result, Rows, Value};
 use std::cell::RefCell;
@@ -23,6 +24,7 @@ pub(crate) enum DomainPolicy {
     Read,
     Remember,
     Modify,
+    Assertion,
     Forget,
     Recover,
     Recall,
@@ -114,6 +116,25 @@ impl Permit<'_> {
         self.admitted_memory
             .borrow_mut()
             .take_if(|row| row.first("id").and_then(Value::as_str) == Some(id))
+    }
+    pub(crate) fn read_scope(&self, tx: &mut Tx<'_>, limits: &ReadLimits) -> Result<ReadScope> {
+        let scope = self.scope()?;
+        let authority = self.principal().ok_or(Error::AuthorityChanged)?;
+        let same_agent = match &limits.requested_reach {
+            RequestedReach::All => true,
+            RequestedReach::Own { agent_id }
+            | RequestedReach::Shared { agent_id }
+            | RequestedReach::Group { agent_id, .. } => *agent_id == scope.agent_id,
+        };
+        if !same_agent
+            || scope.project.is_some()
+            || scope.compartment_id.is_some()
+            || scope.session_key.is_some()
+        {
+            return Err(Error::AuthorityChanged);
+        }
+        require_reach(tx, authority, &limits.requested_reach)?;
+        limited_scope_in_tx(tx, authority, limits)
     }
     pub fn target(&self) -> &DomainTarget {
         &self.target
@@ -679,6 +700,12 @@ pub fn record_domain_reply_in_tx(
         let receipt = serde_json::json!({"objects": objects, "reply": reply});
         return Ok(WriteResult::Separate { reply, receipt });
     }
+    if op.policy() == DomainPolicy::Assertion {
+        return Ok(match crate::ontology::assertion_receipt(&reply) {
+            Some(receipt) => WriteResult::Separate { reply, receipt },
+            None => WriteResult::Unrecorded(reply),
+        });
+    }
     if consumes_lease(op)
         && let Some(continuation) = permit.continuation()
     {
@@ -763,6 +790,9 @@ pub fn replay_domain_reply_in_tx(
             return Err(Error::AuthorityChanged);
         }
         return Ok(result.reply.into());
+    }
+    if op.policy() == DomainPolicy::Assertion {
+        return crate::ontology::replay_assertion_in_tx(tx, permit, receipt);
     }
     if op == DomainOperation::SaveAggregateMemory {
         crate::memory_lineage::aggregate::authorize_replay(tx, permit, &receipt)?;
@@ -913,7 +943,7 @@ fn authorize_write(
             let authority = principal_in_tx(tx, principal, &header.now)?;
             let permission = match policy {
                 DomainPolicy::Remember => IsolationPermission::Remember,
-                DomainPolicy::Modify => IsolationPermission::Modify,
+                DomainPolicy::Modify | DomainPolicy::Assertion => IsolationPermission::Modify,
                 DomainPolicy::Forget => IsolationPermission::Forget,
                 DomainPolicy::Recover => IsolationPermission::Recover,
                 DomainPolicy::Recall => IsolationPermission::Recall,
@@ -995,7 +1025,9 @@ fn authorize_write(
                         }
                         require_writable_agent_in_tx(tx, scope)?;
                     }
-                    require_audience_in_tx(tx, &authority, scope)?;
+                    if policy != DomainPolicy::Assertion {
+                        require_audience_in_tx(tx, &authority, scope)?;
+                    }
                 } else if op != DomainOperation::PurgeAuthoredMemoryPage
                     && (authority.bound_agent_id().is_some()
                         || authority.allowed_projects().is_some())

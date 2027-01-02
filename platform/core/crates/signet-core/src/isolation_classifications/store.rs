@@ -6,7 +6,7 @@ use crate::executor::Tx;
 use crate::isolation_contract::IsolationErrorCode;
 use crate::{Error, Params, Result, Value};
 
-pub(super) type Row = BTreeMap<String, Value>;
+pub(crate) type Row = BTreeMap<String, Value>;
 
 pub(super) fn denied(code: IsolationErrorCode) -> Error {
     Error::Isolation(code)
@@ -54,7 +54,7 @@ pub(super) fn timestamp(now: &str) -> Result<String> {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct TableInfo {
+pub(crate) struct TableInfo {
     pub columns: BTreeSet<String>,
     pub key: &'static str,
     pub select: String,
@@ -62,7 +62,7 @@ pub(super) struct TableInfo {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct ContentRow {
+pub(crate) struct ContentRow {
     pub table: String,
     pub row: Row,
     pub key: String,
@@ -132,7 +132,7 @@ const SELECTED: [&str; 26] = [
     "visibility",
 ];
 
-pub(super) struct Store<'a, 'c> {
+pub(crate) struct Store<'a, 'c> {
     pub tx: &'a mut Tx<'c>,
     pub now: String,
     seed: String,

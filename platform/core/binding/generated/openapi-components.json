@@ -131,6 +131,75 @@
       "title": "AdvanceRecallEpochPayload",
       "type": "object"
     },
+    "AffectedContradictions": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "agent",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "contradiction",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "entity",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "source",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "AffectedContradictions"
+    },
     "AgentArchive": {
       "additionalProperties": false,
       "properties": {
@@ -585,6 +654,33 @@
       "title": "ArchiveAndRemoveAgentPayload",
       "type": "object"
     },
+    "ArchiveAssertion": {
+      "additionalProperties": false,
+      "properties": {
+        "archivedBy": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "limits": {
+          "$ref": "#/components/schemas/ReadLimits"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "limits",
+        "id",
+        "archivedBy"
+      ],
+      "title": "ArchiveAssertion",
+      "type": "object"
+    },
     "AspectCounts": {
       "properties": {
         "attributeCount": {
@@ -624,6 +720,237 @@
       ],
       "title": "AspectWithCounts",
       "type": "object"
+    },
+    "AssertionDraft": {
+      "additionalProperties": false,
+      "properties": {
+        "assertedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "claimAttributeId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "confidence": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "content": {
+          "type": "string"
+        },
+        "createdBy": {
+          "type": "string"
+        },
+        "entity": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "entityId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "evidence": {
+          "type": "string"
+        },
+        "observerId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "predicate": {
+          "type": "string"
+        },
+        "sourceId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceKind": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourcePath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceRoot": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "speaker": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "predicate",
+        "content",
+        "evidence",
+        "createdBy"
+      ],
+      "title": "AssertionDraft",
+      "type": "object"
+    },
+    "AssertionFilter": {
+      "additionalProperties": false,
+      "properties": {
+        "entity": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "entityId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "limit": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "offset": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "predicate": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/EpistemicAssertionPredicate"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "query": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceKind": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "speaker": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/EpistemicAssertionStatus"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "limit",
+        "offset"
+      ],
+      "title": "AssertionFilter",
+      "type": "object"
+    },
+    "AssertionOutcome": {
+      "oneOf": [
+        {
+          "properties": {
+            "status": {
+              "const": "saved",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/components/schemas/EpistemicAssertion"
+            }
+          },
+          "required": [
+            "status",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "status": {
+              "const": "refused",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/components/schemas/AssertionRefusal"
+            }
+          },
+          "required": [
+            "status",
+            "value"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "AssertionOutcome"
+    },
+    "AssertionRefusal": {
+      "properties": {
+        "kind": {
+          "$ref": "#/components/schemas/AssertionRefusalKind"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "message"
+      ],
+      "title": "AssertionRefusal",
+      "type": "object"
+    },
+    "AssertionRefusalKind": {
+      "enum": [
+        "invalid",
+        "forbidden",
+        "notFound",
+        "conflict"
+      ],
+      "title": "AssertionRefusalKind",
+      "type": "string"
     },
     "AttributeKind": {
       "enum": [
@@ -6979,6 +7306,108 @@
       "title": "ContinuityScore",
       "type": "object"
     },
+    "ContradictionFilter": {
+      "additionalProperties": false,
+      "properties": {
+        "aspectId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "claimKey": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "entity": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "entityId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "groupKey": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "limit": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "offset": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "sourceId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/OntologyContradictionStatus"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "limit",
+        "offset"
+      ],
+      "title": "ContradictionFilter",
+      "type": "object"
+    },
+    "ContradictionReason": {
+      "enum": [
+        "negation_mismatch",
+        "antonym_conflict"
+      ],
+      "title": "ContradictionReason",
+      "type": "string"
+    },
+    "ContradictionRisk": {
+      "properties": {
+        "detected": {
+          "type": "boolean"
+        },
+        "lexicalOverlap": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/ContradictionReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "detected",
+        "lexicalOverlap"
+      ],
+      "title": "ContradictionRisk",
+      "type": "object"
+    },
     "CountResponse": {
       "properties": {
         "count": {
@@ -6991,6 +7420,23 @@
         "count"
       ],
       "title": "CountResponse",
+      "type": "object"
+    },
+    "CreateAssertion": {
+      "additionalProperties": false,
+      "properties": {
+        "assertion": {
+          "$ref": "#/components/schemas/AssertionDraft"
+        },
+        "limits": {
+          "$ref": "#/components/schemas/ReadLimits"
+        }
+      },
+      "required": [
+        "limits",
+        "assertion"
+      ],
+      "title": "CreateAssertion",
       "type": "object"
     },
     "DeadlineUpdate": {
@@ -8088,6 +8534,10 @@
         "recall.recordSearchObservation",
         "recall.check",
         "recall.ledgerRead",
+        "ontology.createAssertion",
+        "ontology.linkAssertion",
+        "ontology.archiveAssertion",
+        "ontology.supersedeAssertion",
         "memory.saveAggregate",
         "memory.commitCompaction",
         "memory.purgeAuthoredPage",
@@ -9554,6 +10004,74 @@
           "additionalProperties": false,
           "properties": {
             "input": {
+              "$ref": "#/components/schemas/CreateAssertion"
+            },
+            "op": {
+              "const": "ontology.createAssertion",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/LinkAssertion"
+            },
+            "op": {
+              "const": "ontology.linkAssertion",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/ArchiveAssertion"
+            },
+            "op": {
+              "const": "ontology.archiveAssertion",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/SupersedeAssertion"
+            },
+            "op": {
+              "const": "ontology.supersedeAssertion",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
               "$ref": "#/components/schemas/SaveAggregateMemoryPayload"
             },
             "op": {
@@ -10497,6 +11015,26 @@
         "threads"
       ],
       "title": "DreamingHeadEffects",
+      "type": "object"
+    },
+    "DreamingPartition": {
+      "additionalProperties": false,
+      "properties": {
+        "agentId": {
+          "type": "string"
+        },
+        "compartmentId": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "agentId"
+      ],
+      "title": "DreamingPartition",
       "type": "object"
     },
     "DreamingReviewedEvidence": {
@@ -11841,6 +12379,183 @@
       "title": "EntityType",
       "type": "string"
     },
+    "EpistemicAssertion": {
+      "properties": {
+        "agentId": {
+          "type": "string"
+        },
+        "archiveReason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "archivedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "archivedBy": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "assertedAt": {
+          "type": "string"
+        },
+        "claimAttributeId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "confidence": {
+          "format": "double",
+          "type": "number"
+        },
+        "content": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "createdBy": {
+          "type": "string"
+        },
+        "evidence": {
+          "items": {
+            "$ref": "#/components/schemas/JsonValue"
+          },
+          "type": "array"
+        },
+        "id": {
+          "type": "string"
+        },
+        "normalizedContent": {
+          "type": "string"
+        },
+        "observerId": {
+          "type": "string"
+        },
+        "predicate": {
+          "type": "string"
+        },
+        "sourceId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceKind": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourcePath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceRoot": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "speaker": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "type": "string"
+        },
+        "subjectEntityId": {
+          "type": "string"
+        },
+        "subjectEntityName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "supersedesAssertionId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "updatedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "agentId",
+        "observerId",
+        "subjectEntityId",
+        "predicate",
+        "content",
+        "normalizedContent",
+        "assertedAt",
+        "confidence",
+        "evidence",
+        "status",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ],
+      "title": "EpistemicAssertion",
+      "type": "object"
+    },
+    "EpistemicAssertionPredicate": {
+      "enum": [
+        "claims",
+        "believes",
+        "observed",
+        "decided",
+        "prefers",
+        "denies",
+        "questions"
+      ],
+      "title": "EpistemicAssertionPredicate",
+      "type": "string"
+    },
+    "EpistemicAssertionStatus": {
+      "enum": [
+        "active",
+        "archived",
+        "superseded"
+      ],
+      "title": "EpistemicAssertionStatus",
+      "type": "string"
+    },
+    "EpistemicAssertions": {
+      "properties": {
+        "count": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/components/schemas/EpistemicAssertion"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "items",
+        "count"
+      ],
+      "title": "EpistemicAssertions",
+      "type": "object"
+    },
     "EvidenceLink": {
       "additionalProperties": false,
       "properties": {
@@ -12744,6 +13459,190 @@
         {
           "additionalProperties": false,
           "properties": {
+            "entity": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "entityId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "limit": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offset": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "op": {
+              "const": "assertions",
+              "type": "string"
+            },
+            "predicate": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/EpistemicAssertionPredicate"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "query": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "sourceId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "sourceKind": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "speaker": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "status": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/EpistemicAssertionStatus"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "limit",
+            "offset"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "op": {
+              "const": "assertion",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "aspectId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "claimKey": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "entity": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "entityId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "groupKey": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "limit": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offset": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "op": {
+              "const": "contradictions",
+              "type": "string"
+            },
+            "sourceId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "status": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/OntologyContradictionStatus"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "limit",
+            "offset"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "op": {
+              "const": "contradiction",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "op": {
               "const": "stats",
               "type": "string"
@@ -13101,6 +14000,84 @@
               "anyOf": [
                 {
                   "$ref": "#/components/schemas/EntityDependency"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "op": {
+              "const": "assertions",
+              "type": "string"
+            },
+            "result": {
+              "$ref": "#/components/schemas/EpistemicAssertions"
+            }
+          },
+          "required": [
+            "op",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "op": {
+              "const": "assertion",
+              "type": "string"
+            },
+            "result": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/EpistemicAssertion"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "op": {
+              "const": "contradictions",
+              "type": "string"
+            },
+            "result": {
+              "$ref": "#/components/schemas/OntologyContradictions"
+            }
+          },
+          "required": [
+            "op",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "op": {
+              "const": "contradiction",
+              "type": "string"
+            },
+            "result": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/OntologyContradiction"
                 },
                 {
                   "type": "null"
@@ -16068,6 +17045,27 @@
       "title": "LineagePremise",
       "type": "object"
     },
+    "LinkAssertion": {
+      "additionalProperties": false,
+      "properties": {
+        "attributeId": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "limits": {
+          "$ref": "#/components/schemas/ReadLimits"
+        }
+      },
+      "required": [
+        "limits",
+        "id",
+        "attributeId"
+      ],
+      "title": "LinkAssertion",
+      "type": "object"
+    },
     "LinkDirection": {
       "enum": [
         "incoming",
@@ -18485,6 +19483,321 @@
         "unresolved"
       ],
       "title": "OfflineVectorInspectResponse",
+      "type": "object"
+    },
+    "OntologyContradiction": {
+      "properties": {
+        "agentId": {
+          "type": "string"
+        },
+        "aspectId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "aspectName": {
+          "type": "string"
+        },
+        "claimKey": {
+          "type": "string"
+        },
+        "confidence": {
+          "format": "double",
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "detectedAt": {
+          "type": "string"
+        },
+        "detector": {
+          "type": "string"
+        },
+        "entityId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "entityName": {
+          "type": "string"
+        },
+        "groupKey": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "leftAttributeId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "leftConfidence": {
+          "format": "double",
+          "type": "number"
+        },
+        "leftContent": {
+          "type": "string"
+        },
+        "leftEvidence": {
+          "items": {
+            "$ref": "#/components/schemas/JsonValue"
+          },
+          "type": "array"
+        },
+        "leftScope": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "leftSourceId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "leftSourceKind": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "leftSourcePath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "leftSourceRoot": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "leftVisibility": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "resolutionReason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "resolvedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rightAttributeId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rightConfidence": {
+          "format": "double",
+          "type": "number"
+        },
+        "rightContent": {
+          "type": "string"
+        },
+        "rightEvidence": {
+          "items": {
+            "$ref": "#/components/schemas/JsonValue"
+          },
+          "type": "array"
+        },
+        "rightScope": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rightSourceId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rightSourceKind": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rightSourcePath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rightSourceRoot": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rightVisibility": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "agentId",
+        "entityName",
+        "aspectName",
+        "groupKey",
+        "claimKey",
+        "leftContent",
+        "rightContent",
+        "leftConfidence",
+        "rightConfidence",
+        "leftEvidence",
+        "rightEvidence",
+        "detector",
+        "reason",
+        "confidence",
+        "status",
+        "detectedAt",
+        "createdAt",
+        "updatedAt"
+      ],
+      "title": "OntologyContradiction",
+      "type": "object"
+    },
+    "OntologyContradictionStatus": {
+      "enum": [
+        "active",
+        "resolved"
+      ],
+      "title": "OntologyContradictionStatus",
+      "type": "string"
+    },
+    "OntologyContradictions": {
+      "properties": {
+        "count": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/components/schemas/OntologyContradiction"
+          },
+          "type": "array"
+        },
+        "limit": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "offset": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "items",
+        "count",
+        "limit",
+        "offset"
+      ],
+      "title": "OntologyContradictions",
+      "type": "object"
+    },
+    "OntologyEffect": {
+      "oneOf": [
+        {
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/RecordContradictions"
+            },
+            "op": {
+              "const": "recordContradictions",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/ReconcileContradictions"
+            },
+            "op": {
+              "const": "reconcileContradictions",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/ReviewSourceClaims"
+            },
+            "op": {
+              "const": "reviewSourceClaims",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "OntologyEffect"
+    },
+    "OntologyEffectRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "effect": {
+          "$ref": "#/components/schemas/OntologyEffect"
+        },
+        "now": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "requestId",
+        "now",
+        "effect"
+      ],
+      "title": "OntologyEffectRequest",
       "type": "object"
     },
     "OntologyRowStatus": {
@@ -21026,6 +22339,38 @@
       "title": "ReadAgentPurgePayload",
       "type": "object"
     },
+    "ReadLimits": {
+      "additionalProperties": false,
+      "properties": {
+        "projects": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "requestedReach": {
+          "$ref": "#/components/schemas/RequestedReach"
+        },
+        "restrictions": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/ReadRestrictions"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "requestedReach"
+      ],
+      "title": "ReadLimits",
+      "type": "object"
+    },
     "ReadMemoryHeadPayload": {
       "additionalProperties": false,
       "properties": {
@@ -21385,6 +22730,60 @@
         "suppressed"
       ],
       "title": "RecallSelection",
+      "type": "object"
+    },
+    "ReconcileContradictions": {
+      "additionalProperties": false,
+      "properties": {
+        "affected": {
+          "$ref": "#/components/schemas/AffectedContradictions"
+        },
+        "agentId": {
+          "type": "string"
+        },
+        "partition": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/DreamingPartition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "agentId",
+        "affected"
+      ],
+      "title": "ReconcileContradictions",
+      "type": "object"
+    },
+    "RecordContradictions": {
+      "additionalProperties": false,
+      "properties": {
+        "agentId": {
+          "type": "string"
+        },
+        "attributeId": {
+          "type": "string"
+        },
+        "partition": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/DreamingPartition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "agentId",
+        "attributeId"
+      ],
+      "title": "RecordContradictions",
       "type": "object"
     },
     "RecordLivePromptPayload": {
@@ -22773,6 +24172,27 @@
       ],
       "title": "ReviewDate"
     },
+    "ReviewSourceClaims": {
+      "additionalProperties": false,
+      "properties": {
+        "agentId": {
+          "type": "string"
+        },
+        "change": {
+          "$ref": "#/components/schemas/SourceChange"
+        },
+        "sourceId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agentId",
+        "sourceId",
+        "change"
+      ],
+      "title": "ReviewSourceClaims",
+      "type": "object"
+    },
     "ReviewedSourceKind": {
       "enum": [
         "memory",
@@ -23889,6 +25309,62 @@
       "title": "SourceArtifactHealth",
       "type": "object"
     },
+    "SourceChange": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "contentJson": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "revised",
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "path",
+            "contentJson"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "removed",
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "reimported",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "SourceChange"
+    },
     "SourceChunkHealthRow": {
       "properties": {
         "chunkText": {
@@ -24747,6 +26223,27 @@
         "childCount"
       ],
       "title": "SummaryRow",
+      "type": "object"
+    },
+    "SupersedeAssertion": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "limits": {
+          "$ref": "#/components/schemas/ReadLimits"
+        },
+        "replacement": {
+          "$ref": "#/components/schemas/AssertionDraft"
+        }
+      },
+      "required": [
+        "limits",
+        "id",
+        "replacement"
+      ],
+      "title": "SupersedeAssertion",
       "type": "object"
     },
     "SupersedeMemoryPayload": {

@@ -800,6 +800,14 @@ pub enum DomainWriteOperation {
     AdvanceRecallEpoch(crate::recall::AdvanceRecallEpochPayload),
     #[serde(rename = "recall.recordSearchObservation")]
     RecordSearchObservation(crate::recall::RecordSearchObservationPayload),
+    #[serde(rename = "ontology.createAssertion")]
+    CreateAssertion(crate::ontology::CreateAssertion),
+    #[serde(rename = "ontology.linkAssertion")]
+    LinkAssertion(crate::ontology::LinkAssertion),
+    #[serde(rename = "ontology.archiveAssertion")]
+    ArchiveAssertion(crate::ontology::ArchiveAssertion),
+    #[serde(rename = "ontology.supersedeAssertion")]
+    SupersedeAssertion(crate::ontology::SupersedeAssertion),
     #[serde(rename = "memory.saveAggregate")]
     SaveAggregateMemory(SaveAggregateMemoryPayload),
     #[serde(rename = "memory.commitCompaction")]
@@ -1000,6 +1008,14 @@ pub enum DomainOperation {
     CheckRecall,
     #[serde(rename = "recall.ledgerRead")]
     ReadRecallLedger,
+    #[serde(rename = "ontology.createAssertion")]
+    CreateAssertion,
+    #[serde(rename = "ontology.linkAssertion")]
+    LinkAssertion,
+    #[serde(rename = "ontology.archiveAssertion")]
+    ArchiveAssertion,
+    #[serde(rename = "ontology.supersedeAssertion")]
+    SupersedeAssertion,
     #[serde(rename = "memory.saveAggregate")]
     SaveAggregateMemory,
     #[serde(rename = "memory.commitCompaction")]
@@ -1155,6 +1171,10 @@ route_domain! {
     RecordSearchObservation => "recall.recordSearchObservation", Delivery;
     CheckRecall => "recall.check", Read;
     ReadRecallLedger => "recall.ledgerRead", Read;
+    CreateAssertion => "ontology.createAssertion", Assertion;
+    LinkAssertion => "ontology.linkAssertion", Assertion;
+    ArchiveAssertion => "ontology.archiveAssertion", Assertion;
+    SupersedeAssertion => "ontology.supersedeAssertion", Assertion;
     SaveAggregateMemory => "memory.saveAggregate", Remember;
     CommitMemoryCompaction => "memory.commitCompaction", Remember;
     PurgeAuthoredMemoryPage => "memory.purgeAuthoredPage", Admin;
@@ -1292,6 +1312,7 @@ pub fn registrations() -> impl Iterator<Item = &'static DomainRegistration> {
         crate::jobs::REGISTRATIONS,
         crate::capture_jobs::REGISTRATIONS,
         crate::recall::REGISTRATIONS,
+        crate::ontology::REGISTRATIONS,
     ]
     .into_iter()
     .flatten()
@@ -1420,6 +1441,10 @@ impl DomainWriteOperation {
             Self::ClaimRecall(_) => DomainOperation::ClaimRecall,
             Self::AdvanceRecallEpoch(_) => DomainOperation::AdvanceRecallEpoch,
             Self::RecordSearchObservation(_) => DomainOperation::RecordSearchObservation,
+            Self::CreateAssertion(_) => DomainOperation::CreateAssertion,
+            Self::LinkAssertion(_) => DomainOperation::LinkAssertion,
+            Self::ArchiveAssertion(_) => DomainOperation::ArchiveAssertion,
+            Self::SupersedeAssertion(_) => DomainOperation::SupersedeAssertion,
             Self::SaveAggregateMemory(_) => DomainOperation::SaveAggregateMemory,
             Self::CommitMemoryCompaction(_) => DomainOperation::CommitMemoryCompaction,
             Self::PurgeAuthoredMemoryPage(_) => DomainOperation::PurgeAuthoredMemoryPage,

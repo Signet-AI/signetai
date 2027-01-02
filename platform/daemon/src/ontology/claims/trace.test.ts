@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
 import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
-import { createEpistemicAssertion, linkEpistemicAssertionClaim } from "./assertions";
+import { createAssertion, linkAssertion } from "../../../test-support/assertion-fixture";
 import { OntologyClaimTraceError, explainOntologyClaim } from "./trace";
 import { registerOntologyRoutes } from "../../http/routes/ontology-routes";
 
@@ -162,14 +162,14 @@ describe("authorized ontology claim traces", () => {
 	});
 
 	it("returns current truth, history, exact premises, assertions, and bounded reverse lineage", async () => {
-		const assertion = createEpistemicAssertion(getDbAccessor(), {
+		const assertion = await createAssertion({
 			agentId: "ant",
 			entityId: "entity-1",
 			predicate: "denies",
 			content: "The editor should not open files in tabs.",
 			evidence: [{ source_ref: "memory:source-a", quote: "prefers the editor" }],
 		});
-		linkEpistemicAssertionClaim(getDbAccessor(), {
+		await linkAssertion({
 			agentId: "ant",
 			id: assertion.id,
 			attributeId: "attr-current",
