@@ -5,7 +5,7 @@ mod source_review;
 pub use contradictions::contradiction_risk;
 
 use crate::domain_authority::Permit;
-use crate::domain_contract::{DomainRegistration, domain_registration};
+use crate::domain_contract::{DomainOperation, DomainRegistration, domain_registration};
 use crate::executor::Tx;
 use crate::graph_read::types::EpistemicAssertion;
 use crate::isolation_classifications::{DreamingPartition, Store};
@@ -227,6 +227,34 @@ pub struct AssertionRefusal {
 pub enum AssertionOutcome {
     Saved(Box<EpistemicAssertion>),
     Refused(AssertionRefusal),
+}
+
+pub(crate) fn writes_assertion(op: DomainOperation) -> bool {
+    matches!(
+        op,
+        DomainOperation::CreateAssertion
+            | DomainOperation::LinkAssertion
+            | DomainOperation::ArchiveAssertion
+            | DomainOperation::SupersedeAssertion
+    )
+}
+
+pub(crate) fn assertion_receipt(reply: &serde_json::Value) -> serde_json::Value {
+    match reply["value"].get("id") {
+        Some(id) => serde_json::json!({"saved": id}),
+        None => reply.clone(),
+    }
+}
+
+pub(crate) fn replay_assertion_in_tx(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    receipt: serde_json::Value,
+) -> Result<serde_json::Value> {
+    match receipt["saved"].as_str() {
+        Some(id) => encode(assertions::replay(tx, permit, id)?),
+        None => Ok(receipt),
+    }
 }
 
 fn authorize<T>(_: &mut Tx<'_>, permit: &Permit, _: &T) -> Result<()> {

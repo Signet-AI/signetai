@@ -699,6 +699,10 @@ pub fn record_domain_reply_in_tx(
         let receipt = serde_json::json!({"objects": objects, "reply": reply});
         return Ok(WriteResult::Separate { reply, receipt });
     }
+    if crate::ontology::writes_assertion(op) {
+        let receipt = crate::ontology::assertion_receipt(&reply);
+        return Ok(WriteResult::Separate { reply, receipt });
+    }
     if consumes_lease(op)
         && let Some(continuation) = permit.continuation()
     {
@@ -783,6 +787,9 @@ pub fn replay_domain_reply_in_tx(
             return Err(Error::AuthorityChanged);
         }
         return Ok(result.reply.into());
+    }
+    if crate::ontology::writes_assertion(op) {
+        return crate::ontology::replay_assertion_in_tx(tx, permit, receipt);
     }
     if op == DomainOperation::SaveAggregateMemory {
         crate::memory_lineage::aggregate::authorize_replay(tx, permit, &receipt)?;
@@ -1104,7 +1111,7 @@ fn require_compartment_in_tx(tx: &mut Tx<'_>, compartment: i64) -> Result<()> {
     Ok(())
 }
 
-fn require_audience_in_tx(
+pub(crate) fn require_audience_in_tx(
     tx: &mut Tx<'_>,
     authority: &Authority,
     scope: &DomainScope,

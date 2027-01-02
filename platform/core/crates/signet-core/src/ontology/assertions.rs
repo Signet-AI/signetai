@@ -2,7 +2,8 @@ use super::{
     ArchiveAssertion, AssertionDraft, AssertionOutcome, AssertionRefusal, AssertionRefusalKind,
     CreateAssertion, LinkAssertion, SupersedeAssertion, json,
 };
-use crate::domain_authority::Permit;
+use crate::domain_authority::{Permit, require_audience_in_tx};
+use crate::domain_types::DomainScope;
 use crate::entity_quality::lowercase_words;
 use crate::executor::Tx;
 use crate::graph_read::named_entity;
@@ -229,12 +230,7 @@ impl<'a, 'c> Assertions<'a, 'c> {
     }
 
     fn stored(&mut self, id: &str) -> Step<EpistemicAssertion> {
-        let rows = self.store.tx.query(
-            "SELECT a.*,a.agent_id AS observer_id,e.name AS subject_entity_name FROM epistemic_assertions a
-            JOIN entities e ON e.id=a.subject_entity_id AND e.agent_id=a.agent_id WHERE a.id=? AND a.agent_id=?",
-            Params::Positional(&[id.into(), self.agent.into()]),
-        )?;
-        decode_one(&rows, &[])?.ok_or(Halt::Failed(Error::AuthorityChanged))
+        stored(self.store.tx, self.agent, id)?.ok_or(Halt::Failed(Error::AuthorityChanged))
     }
 
     fn is_attention(&mut self, item: transcript_json::Json<'_>) -> crate::Result<bool> {
@@ -611,6 +607,37 @@ impl<'a, 'c> Assertions<'a, 'c> {
         )?;
         Ok(next)
     }
+}
+
+fn stored(tx: &mut Tx<'_>, agent: &str, id: &str) -> crate::Result<Option<EpistemicAssertion>> {
+    let rows = tx.query(
+        "SELECT a.*,a.agent_id AS observer_id,e.name AS subject_entity_name FROM epistemic_assertions a
+        JOIN entities e ON e.id=a.subject_entity_id AND e.agent_id=a.agent_id WHERE a.id=? AND a.agent_id=?",
+        Params::Positional(&[id.into(), agent.into()]),
+    )?;
+    decode_one(&rows, &[])
+}
+
+pub(super) fn replay(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    id: &str,
+) -> crate::Result<AssertionOutcome> {
+    let scope = permit.scope()?;
+    let rows = tx.query(
+        "SELECT compartment_id FROM epistemic_assertions WHERE id=? AND agent_id=?",
+        Params::Positional(&[id.into(), scope.agent_id.as_str().into()]),
+    )?;
+    let labeled = DomainScope {
+        compartment_id: rows.first("compartment_id").and_then(Value::as_i64),
+        ..scope.clone()
+    };
+    let authority = permit.principal().ok_or(Error::AuthorityChanged)?;
+    require_audience_in_tx(tx, authority, &labeled)?;
+    settled(match stored(tx, &scope.agent_id, id)? {
+        Some(assertion) => Ok(assertion),
+        None => refuse(AssertionRefusalKind::NotFound, "assertion was not found"),
+    })
 }
 
 fn with_inherited(evidence: &str, inherited: &[EvidenceRef]) -> crate::Result<String> {

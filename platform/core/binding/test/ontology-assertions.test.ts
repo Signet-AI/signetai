@@ -179,6 +179,28 @@ describe("assertion writes", () => {
 		handle.close();
 	});
 
+	test("a receipt keeps no assertion text, and a replay after removal does not bring it back", () => {
+		const handle = open(workspace(), options);
+		const db = handle.connection();
+		const command: AssertionCommand = {
+			op: "ontology.createAssertion",
+			payload: { ...header("purged"), input: { limits, assertion: { ...draft, content: "A private remark." } } },
+		};
+		expect(run(handle, command).status).toBe("saved");
+		const held = db
+			.prepare(
+				"SELECT instr(CAST(result AS TEXT),'private remark') AS text FROM core_request_results WHERE request_id='purged'",
+			)
+			.get();
+		expect(held).toEqual({ text: 0 });
+		db.exec("DELETE FROM epistemic_assertions WHERE id!='stored'");
+		expect(run(handle, command)).toEqual({
+			status: "refused",
+			value: { kind: "notFound", message: "assertion was not found" },
+		});
+		handle.close();
+	});
+
 	test("an organization credential bound to the organization agent can write under its all-agents reach", () => {
 		const handle = open(workspace(), options);
 		handle.connection().exec(
