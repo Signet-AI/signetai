@@ -299,6 +299,23 @@ pub fn call(conn: Option<&mut dyn Connection>, op: &str, p: &Value) -> Result<Va
             )
         }
         "maintenance.caps" => value(signet_core::maintenance_contract::caps()),
+        "recall.temporalIntent" => {
+            let query = text(p, "query")?;
+            let timezone = text(p, "timezone")?;
+            let time = field(p, "time")
+                .filter(|v| !v.is_nil())
+                .map(|v| rmpv::ext::from_value(v.clone()).map_err(|e| invalid(e.to_string())))
+                .transpose()?;
+            value((
+                signet_core::recall::temporal::parse_intent(query, timezone, time.as_ref())?,
+                signet_core::recall::temporal::freshness_intent(query),
+            ))
+        }
+        "recall.validateTime" => {
+            let time: serde_json::Value =
+                rmpv::ext::from_value(p.clone()).map_err(|e| invalid(e.to_string()))?;
+            value(signet_core::recall::temporal::validate_time(&time))
+        }
         "graph.normalizeEntityName" => value(signet_core::entity_quality::normalize_entity_name(
             text(p, "name")?,
         )),

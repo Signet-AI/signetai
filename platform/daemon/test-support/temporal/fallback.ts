@@ -1,12 +1,12 @@
 import { redactCredentials } from "@signet/core";
-import { extractAnchorTerms } from "../text/anchor-terms";
-import { getDbAccessor } from "../../db/owner/accessor";
-import { tableExists as tableExistsIn } from "../../db/owner/helpers";
-import { logger } from "../../runtime/logging/logger";
-import { escapeLike } from "../../db/owner/sql-utils";
-import { copyText } from "../../transcripts/store/transcript-copy";
-import { copyMatchSql, copyTextSql, emptyCopySql } from "../../transcripts/store/transcript-reader";
-import { deriveThreadKey, deriveThreadLabel } from "../../memory/thread-heads";
+import { extractAnchorTerms } from "../../src/recall/text/anchor-terms";
+import { getDbAccessor } from "../../src/db/owner/accessor";
+import { tableExists as tableExistsIn } from "../../src/db/owner/helpers";
+import { logger } from "../../src/runtime/logging/logger";
+import { escapeLike } from "../../src/db/owner/sql-utils";
+import { copyText } from "../../src/transcripts/store/transcript-copy";
+import { copyMatchSql, copyTextSql, emptyCopySql } from "../../src/transcripts/store/transcript-reader";
+import { deriveThreadKey, deriveThreadLabel } from "../../src/memory/thread-heads";
 
 interface TemporalRow {
 	readonly id: string;
@@ -37,7 +37,7 @@ function tableExists(name: string): boolean {
 	try {
 		// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
 		return getDbAccessor().withReadDb(
-			(db: import("../../db/owner/accessor").ReadDb) => tableExistsIn(db, name),
+			(db: import("../../src/db/owner/accessor").ReadDb) => tableExistsIn(db, name),
 			"recall/temporal/fallback.ts:39",
 		);
 	} catch (err) {
@@ -153,7 +153,7 @@ function searchFromThreadHeads(params: {
 	if (!tableExists("memory_thread_heads")) return [];
 	try {
 		// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
-		const rows = getDbAccessor().withReadDb((db: import("../../db/owner/accessor").ReadDb) => {
+		const rows = getDbAccessor().withReadDb((db: import("../../src/db/owner/accessor").ReadDb) => {
 			const score = params.termPatterns
 				.map(() => "CASE WHEN LOWER(sample) LIKE ? ESCAPE '\\' THEN 1 ELSE 0 END")
 				.join(" + ");
@@ -202,7 +202,7 @@ function searchFromSessionSummaries(params: {
 	if (!tableExists("session_summaries")) return [];
 	try {
 		// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
-		const rows = getDbAccessor().withReadDb((db: import("../../db/owner/accessor").ReadDb) => {
+		const rows = getDbAccessor().withReadDb((db: import("../../src/db/owner/accessor").ReadDb) => {
 			const score = params.termPatterns
 				.map(() => `CASE WHEN ${copyMatchSql("summary", "session_summaries")} THEN 1 ELSE 0 END`)
 				.join(" + ");

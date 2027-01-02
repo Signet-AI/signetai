@@ -939,6 +939,8 @@ pub enum DomainReadOperation {
     CheckRecall(crate::recall::CheckRecallPayload),
     #[serde(rename = "recall.ledgerRead")]
     ReadRecallLedger(crate::recall::ReadRecallLedgerPayload),
+    #[serde(rename = "recall.temporal")]
+    TemporalRecall(crate::recall::temporal::TemporalRecallPayload),
 }
 
 impl DomainReadRequest {
@@ -1000,6 +1002,8 @@ pub enum DomainOperation {
     CheckRecall,
     #[serde(rename = "recall.ledgerRead")]
     ReadRecallLedger,
+    #[serde(rename = "recall.temporal")]
+    TemporalRecall,
     #[serde(rename = "memory.saveAggregate")]
     SaveAggregateMemory,
     #[serde(rename = "memory.commitCompaction")]
@@ -1155,6 +1159,7 @@ route_domain! {
     RecordSearchObservation => "recall.recordSearchObservation", Delivery;
     CheckRecall => "recall.check", Read;
     ReadRecallLedger => "recall.ledgerRead", Read;
+    TemporalRecall => "recall.temporal", Read;
     SaveAggregateMemory => "memory.saveAggregate", Remember;
     CommitMemoryCompaction => "memory.commitCompaction", Remember;
     PurgeAuthoredMemoryPage => "memory.purgeAuthoredPage", Admin;
@@ -1385,6 +1390,7 @@ impl DomainReadOperation {
             Self::ReadAgentPurge(_) => DomainOperation::ReadAgentPurge,
             Self::CheckRecall(_) => DomainOperation::CheckRecall,
             Self::ReadRecallLedger(_) => DomainOperation::ReadRecallLedger,
+            Self::TemporalRecall(_) => DomainOperation::TemporalRecall,
         }
     }
     pub fn authorize(&self, tx: &mut Tx<'_>, permit: &Permit) -> Result<()> {

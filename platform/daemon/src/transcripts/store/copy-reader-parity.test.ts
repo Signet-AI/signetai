@@ -26,7 +26,7 @@ import { contentRead } from "../../recall/scope/content-read";
 import { type ReadScope, scopeReader } from "../../recall/scope/read-scope";
 import { prefetchTranscriptEvidence } from "../../recall/search/memory-search";
 import { readCopiedNode } from "../../recall/temporal/copied-node";
-import { searchTemporalFallback } from "../../recall/temporal/fallback";
+import { searchTemporalFallback } from "../../../test-support/temporal/fallback";
 import { resolveTemporalRecall } from "../../recall/temporal/recall";
 import { renderMemoryProjection } from "../../sources/lifecycle/memory-lineage";
 import { copyText } from "./transcript-copy";
@@ -134,15 +134,17 @@ afterAll(async () => {
 type Read = (input: { agent: string; key: string; scope: ReadScope; quote: string }) => unknown;
 
 function temporal(facet: "session" | "source" | "captured", query: (key: string, quote: string) => string): Read {
-	return ({ agent, key, scope, quote }) =>
+	return async ({ agent, key, scope, quote }) =>
 		(
-			resolveTemporalRecall({
-				query: query(key, quote),
-				time: { start: "2026-12-28T00:00:00.000Z", end: "2026-12-29T00:00:00.000Z", facets: [facet] },
-				limit: 10,
-				agentId: agent,
-				readScope: scope,
-			}).response?.results ?? []
+			(
+				await resolveTemporalRecall({
+					query: query(key, quote),
+					time: { start: "2026-12-28T00:00:00.000Z", end: "2026-12-29T00:00:00.000Z", facets: [facet] },
+					limit: 10,
+					agentId: scope.reach.kind === "all" ? agent : scope.reach.agentId,
+					readScope: scope,
+				})
+			).response?.results ?? []
 		).map((row) => ({ ...row, id: null, subject_id: null }));
 }
 

@@ -1,6 +1,6 @@
-import type { ErrorEntry } from "../../telemetry/usage/analytics";
-import type { ReadDb } from "../../db/owner/accessor";
-import type { LogEntry } from "../../runtime/logging/logger";
+import type { ErrorEntry } from "../../src/telemetry/usage/analytics";
+import type { ReadDb } from "../../src/db/owner/accessor";
+import type { LogEntry } from "../../src/runtime/logging/logger";
 
 export interface TimelineEvent {
 	readonly timestamp: string;

@@ -2,6 +2,9 @@ mod budget;
 mod evidence;
 mod ledger;
 mod observation;
+pub mod temporal;
+
+use temporal::{TemporalRecallResult, authorize as authorize_temporal, read as read_temporal};
 
 use crate::domain_authority::Permit;
 use crate::domain_contract::{DomainRegistration, domain_registration};
@@ -218,5 +221,14 @@ pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
         "recall_ledger",
         ledger::authorize_read,
         ledger::read
+    ),
+    domain_registration!(
+        Read,
+        DomainReadOperation,
+        TemporalRecall,
+        TemporalRecallResult,
+        "recall_temporal",
+        authorize_temporal,
+        read_temporal
     ),
 ];

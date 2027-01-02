@@ -1,4 +1,4 @@
-import { type ReadDb, prepareTypedStatement } from "../../db/owner/accessor";
+import { type ReadDb, prepareTypedStatement } from "../../src/db/owner/accessor";
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 const ACTIVITY_DAY_COUNT = 252;

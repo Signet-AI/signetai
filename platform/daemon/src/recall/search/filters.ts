@@ -1,3 +1,4 @@
+import type { MemorySearchFilters } from "@signet/core-binding";
 import { type AgentReach, type AgentRosterReadPolicy, type ReadScope, requireReadScope } from "@signet/core";
 import { escapeLike } from "../../db/owner/sql-utils";
 import { scopeSlotSql } from "../../db/owner/statement-scope";
@@ -166,4 +167,19 @@ export function memoryOriginEligibilitySql(
 
 export function activeMemoryStateSql(alias = "m"): string {
 	return ` AND ${alias}.is_deleted = 0 AND ${alias}.stale_at IS NULL`;
+}
+
+export function searchFilters(params: MemorySearchFilterFields): MemorySearchFilters {
+	return {
+		scope: params.scope ?? null,
+		type: params.type ?? null,
+		tags: params.tags ?? null,
+		who: params.who ?? null,
+		pinned: params.pinned ?? null,
+		importanceMin: params.importance_min ?? null,
+		since: params.since ?? null,
+		until: params.until ?? null,
+		project: params.project ?? null,
+		excludeAggregateRecall: params.aggregate === true || params.excludeAggregateRecallMemories === true,
+	};
 }

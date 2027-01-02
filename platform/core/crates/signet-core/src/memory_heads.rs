@@ -1,4 +1,5 @@
 mod evidence;
+pub(crate) use evidence::{normalize_markdown_body, sanitize_transcript};
 mod inspection;
 mod quotes;
 mod revisions;

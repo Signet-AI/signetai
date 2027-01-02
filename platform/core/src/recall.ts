@@ -48,25 +48,18 @@ export interface RecallMeta {
 
 export type AggregateRecallBudget = "small" | "medium" | "large";
 
-export type TemporalFacet = "captured" | "session" | "source" | "observed" | "occurred" | "valid";
+export type { TemporalFacet } from "@signet/core-binding";
 
-export interface RecallTimeOptions {
-	readonly start?: string;
-	readonly end?: string;
+type TemporalFacet = import("@signet/core-binding").TemporalFacet;
+
+type WireTime = import("@signet/core-binding").TemporalTimeOptions;
+export type RecallTimeOptions = Readonly<Partial<Omit<WireTime, "facets">>> & {
 	readonly facets?: readonly TemporalFacet[];
-	readonly mode?: "auto" | "timeline" | "filter";
-}
+};
 
-export interface RecallTemporalMeta {
-	readonly mode: "timeline" | "filter";
-	readonly source: "query" | "request";
-	readonly originalQuery: string;
-	readonly contentQuery: string;
-	readonly start: string;
-	readonly end: string;
+export type RecallTemporalMeta = Readonly<Omit<import("@signet/core-binding").RecallTemporalMeta, "facets">> & {
 	readonly facets: readonly TemporalFacet[];
-	readonly window?: "exact" | "widened" | "unfiltered";
-}
+};
 
 export interface AggregateRecallMeta {
 	readonly savedMemoryId: string | null;

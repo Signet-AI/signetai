@@ -5096,7 +5096,7 @@ describe("ontology proposals", () => {
 			expect(versions.items[0]?.occurredStart).toBe("2023-03-19T00:00:00.000Z");
 			expect(versions.items[0]?.timePrecision).toBe("day");
 
-			const recalled = resolveTemporalRecall({ query: "which charity event did I do on 2023-03-19?", limit: 10 });
+			const recalled = await resolveTemporalRecall({ query: "which charity event did I do on 2023-03-19?", limit: 10 });
 			expect(recalled.candidateIds).toContain(id);
 		});
 
@@ -5122,7 +5122,7 @@ describe("ontology proposals", () => {
 				start_at: "2023-04-15T00:00:00.000Z",
 				end_at: "2023-04-15T23:59:59.999Z",
 			});
-			const recalled = resolveTemporalRecall({ query: "who did I see a concert with on 2023-04-15?", limit: 10 });
+			const recalled = await resolveTemporalRecall({ query: "who did I see a concert with on 2023-04-15?", limit: 10 });
 			expect(recalled.candidateIds).toContain(id);
 		});
 

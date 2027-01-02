@@ -3,7 +3,7 @@ import { openConnection, type Connection as Database } from "@signet/core-bindin
 import { runMigrations } from "@signet/core-binding";
 import type { ReadDb } from "../../db/owner/accessor";
 import { localAllReadScope, readScopeSql } from "../scope/read-scope";
-import { buildMemoryTimeline } from "./memory-timeline";
+import { buildMemoryTimeline } from "../../../test-support/temporal/memory-timeline";
 
 const defaultScope = readScopeSql("m", localAllReadScope({ kind: "shared", agentId: "default" }));
 

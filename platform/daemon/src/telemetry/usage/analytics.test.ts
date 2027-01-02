@@ -4,7 +4,7 @@ import { describe, it, expect, beforeEach } from "bun:test";
 import type { Connection as Database } from "@signet/core-binding";
 import { runMigrations } from "../../../../core/binding/test/migrations/fixture.ts";
 import { createAnalyticsCollector, type AnalyticsCollector, type ErrorEntry } from "./analytics";
-import { buildTimeline, type TimelineSources } from "../../recall/temporal/timeline";
+import { buildTimeline, type TimelineSources } from "../../../test-support/temporal/timeline";
 import type { ReadDb } from "../../db/owner/accessor";
 import type { LogEntry } from "../../runtime/logging/logger";
 
