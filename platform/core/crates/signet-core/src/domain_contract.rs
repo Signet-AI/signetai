@@ -940,7 +940,7 @@ pub enum DomainReadOperation {
     #[serde(rename = "recall.ledgerRead")]
     ReadRecallLedger(crate::recall::ReadRecallLedgerPayload),
     #[serde(rename = "recall.temporal")]
-    TemporalRecall(crate::recall::temporal::TemporalRecallPayload),
+    TemporalRecall(Box<crate::recall::temporal::TemporalRecallPayload>),
 }
 
 impl DomainReadRequest {

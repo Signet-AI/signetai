@@ -128,10 +128,11 @@ export function resolveTemporalRecall(params: TemporalRecallParams): Promise<Ret
 	const scope = memorySearchReadScope(params);
 	const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 	const time = wireTime(params.time);
-	if (time === undefined) {
+	if (time?.start === undefined) {
 		const [intent, freshness] = pure<readonly [RecallTemporalMeta | null, boolean]>("recall.temporalIntent", {
 			query: params.query,
 			timezone,
+			...(time === undefined ? {} : { time }),
 		});
 		if (intent === null) return Promise.resolve(recallView({ freshness, suppressedIds: [] }));
 	}
