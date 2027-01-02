@@ -480,6 +480,8 @@ describe("session recall claims", () => {
 
 	it("counts the owner queue against the claim deadline", async () => {
 		const owner = await ownerRuntime.getDbOwner();
+		const lock = new Database(dbAccessor.getDbAccessorPath());
+		lock.exec("PRAGMA busy_timeout=5000; BEGIN IMMEDIATE");
 		const busy = owner.submit(
 			{ kind: "sleep", durationMs: 300 },
 			{ operation: "test.busy-owner", lane: "write", deadlineMs: 5_000 },
@@ -495,9 +497,9 @@ describe("session recall claims", () => {
 			deadlineAt,
 		});
 		await busy.result;
-		await getSyncDbAccessor().withWriteTx(() => {
-			while (Date.now() < deadlineAt + 40) Bun.sleepSync(2);
-		});
+		while (Date.now() < deadlineAt + 40) Bun.sleepSync(2);
+		lock.exec("ROLLBACK");
+		lock.close();
 		expect((await claimed).meta.failedOpen).toBe(true);
 		expect(await ledgerCount()).toBe(0);
 	});
@@ -508,7 +510,7 @@ describe("session recall claims", () => {
 			const promptHookLimitMs = 10_000;
 			const owner = await ownerRuntime.getDbOwner();
 			const lock = new Database(dbAccessor.getDbAccessorPath());
-			lock.exec("BEGIN IMMEDIATE");
+			lock.exec("PRAGMA busy_timeout=5000; BEGIN IMMEDIATE");
 			const claimed = claimRecallItemsAsync({
 				sessionKey: "sess-hung",
 				agentId: "agent-a",
