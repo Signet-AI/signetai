@@ -183,13 +183,24 @@ pub fn parse_intent(query: &str) -> (Option<TemporalCalendarQuery>, bool) {
     (date::intent(query), date::freshness(query))
 }
 
-fn bound(value: &str) -> Result<DateTime<Utc>> {
+fn bound(value: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(value)
         .map(|at| at.to_utc())
         .or_else(|_| {
             NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S%.fZ").map(|at| at.and_utc())
         })
-        .map_err(|_| Error::Invalid("Invalid temporal timestamp".into()))
+        .ok()
+}
+
+fn widened(start: &str, end: &str) -> Option<(String, String)> {
+    let (start, end) = (bound(start)?, bound(end)?);
+    let pad = chrono::TimeDelta::milliseconds(
+        ((end - start).num_milliseconds().saturating_add(2) / 4).max(259_200_000),
+    );
+    Some((
+        iso(start.checked_sub_signed(pad)?),
+        iso(end.checked_add_signed(pad)?),
+    ))
 }
 
 fn iso(date: DateTime<Utc>) -> String {
@@ -240,27 +251,19 @@ pub(super) fn read(
         intent.window = Some(TemporalWindow::Exact);
         if rows.is_empty() {
             let original = intent.clone();
-            let start = bound(&intent.start)?;
-            let end = bound(&intent.end)?;
-            let pad = chrono::TimeDelta::milliseconds(
-                ((end - start).num_milliseconds().saturating_add(2) / 4).max(259_200_000),
-            );
-            intent.start = iso(start
-                .checked_sub_signed(pad)
-                .ok_or_else(|| Error::Invalid("Invalid widened start".into()))?);
-            intent.end = iso(end
-                .checked_add_signed(pad)
-                .ok_or_else(|| Error::Invalid("Invalid widened end".into()))?);
-            intent.window = Some(TemporalWindow::Widened);
-            rows = rows::select(
-                tx,
-                scope,
-                input,
-                &intent,
-                limit,
-                &delivered,
-                &mut result.suppressed_ids,
-            )?;
+            if let Some((start, end)) = widened(&intent.start, &intent.end) {
+                (intent.start, intent.end) = (start, end);
+                intent.window = Some(TemporalWindow::Widened);
+                rows = rows::select(
+                    tx,
+                    scope,
+                    input,
+                    &intent,
+                    limit,
+                    &delivered,
+                    &mut result.suppressed_ids,
+                )?;
+            }
             if rows.is_empty() {
                 intent = original;
                 intent.window = Some(TemporalWindow::Unfiltered);

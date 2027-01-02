@@ -101,6 +101,10 @@ describe("temporal recall parser", () => {
 			facets: ["captured"],
 			source: "query",
 		});
+		expect(parse("needle", { start: "2026-08-02T00:00:00Z", end: "2026-08-01T00:00:00Z" }).intent).toMatchObject({
+			start: "2026-08-02T00:00:00.000Z",
+			end: "2026-08-01T00:00:00.000Z",
+		});
 		expect(validateTemporalTimeOptions({ start: "+010000-01-01T00:00:00.000Z" })).toBeNull();
 		expect(validateTemporalTimeOptions({ start: "2026-08-01", facets: [{ session: null }] })).not.toBeNull();
 		expect(validateTemporalTimeOptions({ start: "2026-08-01", mode: { filter: null } })).not.toBeNull();
@@ -334,6 +338,55 @@ describe("temporal recall", () => {
 		expect(unfiltered.candidateIds).toBeUndefined();
 		expect(unfiltered.adjustedQuery).toBe(unfiltered.meta?.contentQuery);
 		expect(unfiltered.meta?.window).toBe("unfiltered");
+	});
+
+	it("falls back to unfiltered ranking when the window cannot be widened", async () => {
+		const result = await resolveTemporalRecall({
+			query: "needle",
+			time: { start: "+270000-01-01T00:00:00.000Z", mode: "filter" },
+			limit: 10,
+		});
+		expect(result.response).toBeUndefined();
+		expect(result.adjustedQuery).toBe("needle");
+		expect(result.meta).toMatchObject({
+			start: "+270000-01-01T00:00:00.000Z",
+			end: "+270000-01-02T00:00:00.000Z",
+			window: "unfiltered",
+		});
+	});
+
+	it("matches a filter of the wrong type by its text", async () => {
+		const at = "2026-08-01T12:00:00.000Z";
+		await getDbAccessor().withWriteTxAsync((db) => {
+			const insert = db.prepare(
+				"INSERT INTO memories(id, agent_id, content, who, created_at, updated_at) VALUES (?, 'default', ?, ?, ?, ?)",
+			);
+			insert.run("five", "five", "5", at, at);
+			insert.run("ann", "ann", "ann", at, at);
+		});
+		const result = await resolveTemporalRecall({
+			query: "",
+			time: { start: "2026-08-01T00:00:00.000Z", mode: "timeline" },
+			limit: 10,
+			...JSON.parse('{"who":5}'),
+		});
+		expect(result.response?.results.map((row) => row.subject_id)).toEqual(["five"]);
+	});
+
+	it("cuts long content at the same unit when that splits an emoji", async () => {
+		const at = "2026-08-01T12:00:00.000Z";
+		const content = `${"x".repeat(887)}🚢${"y".repeat(100)}`;
+		await getDbAccessor().withWriteTxAsync((db) => {
+			db.prepare(
+				"INSERT INTO memories(id, agent_id, content, created_at, updated_at) VALUES ('long', 'default', ?, ?, ?)",
+			).run(content, at, at);
+		});
+		const result = await resolveTemporalRecall({
+			query: "",
+			time: { start: "2026-08-01T00:00:00.000Z", mode: "timeline" },
+			limit: 10,
+		});
+		expect(result.response?.results.map((row) => row.content)).toEqual([`${"x".repeat(887)}\ud83d [truncated]`]);
 	});
 
 	describe("read scope", () => {
