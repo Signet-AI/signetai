@@ -178,4 +178,39 @@ describe("assertion writes", () => {
 		expect(rows(handle)).toEqual(stored);
 		handle.close();
 	});
+
+	test("an organization credential bound to the organization agent can write under its all-agents reach", () => {
+		const handle = open(workspace(), options);
+		handle.connection().exec(
+			`UPDATE agents SET kind='organization' WHERE id='writer';
+			UPDATE organization SET claimed_at='${now}',organization_agent_id='writer',agent_model='single' WHERE id=1;
+			INSERT INTO users(id,username,display_name,role,status) VALUES('member','member','member','member','active');
+			INSERT INTO auth_sessions(id,user_id,kind,token_hash,access_expires_at) VALUES('session','member','browser','h','2099-01-01T00:00:00.000Z');
+			INSERT INTO memories(id,content,agent_id,memory_kind,created_at,updated_at) VALUES('seen','The port is open.','writer','episodic','${now}','${now}')`,
+		);
+		const member: IsolationPrincipal = {
+			kind: "user",
+			userId: "member",
+			credential: { kind: "session", id: "session" },
+			role: "member",
+			permissions: ["modify", "recall"],
+			compliance: false,
+			sessionId: "session",
+			sourceKeyId: null,
+			boundAgentId: "writer",
+			allowedProjects: null,
+		};
+		const outcome = run(handle, {
+			op: "ontology.createAssertion",
+			payload: {
+				...header("bound", "writer", now, member),
+				input: {
+					limits: { requestedReach: { kind: "all" }, projects: null },
+					assertion: { ...draft, evidence: '[{"source_ref":"memory:seen","quote":"port is open"}]' },
+				},
+			},
+		});
+		expect(outcome).toMatchObject({ status: "saved", value: { agentId: "writer" } });
+		handle.close();
+	});
 });

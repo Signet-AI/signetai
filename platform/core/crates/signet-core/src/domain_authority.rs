@@ -120,7 +120,7 @@ impl Permit<'_> {
         let scope = self.scope()?;
         let authority = self.principal().ok_or(Error::AuthorityChanged)?;
         let same_agent = match &limits.requested_reach {
-            RequestedReach::All => authority.bound_agent_id().is_none(),
+            RequestedReach::All => true,
             RequestedReach::Own { agent_id }
             | RequestedReach::Shared { agent_id }
             | RequestedReach::Group { agent_id, .. } => *agent_id == scope.agent_id,
