@@ -701,8 +701,10 @@ pub fn record_domain_reply_in_tx(
         return Ok(WriteResult::Separate { reply, receipt });
     }
     if op.policy() == DomainPolicy::Assertion {
-        let receipt = crate::ontology::assertion_receipt(&reply);
-        return Ok(WriteResult::Separate { reply, receipt });
+        return Ok(match crate::ontology::assertion_receipt(&reply) {
+            Some(receipt) => WriteResult::Separate { reply, receipt },
+            None => WriteResult::Unrecorded(reply),
+        });
     }
     if consumes_lease(op)
         && let Some(continuation) = permit.continuation()

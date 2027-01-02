@@ -229,11 +229,9 @@ pub enum AssertionOutcome {
     Refused(AssertionRefusal),
 }
 
-pub(crate) fn assertion_receipt(reply: &serde_json::Value) -> serde_json::Value {
-    match reply["value"].get("id") {
-        Some(id) => serde_json::json!({"saved": id}),
-        None => reply.clone(),
-    }
+pub(crate) fn assertion_receipt(reply: &serde_json::Value) -> Option<serde_json::Value> {
+    let id = reply["value"].get("id")?;
+    Some(serde_json::json!({"saved": id}))
 }
 
 pub(crate) fn replay_assertion_in_tx(
@@ -241,10 +239,8 @@ pub(crate) fn replay_assertion_in_tx(
     permit: &Permit,
     receipt: serde_json::Value,
 ) -> Result<serde_json::Value> {
-    match receipt["saved"].as_str() {
-        Some(id) => encode(assertions::replay(tx, permit, id)?),
-        None => Ok(receipt),
-    }
+    let id = receipt["saved"].as_str().ok_or(Error::AuthorityChanged)?;
+    encode(assertions::replay(tx, permit, id)?)
 }
 
 fn authorize<T>(_: &mut Tx<'_>, permit: &Permit, _: &T) -> Result<()> {

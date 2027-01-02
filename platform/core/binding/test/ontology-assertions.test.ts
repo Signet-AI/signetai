@@ -201,6 +201,89 @@ describe("assertion writes", () => {
 		handle.close();
 	});
 
+	describe("a refused write", () => {
+		const unseen = '[{"source_ref":"artifact:/vault/private.md"}]';
+		const refusals: readonly (readonly [string, AssertionCommand, string])[] = [
+			[
+				"create",
+				{
+					op: "ontology.createAssertion",
+					payload: { ...header("refused"), input: { limits, assertion: { ...draft, evidence: unseen } } },
+				},
+				`INSERT INTO memory_artifacts(agent_id,source_path,source_sha256,source_kind,session_id,session_token,content,captured_at,updated_at) VALUES('writer','/vault/private.md','x','note','s','s','open','${now}','${now}')`,
+			],
+			[
+				"link",
+				{
+					op: "ontology.linkAssertion",
+					payload: { ...header("refused"), input: { limits, id: "stored", attributeId: "late" } },
+				},
+				`INSERT INTO entity_attributes(id,aspect_id,agent_id,kind,content,normalized_content,status,claim_key,created_at,updated_at) VALUES('late','aspect','writer','attribute','late','late','active','late','${now}','${now}')`,
+			],
+			[
+				"archive",
+				{
+					op: "ontology.archiveAssertion",
+					payload: { ...header("refused"), input: { limits, id: "late", archivedBy: "test" } },
+				},
+				`INSERT INTO epistemic_assertions(id,agent_id,subject_entity_id,predicate,content,normalized_content,asserted_at,created_by,created_at,updated_at) VALUES('late','writer','subject','believes','late','late','${now}','test','${now}','${now}')`,
+			],
+			[
+				"supersede",
+				{
+					op: "ontology.supersedeAssertion",
+					payload: {
+						...header("refused"),
+						input: { limits, id: "stored", replacement: { ...draft, evidence: unseen } },
+					},
+				},
+				`INSERT INTO memory_artifacts(agent_id,source_path,source_sha256,source_kind,session_id,session_token,content,captured_at,updated_at) VALUES('writer','/vault/private.md','x','note','s','s','open','${now}','${now}')`,
+			],
+		];
+		const state = (handle: ReturnType<typeof open>) => ({
+			...rows(handle),
+			...Object.fromEntries(
+				["core_request_results", "compartments", "compartment_members", "classification_access_version"].map(
+					(table) => [table, handle.connection().prepare(`SELECT * FROM ${table} ORDER BY 1`).all()],
+				),
+			),
+			changes: handle.connection().prepare("SELECT total_changes() AS count").get(),
+		});
+
+		test.each(refusals)("%s writes nothing, and its id is evaluated again", (_name, command, repair) => {
+			const handle = open(workspace(), options);
+			const before = state(handle);
+			expect(run(handle, command).status).toBe("refused");
+			expect(state(handle)).toEqual(before);
+			handle.connection().exec(repair);
+			expect(run(handle, command).status).toBe("saved");
+			handle.close();
+		});
+
+		test.each(refusals.filter(([name]) => name === "create" || name === "supersede"))(
+			"%s over a dangling citation leaves no combined label",
+			(_name, command) => {
+				const handle = open(workspace(), options);
+				handle.connection().exec(
+					`INSERT INTO classifications(id,name,created_at,updated_at) VALUES('cls_a','A','${now}','${now}'),('cls_b','B','${now}','${now}');
+					INSERT INTO compartments(id,key,created_at) VALUES(91,'cls_a','${now}'),(92,'cls_b','${now}');
+					INSERT INTO compartment_members VALUES(91,'cls_a'),(92,'cls_b');
+					UPDATE entities SET compartment_id=91 WHERE id='subject';
+					UPDATE epistemic_assertions SET compartment_id=91 WHERE id='stored';
+					INSERT INTO memory_artifacts(agent_id,source_path,source_sha256,source_kind,session_id,session_token,content,captured_at,updated_at,compartment_id) VALUES('writer','/vault/private.md','x','note','s','s','open','${now}','${now}',92);
+					INSERT INTO evidence_citations(derived_kind,derived_id,agent_id,evidence_kind,evidence_id) VALUES('entity','subject','writer','memory','gone')`,
+				);
+				const before = state(handle);
+				expect(run(handle, command)).toEqual({
+					status: "refused",
+					value: { kind: "conflict", message: "evidence_citation_missing" },
+				});
+				expect(state(handle)).toEqual(before);
+				handle.close();
+			},
+		);
+	});
+
 	describe("replay access", () => {
 		const evidence = '[{"source_ref":"memory:seen","quote":"port is open"}]';
 		const token: IsolationPrincipal = {

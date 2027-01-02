@@ -465,9 +465,6 @@ impl<'a, 'c> Assertions<'a, 'c> {
                 "Evidence source was not found",
             );
         }
-        let partition =
-            self.store
-                .write_partition(self.agent, &self.scope, &citations, &parents)?;
         let mut inherited = self.inherited("entity", &subject.id)?;
         if let Some(id) = claim_id {
             inherited.push(EvidenceRef {
@@ -479,6 +476,9 @@ impl<'a, 'c> Assertions<'a, 'c> {
         if let Some(id) = superseded {
             inherited.extend(self.inherited("assertion", id)?);
         }
+        let partition =
+            self.store
+                .write_partition(self.agent, &self.scope, &citations, &parents)?;
         let evidence = with_inherited(&draft.evidence, &inherited)?;
         citations.extend(inherited);
         let id = self.store.uuid();
