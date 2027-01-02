@@ -81,7 +81,7 @@ pub struct TemporalCalendarQuery {
 pub struct TemporalRecallPayload {
     pub intent: RecallTemporalMeta,
     pub filters: MemorySearchFilters,
-    pub has_scope_filter: bool,
+    pub memory_only: bool,
     pub transcript_evidence: bool,
     pub limit: u32,
     pub delivered: Vec<String>,

@@ -223,7 +223,7 @@ const cases = [
 					facets: ["captured"],
 				},
 				filters: {},
-				hasScopeFilter: false,
+				memoryOnly: false,
 				transcriptEvidence: true,
 				limit: 10,
 				delivered: [],

@@ -25324,9 +25324,6 @@
         "filters": {
           "$ref": "#/components/schemas/MemorySearchFilters"
         },
-        "hasScopeFilter": {
-          "type": "boolean"
-        },
         "intent": {
           "$ref": "#/components/schemas/RecallTemporalMeta"
         },
@@ -25335,6 +25332,9 @@
           "minimum": 0,
           "type": "integer"
         },
+        "memoryOnly": {
+          "type": "boolean"
+        },
         "transcriptEvidence": {
           "type": "boolean"
         }
@@ -25342,7 +25342,7 @@
       "required": [
         "intent",
         "filters",
-        "hasScopeFilter",
+        "memoryOnly",
         "transcriptEvidence",
         "limit",
         "delivered"

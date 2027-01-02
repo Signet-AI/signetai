@@ -147,15 +147,7 @@ pub(super) fn select(
     } else {
         ""
     };
-    let non_memory = !input.has_scope_filter
-        && filters.scope.is_none()
-        && filters.r#type.is_none()
-        && filters.tags.is_none()
-        && filters.who.is_none()
-        && filters.pinned != Some(true)
-        && filters.importance_min.is_none()
-        && filters.since.is_none()
-        && filters.until.is_none();
+    let non_memory = !input.memory_only;
     let facets = &intent.facets;
     let captured = facets.contains(&TemporalFacet::Captured);
     let session = non_memory && facets.contains(&TemporalFacet::Session);

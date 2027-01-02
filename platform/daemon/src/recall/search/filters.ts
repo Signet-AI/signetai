@@ -171,15 +171,15 @@ export function activeMemoryStateSql(alias = "m"): string {
 
 export function searchFilters(params: MemorySearchFilterFields): MemorySearchFilters {
 	return {
-		scope: params.scope ?? null,
-		type: params.type ?? null,
-		tags: params.tags ?? null,
-		who: params.who ?? null,
-		pinned: params.pinned ?? null,
-		importanceMin: params.importance_min ?? null,
-		since: params.since ?? null,
-		until: params.until ?? null,
-		project: params.project ?? null,
+		scope: params.scope == null ? null : String(params.scope),
+		type: params.type ? String(params.type) : null,
+		tags: params.tags ? String(params.tags) : null,
+		who: params.who ? String(params.who) : null,
+		pinned: params.pinned == null ? null : Boolean(params.pinned),
+		importanceMin: typeof params.importance_min === "number" ? params.importance_min : null,
+		since: params.since ? String(params.since) : null,
+		until: params.until ? String(params.until) : null,
+		project: params.project ? String(params.project) : null,
 		excludeAggregateRecall: params.aggregate === true || params.excludeAggregateRecallMemories === true,
 	};
 }

@@ -209,7 +209,15 @@ export function resolveTemporalRecall(params: TemporalRecallParams): Promise<Ret
 								intent: { ...intent, facets: [...intent.facets] },
 								limit: params.limit,
 								filters: searchFilters(params),
-								hasScopeFilter: params.scope !== undefined,
+								memoryOnly:
+									params.scope !== undefined ||
+									params.type !== undefined ||
+									params.tags !== undefined ||
+									params.who !== undefined ||
+									params.pinned === true ||
+									params.importance_min !== undefined ||
+									params.since !== undefined ||
+									params.until !== undefined,
 								transcriptEvidence: params.transcriptEvidence !== false,
 								delivered: [...(params.delivered ?? [])].filter((id) => id.startsWith("temporal:")),
 							},
