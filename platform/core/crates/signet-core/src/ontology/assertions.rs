@@ -19,7 +19,7 @@ use crate::memory_heads::transcript_json;
 use crate::memory_lineage::ACTIVE_PREMISE;
 use crate::read_scope::{ScopeColumns, ScopePredicate, read_scope_sql};
 use crate::{Error, Params, Value};
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
 
 const ATTENTION: &str = "dreaming_attention";
 
@@ -119,12 +119,12 @@ impl<'a, 'c> Assertions<'a, 'c> {
         read_scope_sql(alias, &self.scope, &columns)
     }
 
-    fn labeled(
+    fn readable_row<T: DeserializeOwned>(
         &mut self,
         select: &str,
         id: &str,
         aliases: &[&str],
-    ) -> crate::Result<Option<Labeled>> {
+    ) -> crate::Result<Option<T>> {
         let mut sql = select.to_owned();
         let mut args = vec![id.into(), self.agent.into()];
         for alias in aliases {
@@ -139,7 +139,7 @@ impl<'a, 'c> Assertions<'a, 'c> {
         const ENTITY: &str = "SELECT e.id,e.compartment_id FROM entities e WHERE e.id=? AND e.agent_id=? AND COALESCE(e.status,'active')='active'";
         if let Some(id) = given(entity_id) {
             self.require_every_project()?;
-            return match self.labeled(ENTITY, id, &["e"])? {
+            return match self.readable_row(ENTITY, id, &["e"])? {
                 Some(subject) => Ok(subject),
                 None => refuse(AssertionRefusalKind::NotFound, "entity_id was not found"),
             };
@@ -173,7 +173,7 @@ impl<'a, 'c> Assertions<'a, 'c> {
     }
 
     fn claim(&mut self, id: &str) -> crate::Result<Option<Labeled>> {
-        self.labeled(
+        self.readable_row(
             "SELECT asp.entity_id AS id,attr.compartment_id FROM entity_attributes attr
             JOIN entity_aspects asp ON asp.id=attr.aspect_id AND asp.agent_id=attr.agent_id
             JOIN entities e ON e.id=asp.entity_id AND e.agent_id=asp.agent_id
@@ -199,18 +199,13 @@ impl<'a, 'c> Assertions<'a, 'c> {
 
     fn current(&mut self, id: &str) -> Step<Current> {
         self.require_every_project()?;
-        let mut args = vec![id.into(), self.agent.into()];
-        let mut sql = String::from(
+        let current = self.readable_row(
             "SELECT a.*,e.compartment_id AS subject_compartment_id FROM epistemic_assertions a
             JOIN entities e ON e.id=a.subject_entity_id AND e.agent_id=a.agent_id WHERE a.id=? AND a.agent_id=?",
-        );
-        for alias in ["a", "e"] {
-            let readable = self.readable(alias)?;
-            sql.push_str(&readable.sql);
-            args.extend(readable.params);
-        }
-        let rows = self.store.tx.query(&sql, Params::Positional(&args))?;
-        match decode_one(&rows, &[])? {
+            id,
+            &["a", "e"],
+        )?;
+        match current {
             Some(current) => Ok(current),
             None => refuse(AssertionRefusalKind::NotFound, "assertion was not found"),
         }
@@ -248,7 +243,7 @@ impl<'a, 'c> Assertions<'a, 'c> {
         if reference != id && !placeholder {
             return Ok(false);
         }
-        let attention = self.labeled(
+        let attention: Option<Labeled> = self.readable_row(
             "SELECT dreaming_attention.id,dreaming_attention.compartment_id FROM dreaming_attention WHERE dreaming_attention.id=? AND dreaming_attention.agent_id=?",
             id,
             &[ATTENTION],
@@ -431,7 +426,7 @@ impl<'a, 'c> Assertions<'a, 'c> {
             _ => None,
         };
         if let Some(id) = superseded {
-            let prior = self.labeled(
+            let prior: Option<Labeled> = self.readable_row(
                 "SELECT a.id,a.compartment_id FROM epistemic_assertions a WHERE a.id=? AND a.agent_id=?",
                 id,
                 &["a"],
