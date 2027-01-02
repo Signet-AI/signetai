@@ -213,8 +213,15 @@ const cases = [
 		payload: {
 			...read,
 			input: {
-				query: "",
-				timezone: "UTC",
+				intent: {
+					mode: "timeline",
+					source: "query",
+					originalQuery: "2026-08-01",
+					contentQuery: "",
+					start: "2026-08-01T00:00:00.000Z",
+					end: "2026-08-02T00:00:00.000Z",
+					facets: ["captured"],
+				},
 				filters: {},
 				hasScopeFilter: false,
 				transcriptEvidence: true,

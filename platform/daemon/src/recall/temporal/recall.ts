@@ -3,7 +3,8 @@ import {
 	pure,
 	type TemporalRecallResult,
 	type TemporalRecallRow,
-	type TemporalTimeOptions as WireTime,
+	type TemporalCalendarDay,
+	type TemporalCalendarQuery,
 } from "@signet/core-binding";
 import { agentScope } from "../../agents/identity/removal";
 import { getDbOwner } from "../../db/owner/runtime";
@@ -22,34 +23,96 @@ export interface TemporalRecallParams extends MemorySearchFilterInput {
 	readonly signal?: AbortSignal;
 }
 
-function normalizeBound(value: unknown): unknown {
-	if (typeof value !== "string" || !value.trim()) return value;
-	return normalizeTemporalTimestamp(value) ?? "\0";
+const DEFAULT_TEMPORAL_FACETS: readonly TemporalFacet[] = [
+	"session",
+	"source",
+	"occurred",
+	"observed",
+	"valid",
+	"captured",
+];
+const TEMPORAL_FACET_SET: ReadonlySet<string> = new Set(DEFAULT_TEMPORAL_FACETS);
+
+function localDayRange({ year, month, day }: TemporalCalendarDay): { start: string; end: string } | null {
+	const start = new Date(year, month - 1, day);
+	if (start.getFullYear() !== year || start.getMonth() !== month - 1 || start.getDate() !== day) return null;
+	return { start: start.toISOString(), end: new Date(year, month - 1, day + 1).toISOString() };
+}
+
+function queryRange(calendar: TemporalCalendarQuery | null): { start: string; end: string } | null {
+	if (calendar === null) return null;
+	const start = localDayRange(calendar.start);
+	if (!start || calendar.end === null) return start;
+	const end = localDayRange(calendar.end);
+	if (!end || Date.parse(end.start) <= Date.parse(start.start)) return null;
+	return { start: start.start, end: end.end };
+}
+
+function requestRange(time: TemporalTimeOptions | undefined): { start: string; end: string } | null {
+	if (!time?.start) return null;
+	const start = new Date(time.start);
+	if (Number.isNaN(start.getTime())) return null;
+	const end = time.end ? new Date(time.end) : new Date(start.getTime() + 86_400_000);
+	if (Number.isNaN(end.getTime())) return null;
+	return { start: start.toISOString(), end: end.toISOString() };
+}
+
+export function parseTemporalRecallIntent(query: string, time?: TemporalTimeOptions) {
+	const [calendar, freshness] = pure<readonly [TemporalCalendarQuery | null, boolean]>("recall.temporalIntent", {
+		query,
+	});
+	const requested = requestRange(time);
+	const range = requested ?? queryRange(calendar);
+	if (!range) return { intent: null, freshness };
+	const contentQuery = requested ? query.trim() : (calendar?.contentQuery ?? "");
+	const mode = time?.mode === "timeline" || time?.mode === "filter" ? time.mode : contentQuery ? "filter" : "timeline";
+	const facets = [...new Set(time?.facets ?? [])].filter((facet) => TEMPORAL_FACET_SET.has(facet));
+	const intent: RecallTemporalMeta = {
+		...range,
+		mode,
+		source: requested ? "request" : "query",
+		originalQuery: query,
+		contentQuery,
+		facets: facets.length > 0 ? facets : DEFAULT_TEMPORAL_FACETS,
+	};
+	return { intent, freshness };
 }
 
 export function validateTemporalTimeOptions(time: unknown): string | null {
 	if (time === undefined) return null;
-	const normalized =
-		typeof time === "object" && time !== null && !Array.isArray(time)
-			? {
-					...time,
-					...("start" in time ? { start: normalizeBound(time.start) } : {}),
-					...("end" in time ? { end: normalizeBound(time.end) } : {}),
-				}
-			: time;
-	return pure("recall.validateTime", normalized);
-}
-
-function wireTime(time: TemporalTimeOptions | undefined): WireTime | undefined {
-	if (time === undefined) return undefined;
-	const start = normalizeTemporalTimestamp(time.start);
-	const end = normalizeTemporalTimestamp(time.end);
-	return {
-		...(start === null || (time.end !== undefined && end === null) ? {} : { start }),
-		...(end === null ? {} : { end }),
-		...(time.facets === undefined ? {} : { facets: [...time.facets] }),
-		...(time.mode === undefined ? {} : { mode: time.mode }),
-	};
+	if (typeof time !== "object" || time === null || Array.isArray(time)) return "time must be an object";
+	const start = "start" in time ? time.start : undefined;
+	const end = "end" in time ? time.end : undefined;
+	const facets = "facets" in time ? time.facets : undefined;
+	const mode = "mode" in time ? time.mode : undefined;
+	if (typeof start !== "string" || start.trim().length === 0) {
+		return "time.start is required when time is provided";
+	}
+	const startDate = new Date(start);
+	if (Number.isNaN(startDate.getTime())) return "time.start must be a valid ISO timestamp";
+	if (end !== undefined) {
+		if (typeof end !== "string" || end.trim().length === 0) {
+			return "time.end must be a valid ISO timestamp";
+		}
+		const endDate = new Date(end);
+		if (Number.isNaN(endDate.getTime())) return "time.end must be a valid ISO timestamp";
+		if (endDate.getTime() <= startDate.getTime()) return "time.end must be after time.start";
+	}
+	if (facets !== undefined) {
+		if (!Array.isArray(facets)) return "time.facets must be an array";
+		for (const facet of facets) {
+			if (typeof facet !== "string" || !TEMPORAL_FACET_SET.has(facet)) {
+				return "time.facets entries must be one of: session, source, captured, observed, occurred, valid";
+			}
+		}
+	}
+	if (
+		mode !== undefined &&
+		(typeof mode !== "string" || (mode !== "auto" && mode !== "timeline" && mode !== "filter"))
+	) {
+		return "time.mode must be one of: auto, timeline, filter";
+	}
+	return null;
 }
 
 function orderedMeta(meta: RecallTemporalMeta): RecallTemporalMeta {
@@ -93,9 +156,9 @@ function orderedRow(row: TemporalRecallRow): TemporalRecallRow {
 	};
 }
 
-function recallView(result: TemporalRecallResult) {
+function recallView(result: TemporalRecallResult, freshness: boolean) {
 	return {
-		freshness: result.freshness,
+		freshness,
 		suppressedIds: result.suppressedIds,
 		...(result.response === undefined
 			? {}
@@ -126,16 +189,8 @@ function recallView(result: TemporalRecallResult) {
 
 export function resolveTemporalRecall(params: TemporalRecallParams): Promise<ReturnType<typeof recallView>> {
 	const scope = memorySearchReadScope(params);
-	const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-	const time = wireTime(params.time);
-	if (time?.start === undefined) {
-		const [intent, freshness] = pure<readonly [RecallTemporalMeta | null, boolean]>("recall.temporalIntent", {
-			query: params.query,
-			timezone,
-			...(time === undefined ? {} : { time }),
-		});
-		if (intent === null) return Promise.resolve(recallView({ freshness, suppressedIds: [] }));
-	}
+	const { intent, freshness } = parseTemporalRecallIntent(params.query, params.time);
+	if (intent === null) return Promise.resolve(recallView({ suppressedIds: [] }, freshness));
 	const now = new Date().toISOString();
 	const reader = { ...scopeReader(scope), now };
 	const target = agentScope(recallAgentId(params));
@@ -151,9 +206,7 @@ export function resolveTemporalRecall(params: TemporalRecallParams): Promise<Ret
 							reader,
 							target,
 							input: {
-								query: params.query,
-								timezone,
-								...(time === undefined ? {} : { time }),
+								intent: { ...intent, facets: [...intent.facets] },
 								limit: params.limit,
 								filters: searchFilters(params),
 								hasScopeFilter: params.scope !== undefined,
@@ -171,6 +224,7 @@ export function resolveTemporalRecall(params: TemporalRecallParams): Promise<Ret
 					estimatedWorkUnits: params.limit * 20,
 				},
 			).result,
+			freshness,
 		),
 	);
 }

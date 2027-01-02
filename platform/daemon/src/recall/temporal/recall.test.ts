@@ -6,8 +6,12 @@ import { join } from "node:path";
 import { ensureCompartmentShards } from "../../../../core/src/compartment-shards";
 import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import type { ReadScope } from "../scope/read-scope";
-import { resolveTemporalRecall as scopedResolveTemporalRecall } from "./recall";
-import { pure, type RecallTemporalMeta } from "@signet/core-binding";
+import {
+	parseTemporalRecallIntent as parse,
+	resolveTemporalRecall as scopedResolveTemporalRecall,
+	validateTemporalTimeOptions,
+} from "./recall";
+import { pure, type TemporalCalendarQuery } from "@signet/core-binding";
 import { type LocalScopeHint, withLocalReadScope } from "../scope/test-support/local-read-scope";
 import type { TemporalRecallParams } from "./recall";
 import { localReaderScope } from "../../../test-support/reader-scope";
@@ -21,11 +25,8 @@ function resolveTemporalRecall(
 	return scopedResolveTemporalRecall(withLocalReadScope(params), ...rest);
 }
 
-function parseTemporalRecallIntent({ query }: { readonly query: string }): RecallTemporalMeta | null {
-	return pure<readonly [RecallTemporalMeta | null, boolean]>("recall.temporalIntent", {
-		query,
-		timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-	})[0];
+function parseTemporalRecallIntent({ query }: { readonly query: string }) {
+	return parse(query).intent;
 }
 
 describe("temporal recall parser", () => {
@@ -67,29 +68,42 @@ describe("temporal recall parser", () => {
 	});
 
 	it("matches ASCII case folding without accepting Unicode lookalikes", () => {
-		const options = { timezone: "UTC" };
-		expect(pure("recall.temporalIntent", { ...options, query: "lateſt report" })).toEqual([null, false]);
-		const [intent] = pure<readonly [RecallTemporalMeta | null, boolean]>("recall.temporalIntent", {
-			...options,
+		expect(pure("recall.temporalIntent", { query: "lateſt report" })).toEqual([null, false]);
+		const [intent] = pure<readonly [TemporalCalendarQuery | null, boolean]>("recall.temporalIntent", {
 			query: "ſep 1 2026 NOV 2ND 2026",
 		});
-		expect(intent).toMatchObject({ start: "2026-11-02T00:00:00.000Z", end: "2026-11-03T00:00:00.000Z" });
+		expect(intent).toMatchObject({ start: { year: 2026, month: 11, day: 2 }, end: null });
 	});
 
 	it("uses local midnight across offset changes and calendar boundaries", () => {
 		for (const [timezone, query, start, end] of [
+			["Africa/Casablanca", "2026-09-21", "2026-09-21T00:00:00.000Z", "2026-09-22T00:00:00.000Z"],
+			["America/Sao_Paulo", "2018-11-04", "2018-11-04T03:00:00.000Z", "2018-11-05T02:00:00.000Z"],
 			["America/New_York", "2026-03-08", "2026-03-08T05:00:00.000Z", "2026-03-09T04:00:00.000Z"],
 			["America/New_York", "2026-11-01", "2026-11-01T04:00:00.000Z", "2026-11-02T05:00:00.000Z"],
 			["Australia/Lord_Howe", "2026-10-04", "2026-10-03T13:30:00.000Z", "2026-10-04T13:00:00.000Z"],
 			["Asia/Kolkata", "Feb 29th, 2024", "2024-02-28T18:30:00.000Z", "2024-02-29T18:30:00.000Z"],
 			["Asia/Kolkata", "2026-12-31/2027-01-01", "2026-12-30T18:30:00.000Z", "2027-01-01T18:30:00.000Z"],
 		] as const) {
-			const [intent] = pure<readonly [RecallTemporalMeta | null, boolean]>("recall.temporalIntent", {
-				query,
-				timezone,
-			});
-			expect(intent).toMatchObject({ start, end });
+			const previous = process.env.TZ;
+			try {
+				process.env.TZ = timezone;
+				expect(parse(query).intent).toMatchObject({ start, end });
+			} finally {
+				if (previous === undefined) delete process.env.TZ;
+				else process.env.TZ = previous;
+			}
 		}
+	});
+	it("honors mode and facets on a named day without an explicit start", () => {
+		expect(parse("needle 2026-08-01", { mode: "timeline", facets: ["captured"] }).intent).toMatchObject({
+			mode: "timeline",
+			facets: ["captured"],
+			source: "query",
+		});
+		expect(validateTemporalTimeOptions({ start: "+010000-01-01T00:00:00.000Z" })).toBeNull();
+		expect(validateTemporalTimeOptions({ start: "2026-08-01", facets: [{ session: null }] })).not.toBeNull();
+		expect(validateTemporalTimeOptions({ start: "2026-08-01", mode: { filter: null } })).not.toBeNull();
 	});
 });
 
@@ -105,6 +119,32 @@ describe("temporal recall", () => {
 	afterEach(async () => {
 		await closeDbAccessor();
 		rmSync(dir, { recursive: true, force: true });
+	});
+
+	it("uses the Bun calendar day to select Vancouver memories", async () => {
+		await getDbAccessor().withWriteTxAsync((db) => {
+			const insert = db.prepare(
+				"INSERT INTO memories(id, agent_id, content, created_at, updated_at) VALUES (?, 'default', ?, ?, ?)",
+			);
+			for (const [id, at] of [
+				["early15", "2027-01-15T07:30:00.000Z"],
+				["early16", "2027-01-16T07:30:00.000Z"],
+			] as const)
+				insert.run(id, id, at, at);
+		});
+		const timezone = process.env.TZ;
+		try {
+			process.env.TZ = "America/Vancouver";
+			const { response } = await resolveTemporalRecall({ query: "2027-01-15", agentId: "default", limit: 10 });
+			expect(response?.results.map((row) => row.subject_id)).toEqual(["early15"]);
+			expect(response?.meta.temporal).toMatchObject({
+				start: "2027-01-15T07:00:00.000Z",
+				end: "2027-01-16T07:00:00.000Z",
+			});
+		} finally {
+			if (timezone === undefined) delete process.env.TZ;
+			else process.env.TZ = timezone;
+		}
 	});
 
 	it("scopes non-memory temporal edges by the requesting agent policy", async () => {

@@ -25040,6 +25040,57 @@
       "title": "TelemetryCliFinishResponse",
       "type": "object"
     },
+    "TemporalCalendarDay": {
+      "properties": {
+        "day": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "month": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "year": {
+          "format": "int32",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "year",
+        "month",
+        "day"
+      ],
+      "title": "TemporalCalendarDay",
+      "type": "object"
+    },
+    "TemporalCalendarQuery": {
+      "properties": {
+        "contentQuery": {
+          "type": "string"
+        },
+        "end": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/TemporalCalendarDay"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "start": {
+          "$ref": "#/components/schemas/TemporalCalendarDay"
+        }
+      },
+      "required": [
+        "start",
+        "contentQuery"
+      ],
+      "title": "TemporalCalendarQuery",
+      "type": "object"
+    },
     "TemporalCandidate": {
       "properties": {
         "id": {
@@ -25261,15 +25312,6 @@
       "title": "TemporalMemory",
       "type": "object"
     },
-    "TemporalMode": {
-      "enum": [
-        "auto",
-        "timeline",
-        "filter"
-      ],
-      "title": "TemporalMode",
-      "type": "string"
-    },
     "TemporalRecallPayload": {
       "additionalProperties": false,
       "properties": {
@@ -25285,34 +25327,20 @@
         "hasScopeFilter": {
           "type": "boolean"
         },
+        "intent": {
+          "$ref": "#/components/schemas/RecallTemporalMeta"
+        },
         "limit": {
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
-        },
-        "query": {
-          "type": "string"
-        },
-        "time": {
-          "anyOf": [
-            {
-              "$ref": "#/components/schemas/TemporalTimeOptions"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "timezone": {
-          "type": "string"
         },
         "transcriptEvidence": {
           "type": "boolean"
         }
       },
       "required": [
-        "query",
-        "timezone",
+        "intent",
         "filters",
         "hasScopeFilter",
         "transcriptEvidence",
@@ -25362,9 +25390,6 @@
             "null"
           ]
         },
-        "freshness": {
-          "type": "boolean"
-        },
         "intent": {
           "anyOf": [
             {
@@ -25393,7 +25418,6 @@
         }
       },
       "required": [
-        "freshness",
         "suppressedIds"
       ],
       "title": "TemporalRecallResult",
@@ -25552,43 +25576,6 @@
       ],
       "title": "TemporalSource",
       "type": "string"
-    },
-    "TemporalTimeOptions": {
-      "properties": {
-        "end": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "facets": {
-          "items": {
-            "$ref": "#/components/schemas/TemporalFacet"
-          },
-          "type": [
-            "array",
-            "null"
-          ]
-        },
-        "mode": {
-          "anyOf": [
-            {
-              "$ref": "#/components/schemas/TemporalMode"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "start": {
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "title": "TemporalTimeOptions",
-      "type": "object"
     },
     "TemporalWindow": {
       "enum": [

@@ -52,10 +52,12 @@ export type { TemporalFacet } from "@signet/core-binding";
 
 type TemporalFacet = import("@signet/core-binding").TemporalFacet;
 
-type WireTime = import("@signet/core-binding").TemporalTimeOptions;
-export type RecallTimeOptions = Readonly<Partial<Omit<WireTime, "facets">>> & {
+export interface RecallTimeOptions {
+	readonly start?: string;
+	readonly end?: string;
 	readonly facets?: readonly TemporalFacet[];
-};
+	readonly mode?: "auto" | "timeline" | "filter";
+}
 
 export type RecallTemporalMeta = Readonly<Omit<import("@signet/core-binding").RecallTemporalMeta, "facets">> & {
 	readonly facets: readonly TemporalFacet[];

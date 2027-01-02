@@ -5,6 +5,7 @@ use crate::domain_authority::Permit;
 use crate::executor::Tx;
 use crate::isolation_contract::MemorySearchFilters;
 use crate::{Error, Result};
+use chrono::{DateTime, Datelike, NaiveDateTime, SecondsFormat, Utc};
 use std::collections::HashSet;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -35,15 +36,6 @@ impl TemporalFacet {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
-pub enum TemporalMode {
-    Auto,
-    Timeline,
-    Filter,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
-#[serde(rename_all = "lowercase")]
 pub enum TemporalIntentMode {
     Timeline,
     Filter,
@@ -68,31 +60,26 @@ pub enum TemporalWindow {
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+pub struct TemporalCalendarDay {
+    pub year: i32,
+    pub month: u32,
+    pub day: u32,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
-pub struct TemporalTimeOptions {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "typegen", ts(optional))]
-    pub start: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "typegen", ts(optional))]
-    pub end: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "typegen", ts(optional))]
-    pub facets: Option<Vec<TemporalFacet>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "typegen", ts(optional))]
-    pub mode: Option<TemporalMode>,
+pub struct TemporalCalendarQuery {
+    pub start: TemporalCalendarDay,
+    pub end: Option<TemporalCalendarDay>,
+    pub content_query: String,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TemporalRecallPayload {
-    pub query: String,
-    pub timezone: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "typegen", ts(optional))]
-    pub time: Option<TemporalTimeOptions>,
+    pub intent: RecallTemporalMeta,
     pub filters: MemorySearchFilters,
     pub has_scope_filter: bool,
     pub transcript_evidence: bool,
@@ -184,7 +171,6 @@ pub struct TemporalCandidate {
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct TemporalRecallResult {
-    pub freshness: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "typegen", ts(optional))]
     pub intent: Option<RecallTemporalMeta>,
@@ -200,60 +186,25 @@ pub struct TemporalRecallResult {
     pub suppressed_ids: Vec<String>,
 }
 
-pub fn parse_intent(
-    query: &str,
-    timezone: &str,
-    time: Option<&TemporalTimeOptions>,
-) -> Result<Option<RecallTemporalMeta>> {
-    date::intent(query, timezone, time)
+pub fn parse_intent(query: &str) -> (Option<TemporalCalendarQuery>, bool) {
+    (date::intent(query), date::freshness(query))
 }
 
-pub fn freshness_intent(query: &str) -> bool {
-    date::freshness(query)
+fn bound(value: &str) -> Result<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(value)
+        .map(|at| at.to_utc())
+        .or_else(|_| {
+            NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S%.fZ").map(|at| at.and_utc())
+        })
+        .map_err(|_| Error::Invalid("Invalid temporal timestamp".into()))
 }
 
-pub fn validate_time(time: &serde_json::Value) -> Option<&'static str> {
-    let Some(time) = time.as_object() else {
-        return Some("time must be an object");
-    };
-    let Some(start) = time
-        .get("start")
-        .and_then(serde_json::Value::as_str)
-        .filter(|s| !s.trim_matches(date::space).is_empty())
-    else {
-        return Some("time.start is required when time is provided");
-    };
-    let Some(start) = date::bound(chrono_tz::UTC, start) else {
-        return Some("time.start must be a valid ISO timestamp");
-    };
-    if let Some(end) = time.get("end") {
-        let Some(end) = end.as_str().and_then(|s| date::bound(chrono_tz::UTC, s)) else {
-            return Some("time.end must be a valid ISO timestamp");
-        };
-        if end.timestamp_millis() <= start.timestamp_millis() {
-            return Some("time.end must be after time.start");
-        }
+fn iso(date: DateTime<Utc>) -> String {
+    if (0..=9999).contains(&date.year()) {
+        date.to_rfc3339_opts(SecondsFormat::Millis, true)
+    } else {
+        format!("{:+07}{}", date.year(), date.format("-%m-%dT%H:%M:%S%.3fZ"))
     }
-    if let Some(facets) = time.get("facets") {
-        let Some(facets) = facets.as_array() else {
-            return Some("time.facets must be an array");
-        };
-        if facets
-            .iter()
-            .any(|f| serde_json::from_value::<TemporalFacet>(f.clone()).is_err())
-        {
-            return Some(
-                "time.facets entries must be one of: session, source, captured, observed, occurred, valid",
-            );
-        }
-    }
-    if time
-        .get("mode")
-        .is_some_and(|m| serde_json::from_value::<TemporalMode>(m.clone()).is_err())
-    {
-        return Some("time.mode must be one of: auto, timeline, filter");
-    }
-    None
 }
 
 pub(super) fn authorize(
@@ -273,13 +224,8 @@ pub(super) fn read(
     permit: &Permit<'_>,
     input: &TemporalRecallPayload,
 ) -> Result<TemporalRecallResult> {
-    let mut result = TemporalRecallResult {
-        freshness: freshness_intent(&input.query),
-        ..Default::default()
-    };
-    let Some(mut intent) = parse_intent(&input.query, &input.timezone, input.time.as_ref())? else {
-        return Ok(result);
-    };
+    let mut result = TemporalRecallResult::default();
+    let mut intent = input.intent.clone();
     let filter = intent.mode == TemporalIntentMode::Filter && !intent.content_query.is_empty();
     let limit = if filter {
         (input.limit * 20).max(100)
@@ -301,22 +247,17 @@ pub(super) fn read(
         intent.window = Some(TemporalWindow::Exact);
         if rows.is_empty() {
             let original = intent.clone();
-            let start = date::bound(chrono_tz::UTC, &intent.start)
-                .ok_or_else(|| Error::Invalid("Invalid temporal start".into()))?;
-            let end = date::bound(chrono_tz::UTC, &intent.end)
-                .ok_or_else(|| Error::Invalid("Invalid temporal end".into()))?;
+            let start = bound(&intent.start)?;
+            let end = bound(&intent.end)?;
             let pad = chrono::TimeDelta::milliseconds(
                 ((end - start).num_milliseconds().saturating_add(2) / 4).max(259_200_000),
             );
-            intent.start = date::iso(
-                start
-                    .checked_sub_signed(pad)
-                    .ok_or_else(|| Error::Invalid("Invalid widened start".into()))?,
-            );
-            intent.end = date::iso(
-                end.checked_add_signed(pad)
-                    .ok_or_else(|| Error::Invalid("Invalid widened end".into()))?,
-            );
+            intent.start = iso(start
+                .checked_sub_signed(pad)
+                .ok_or_else(|| Error::Invalid("Invalid widened start".into()))?);
+            intent.end = iso(end
+                .checked_add_signed(pad)
+                .ok_or_else(|| Error::Invalid("Invalid widened end".into()))?);
             intent.window = Some(TemporalWindow::Widened);
             rows = rows::select(
                 tx,
@@ -355,7 +296,7 @@ pub(super) fn read(
         .collect::<Result<_>>()?;
     result.intent = Some(intent.clone());
     result.response = Some(TemporalRecallResponse {
-        query: input.query.clone(),
+        query: intent.original_query.clone(),
         meta: TemporalResponseMeta {
             total_returned: results.len(),
             has_supplementary: false,
