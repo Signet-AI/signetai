@@ -252,10 +252,10 @@ pub(super) fn select(
     }
     let edge = derived("te", scope, false, false)?;
     let placeholders = vec!["?"; facets.len()].join(", ");
-    let nonmemory_edges = if non_memory && project.is_none() {
-        " OR te.subject_type != 'memory'"
+    let (nonmemory_edges, edge_limit) = if non_memory && project.is_none() {
+        (" OR te.subject_type != 'memory'", "+?")
     } else {
-        ""
+        ("", "?")
     };
     let mut args: Vec<_> = facets
         .iter()
@@ -270,7 +270,7 @@ pub(super) fn select(
           m.content,m.source_id,m.type,m.tags,m.pinned,m.importance,m.who,m.project,m.created_at,m.visibility,m.scope
          FROM temporal_edges te LEFT JOIN memories m ON te.subject_type='memory' AND m.id=te.subject_id {ACTIVE}
          WHERE te.facet IN ({placeholders}){} AND te.start_at < ? AND COALESCE(te.end_at,te.start_at) >= ?
-          AND ((te.subject_type='memory' AND m.id IS NOT NULL{}){nonmemory_edges}) ORDER BY te.start_at DESC LIMIT +?", edge.sql, memory.sql), &args, &mut rows)?;
+          AND ((te.subject_type='memory' AND m.id IS NOT NULL{}){nonmemory_edges}) ORDER BY te.start_at DESC LIMIT {edge_limit}", edge.sql, memory.sql), &args, &mut rows)?;
 
     if intent.mode == TemporalIntentMode::Filter && !intent.content_query.is_empty() {
         rows.retain(|row| {
