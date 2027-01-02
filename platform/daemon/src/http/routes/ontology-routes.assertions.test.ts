@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,7 +11,9 @@ import { createApiKey } from "../../auth/api-keys";
 import { readOrganization } from "../../auth/organization-store";
 import { legacyPrincipal, localPrincipal, type Principal } from "../../auth/principal";
 import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
-import { closeDbOwner } from "../../db/owner/runtime";
+import { DbOwnerDeadlineError, DbOwnerError } from "../../db/owner/client";
+import { closeDbOwner, getDbOwner } from "../../db/owner/runtime";
+import { registerGlobalMiddleware } from "../server/middleware";
 import { registerOntologyRoutes } from "./ontology-routes";
 
 const NOW = "2026-11-25T00:00:00.000Z";
@@ -59,6 +61,7 @@ describe("assertion write access", () => {
 
 	function app(principal: Principal, organization: Awaited<ReturnType<typeof readOrganization>> | null): Hono {
 		const routes = new Hono();
+		registerGlobalMiddleware(routes);
 		routes.use("*", async (c, next) => {
 			c.set("principal", principal);
 			c.set("organization", organization);
@@ -206,6 +209,30 @@ describe("assertion write access", () => {
 			});
 		});
 	});
+
+	test.each([new DbOwnerError("DB_OWNER_QUEUE_FULL", "DB owner queue is full"), new DbOwnerDeadlineError("write")])(
+		"an assertion write the owner cannot take answers 503: $code",
+		async (unavailable) => {
+			const routes = app(localPrincipal(), null);
+			const owner = await getDbOwner();
+			const submit = owner.submit.bind(owner);
+			const spy = spyOn(owner, "submit").mockImplementation((request, options) => {
+				if (request.kind === "domain") throw unavailable;
+				return submit(request, options);
+			});
+			const response = await routes.request(ASSERTIONS, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify(created),
+			});
+			spy.mockRestore();
+			expect([response.status, response.headers.get("retry-after"), await response.json()]).toEqual([
+				503,
+				"1",
+				{ error: unavailable.message, code: unavailable.code, retryable: true },
+			]);
+		},
+	);
 
 	test("an API key limited to projects cannot write assertions", async () => {
 		const routes = keyApp(["alpha"]);

@@ -400,7 +400,11 @@ section requires `modify`.
 Proposal `status` is `pending`, `applied`, `rejected`, or `failed`. Errors
 return `{ "error": "..." }` with `400` (invalid input), `403` (agent or scope
 conflict), `404` (not found), or `409` (state conflict, such as a proposal
-that is no longer pending).
+that is no longer pending). When the
+database owner is busy or unavailable, every route in this section answers
+`503` with `code`, `retryable`, and a `Retry-After` header. A write that ran
+out of time (`DB_OWNER_DEADLINE`) may still have been applied, so read before
+you repeat it.
 
 ### GET /api/ontology/proposals
 

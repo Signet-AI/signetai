@@ -11,6 +11,7 @@ import type { AssertionDraft } from "@signet/core-binding";
 import type { Context, Hono } from "hono";
 import { requirePermission } from "../../auth";
 import { getDbAccessor } from "../../db/owner/accessor";
+import { isDbOwnerUnavailable } from "../../db/owner/client";
 import { graphRead } from "../../ontology/graph/graph-read";
 import { getInferenceProviderOrNull } from "../../inference/router/llm";
 import { graphWriteCaps, loadMemoryConfig } from "../../config/memory-config";
@@ -115,6 +116,7 @@ function statusForError(err: unknown): 400 | 403 | 404 | 409 | 500 {
 
 function messageForError(err: unknown): string {
 	rethrowCoreIsolationError(err);
+	if (isDbOwnerUnavailable(err)) throw err;
 	return err instanceof Error ? err.message : "Ontology proposal request failed";
 }
 
