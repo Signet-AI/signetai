@@ -31,6 +31,7 @@ pub mod normalization;
 pub mod ordering;
 pub mod queue;
 pub mod read_scope;
+pub mod recall;
 mod scope_cache;
 pub mod storage;
 

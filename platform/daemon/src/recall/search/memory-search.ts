@@ -15,7 +15,13 @@ import {
 	redactCredentialsDeep,
 	requireReadScope,
 } from "@signet/core";
-import type { FtsBase, MemorySearchFilters, SearchCompleteness, SearchDegradation } from "@signet/core-binding";
+import type {
+	FtsBase,
+	MemorySearchFilters,
+	RecallReadProvenance,
+	SearchCompleteness,
+	SearchDegradation,
+} from "@signet/core-binding";
 import { expandScopeSlots, scopeSlotSql, type ScopeSlot } from "../../db/owner/statement-scope";
 import { normalizeAndHashContent } from "../text/content-normalization";
 import { getDbAccessor, getDbAccessorPath, withoutReadSnapshot } from "../../db/owner/accessor";
@@ -88,12 +94,7 @@ import {
 	scoreStructuredPathEvidenceViaOwner,
 } from "../graph/structured-path-evidence";
 import { rankPositions, reciprocalRankScore, selectPrimaryCandidates } from "./rank-fusion";
-import {
-	type RecallDedupeMeta,
-	type RecallReadProvenance,
-	applyRecallDedupeAsync,
-	recallItemKey,
-} from "../context/session-recall-dedupe";
+import { type RecallDedupeMeta, applyRecallDedupeAsync, readDeliveredItems } from "../context/session-recall-dedupe";
 import { recordFirstSourceRecall } from "../../telemetry/search/source-lifecycle";
 import { escapeLike } from "../../db/owner/sql-utils";
 import { recordRecallPerformed } from "../../telemetry/search/recall";
@@ -119,7 +120,6 @@ const ATTRIBUTE_COLUMNS: ScopeColumns = { memory: "memory_id", session: null, so
 const HINT_COLUMNS: ScopeColumns = { memory: "memory_id", session: null, source: null, project: false };
 const ENTITY_COLUMNS: ScopeColumns = { memory: null, session: null, source: "source_id", project: false };
 const TRANSCRIPT_COLUMNS: ScopeColumns = { memory: null, session: "session_key", source: "source_id", project: true };
-const DELIVERED_COLUMNS: ScopeColumns = { memory: "item_id", session: "session_key", source: null, project: false };
 
 function scopeClause(scope: ReadScope, slot: Omit<ScopeSlot, "reader">): ScopeClause {
 	return { sql: scopeSlotSql({ reader: scopeReader(scope), ...slot }), args: [] };
@@ -2152,8 +2152,6 @@ function describeRecallGraphError(error: unknown): {
 function isRecallGraphDeadlineError(error: { readonly code: string | number | null }): boolean {
 	return error.code === "DB_OWNER_DEADLINE" || error.code === "DB_OWNER_CANCELLED";
 }
-const DELIVERED_LOOKUP_LIMIT = 10_000;
-const DELIVERED_PAGE_ROWS = 1_000;
 const TEMPORAL_TOPIC_SCORE_CAP = 0.85;
 
 function temporalTopicTokens(raw: string): string[] {
@@ -2256,44 +2254,18 @@ async function scopedHybridRecall(
 		}
 	};
 	const deliveredSession = selectionDedupeEnabled ? undefined : params.skipDeliveredIn?.trim();
-	const loadDelivered = async (sessionKey: string): Promise<Set<string>> => {
-		const agentId = actingAgentId;
-		const eventScope = childRowSql("ev", readScope, DELIVERED_COLUMNS);
-		const keys = new Set<string>();
-		let before = Number.MAX_SAFE_INTEGER;
-		while (keys.size < DELIVERED_LOOKUP_LIMIT) {
-			const page = await graphOwnerReadAll<{
-				readonly cursor: unknown;
-				readonly item_kind: unknown;
-				readonly item_id: unknown;
-			}>(
-				`SELECT ev.rowid AS cursor, ev.item_kind, ev.item_id
-				 FROM session_recall_events ev
-				 WHERE ev.session_key = ?
-				   AND ev.agent_id = ?
-				   AND ev.context_epoch = COALESCE(
-				     (SELECT MAX(context_epoch) FROM session_context_epochs WHERE session_key = ? AND agent_id = ?),
-				     0
-				   )
-				   AND ev.rowid < ?${eventScope.sql}
-				 ORDER BY ev.rowid DESC
-				 LIMIT ?`,
-				[sessionKey, agentId, sessionKey, agentId, before, ...eventScope.args, DELIVERED_PAGE_ROWS],
-				"recall.delivered",
-				DELIVERED_PAGE_ROWS,
-			);
-			for (const row of page) keys.add(`${String(row.item_kind)}\0${String(row.item_id)}`);
-			const cursor = page.at(-1)?.cursor;
-			if (page.length < DELIVERED_PAGE_ROWS || typeof cursor !== "number") return keys;
-			before = cursor;
-		}
-		return keys;
-	};
-	const delivered = deliveredSession ? await loadDelivered(deliveredSession) : null;
+	const delivered = deliveredSession
+		? await readDeliveredItems({
+				sessionKey: deliveredSession,
+				agentId: actingAgentId,
+				readScope,
+				signal: execution?.signal,
+			})
+		: null;
 	const suppressPreviouslyRecalledForSelection = async <T extends RecallResult>(items: T[]): Promise<T[]> => {
 		if (delivered) {
 			return items.filter((item) => {
-				if (!delivered.has(recallItemKey(item.id))) return true;
+				if (!delivered.has(item.id)) return true;
 				selectionSuppressedIds.add(item.id);
 				return false;
 			});
@@ -2517,7 +2489,7 @@ async function scopedHybridRecall(
 		...(delivered
 			? {
 					skip: (id: string) => {
-						if (!delivered.has(recallItemKey(id))) return false;
+						if (!delivered.has(id)) return false;
 						selectionSuppressedIds.add(id);
 						return true;
 					},
@@ -3582,7 +3554,7 @@ async function scopedHybridRecall(
 	});
 	if (delivered) {
 		scored = scored.filter((row) => {
-			if (!delivered.has(recallItemKey(row.id))) return true;
+			if (!delivered.has(row.id)) return true;
 			selectionSuppressedIds.add(row.id);
 			return false;
 		});
@@ -4121,8 +4093,8 @@ async function scopedHybridRecall(
 					score: Math.round(Math.min(block.score, maxConstructed) * 100) / 100,
 					source: "constructed",
 					readProvenance: {
-						compartmentIds: block.provenance.compartmentIds,
-						attributeIds: block.provenance.attributeIds,
+						compartmentIds: [...block.provenance.compartmentIds],
+						attributeIds: [...block.provenance.attributeIds],
 					},
 					type: "semantic",
 					tags: null,

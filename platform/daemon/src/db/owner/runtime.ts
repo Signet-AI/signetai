@@ -4,7 +4,13 @@ import type {
 	MarkImportedSourceUnsupportedResult,
 } from "../../sources/lifecycle/imported-lifecycle";
 import { stat } from "node:fs/promises";
-import { coreCall, coreOperationMutates, domainParentCall, type IsolationCommand } from "@signet/core-binding";
+import {
+	coreCall,
+	coreOperationMutates,
+	domainParentCall,
+	type DomainCommand,
+	type IsolationCommand,
+} from "@signet/core-binding";
 import { cachedAuthority, cachedAuthorityQuery } from "../../auth/authority-cache";
 import { deleteEmbeddingsInTx, resolveWriteCompartmentParameterInTx } from "./helpers";
 import { expandScopeSlots } from "./statement-scope";
@@ -149,6 +155,12 @@ export function registerInlineIsolationCommand(execute: ((command: IsolationComm
 	inlineIsolationCommand = execute;
 }
 
+let inlineDomainCommand: ((command: DomainCommand, deadlineAt: number) => unknown) | null = null;
+
+export function registerInlineDomainCommand(execute: typeof inlineDomainCommand): void {
+	inlineDomainCommand = execute;
+}
+
 async function executeInlineOwnerRequest(
 	accessor: DbAccessor,
 	request: DbOwnerRequest,
@@ -190,6 +202,12 @@ async function executeInlineOwnerRequest(
 				input,
 			);
 		});
+	}
+	if (request.kind === "domain" && inlineDomainCommand !== null) {
+		const execute = inlineDomainCommand;
+		if (!coreOperationMutates(request.command.op)) return execute(request.command, deadlineAt);
+		if (lane !== "write") throw new DbOwnerError("UNSUPPORTED", `${request.command.op} requires the write lane`);
+		return await invokeAccessorAsync(accessor, "withWriteDbAsync", () => execute(request.command, deadlineAt));
 	}
 	if (request.kind === "query") {
 		const redaction = request.redactPointers;
@@ -491,7 +509,7 @@ function inlineOwner(accessor: DbAccessor): DbOwnerClient {
 			lane: options.lane,
 			workloadClass: options.workloadClass ?? "foreground",
 			enqueuedAt: now,
-			deadlineAt: now + options.deadlineMs,
+			deadlineAt: now + (options.commitDeadlineMs ?? options.deadlineMs),
 			estimatedWorkUnits: options.estimatedWorkUnits ?? 1,
 			cancellation: "pending",
 			request,

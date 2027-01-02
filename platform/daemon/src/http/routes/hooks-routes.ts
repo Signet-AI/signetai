@@ -1887,6 +1887,7 @@ function registerCompactionComplete(app: Hono): void {
 			const epoch = await advanceRecallContextEpochAsync({
 				sessionKey: recallSessionKey({ harness: body.harness, sessionKey: body.sessionKey }),
 				agentId,
+				principal: isolationPrincipal(principal),
 				reason: "compaction-complete",
 				sourceRef: summaryId ?? body.sessionKey ?? undefined,
 			});

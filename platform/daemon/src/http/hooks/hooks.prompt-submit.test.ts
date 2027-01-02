@@ -8,6 +8,7 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
+import { getDbOwner } from "../../db/owner/runtime";
 import { formatPromptClockContext, handleSessionEnd, handleUserPromptSubmit } from "./hooks";
 import { hybridRecall } from "../../recall/search/memory-search";
 import { SIGNET_SECRETS_PLUGIN_ID, getDefaultPluginHost, resetDefaultPluginHostForTests } from "../../plugins/index";
@@ -430,7 +431,8 @@ describe("handleUserPromptSubmit entity-gated recall", () => {
 
 	it("does not claim or inject when the deadline expires while the claim is queued", async () => {
 		seedEntityContext();
-		const busyWrites: Promise<void>[] = [];
+		const owner = await getDbOwner(memoryDbPath);
+		let busy: Promise<unknown> = Promise.resolve();
 		let recallStarted = 0;
 		const deps = makeDeps({
 			loadMemoryConfig: () => {
@@ -449,14 +451,10 @@ describe("handleUserPromptSubmit entity-gated recall", () => {
 			],
 			hybridRecall: (async () => {
 				recallStarted = performance.now();
-				for (let index = 0; index < 40; index += 1) {
-					busyWrites.push(
-						getDbAccessor().withWriteTxAsync(() => {
-							const until = performance.now() + 5;
-							while (performance.now() < until) {}
-						}),
-					);
-				}
+				busy = owner.submit(
+					{ kind: "sleep", durationMs: 200 },
+					{ operation: "test.busy-owner", lane: "write", deadlineMs: 5_000 },
+				).result;
 				return {
 					results: SIGNET_RECALL.map((row) => ({
 						...row,
@@ -475,7 +473,7 @@ describe("handleUserPromptSubmit entity-gated recall", () => {
 			deps,
 		);
 		const elapsed = performance.now() - recallStarted;
-		await Promise.allSettled(busyWrites);
+		await busy;
 
 		expect(result).toMatchObject({ inject: "", memoryCount: 0, engine: "provider-timeout" });
 		expect(elapsed).toBeLessThan(150);
@@ -638,6 +636,7 @@ for await (const _ of Bun.stdin.stream()) {
 		expect(await submit(prompt, "session-cleared")).toMatchObject({ engine: "deduped", memoryCount: 0 });
 		await handleSessionEnd(
 			{
+				principal: localPrincipal(),
 				author: { userId: null, credential: "local" },
 				harness: "codex",
 				sessionKey: "session-cleared",

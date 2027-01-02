@@ -167,6 +167,48 @@ const cases = [
 	{ op: "lineage.trackFts", payload: { ...mutation, input: { memoryIds: [] } } },
 	{ op: "lineage.sessionFeedback", payload: { ...mutation, input: { feedback: { memory: 0.5 } } } },
 	{
+		op: "recall.claim",
+		payload: {
+			...mutation,
+			input: {
+				reader: read.reader,
+				sessionKey: "session",
+				items: [],
+				surface: "test",
+				mode: "direct",
+				includeRecalled: false,
+			},
+		},
+	},
+	{
+		op: "recall.advanceEpoch",
+		payload: { ...mutation, input: { sessionKey: "session", reason: "test", sourceRef: null } },
+	},
+	{
+		op: "recall.recordSearchObservation",
+		payload: {
+			...mutation,
+			input: {
+				route: "test",
+				sessionKey: null,
+				project: null,
+				query: "query",
+				keywordQuery: null,
+				filtersJson: "{}",
+				method: "hybrid",
+				topScore: null,
+				noHits: true,
+				durationMs: 1,
+				timingsJson: "{}",
+				resultsJson: "[]",
+				results: [],
+				cutoff: now,
+			},
+		},
+	},
+	{ op: "recall.check", payload: { ...read, input: { sessionKey: "session", itemIds: [], includeRecalled: false } } },
+	{ op: "recall.ledgerRead", payload: { ...read, input: { sessionKey: "session", before: null, limit: 1 } } },
+	{
 		op: "memory.saveAggregate",
 		payload: {
 			...mutation,

@@ -30,6 +30,14 @@ Automatic prompt recall skips greetings and acknowledgements (`isLowSignalPrompt
 
 Owner: `platform/daemon/src/recall/text/prompt-text.ts`, `platform/daemon/src/http/hooks/hooks.ts`.
 
+## A claim's deadline limits the commit, not the wait
+
+A recall claim records an item as delivered, so a claim that commits must reach its caller. `commitDeadlineMs` tells the owner to refuse the claim before commit once the deadline passes, queue time included. The caller gives up at that deadline only if the claim has not started; otherwise it waits up to three more seconds for the real outcome. A claim that stalls longer can be recorded and not returned: Claude Code drops a prompt hook after ten seconds, so a longer wait would lose the reply anyway and keep a hung owner from being replaced. Giving the owner job itself the prompt deadline would drop the reply of a claim that commits late.
+
+Why: the client can read the owner's start event late. The owner therefore leaves a start mark on disk before it checks for a cancellation, and the client records the cancellation before it looks for the mark, so one of them always sees the other.
+
+Owner: `platform/daemon/src/recall/context/session-recall-dedupe.ts`, `platform/daemon/src/db/owner/client.ts`, `platform/daemon/src/db/owner/db-owner-worker.ts`.
+
 ## The stable prompt describes capability, not tools
 
 The session-start capability prompt does not list tool names, slash commands, identity files, or secret names, and it does not prescribe a recall ritual.

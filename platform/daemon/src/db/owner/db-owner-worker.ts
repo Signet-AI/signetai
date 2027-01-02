@@ -7,7 +7,7 @@ import {
 } from "@signet/core-binding";
 import { indexProjectMode } from "../../embeddings/vectors/projection";
 import { settlePromotedModel, type EmbeddingModelPromotion } from "../../embeddings/index/model-owner";
-import { registerInlineIsolationCommand } from "./runtime";
+import { registerInlineDomainCommand, registerInlineIsolationCommand } from "./runtime";
 import { expandScopeSlots, hasScopeSlots } from "./statement-scope";
 import { DbOwnerFrameTooLargeError, DbOwnerLineBuffer, encodeDbOwnerMessage } from "./line-buffer";
 import { ScopedHeadCache } from "../../dreaming/head/scoped-cache";
@@ -73,6 +73,7 @@ import {
 	DB_OWNER_MAX_RESULT_BYTES,
 	DB_OWNER_MAX_TRANSACTION_STATEMENTS,
 	DB_OWNER_MAX_WORK_UNITS,
+	dbOwnerStartMark,
 	serializeError,
 } from "./protocol";
 import type { PragmaDb } from "../maintenance/vacuum";
@@ -433,6 +434,9 @@ export function runDbOwnerWorker(): void {
 		);
 		db = coreConnection;
 		registerInlineIsolationCommand((command) => isolationCommand(coreHandle, command));
+		registerInlineDomainCommand((command, deadlineAt) =>
+			domainCommand(coreHandle, command, ownerAdmission(command, { deadlineAt, enqueuedAt: Date.now() })),
+		);
 	} catch (error) {
 		send({ type: "fatal", error: serializeError(error) });
 		terminate(1);
@@ -1657,7 +1661,11 @@ export function runDbOwnerWorker(): void {
 			if (!registration || registration.ownerKind !== ownerKind) throw new DbOwnerError("UNSUPPORTED", command.op);
 			if (registration.mutating && (job.lane === "read" || job.lane === "verify"))
 				throw new Error("Mutating domain operation requires a writable owner lane");
-			const result = domainCommand(coreHandle, command, ownerAdmission(command, job));
+			const result = domainCommand(
+				coreHandle,
+				command,
+				ownerAdmission(command, { enqueuedAt: job.enqueuedAt, deadlineAt: context.deadlineAt }),
+			);
 			if (registration.mutating) context.committed = true;
 			return result;
 		}
@@ -2456,15 +2464,21 @@ export function runDbOwnerWorker(): void {
 			const context: JobExecutionContext = {
 				jobId: job.id,
 				lane: job.lane,
-				deadlineAt: job.deadlineAt,
+				deadlineAt: job.commitDeadlineAt ?? job.deadlineAt,
 				committed: false,
 			};
 			activeJob = context;
 			send({ type: "started", jobId: job.id, workloadClass: job.workloadClass });
 			try {
+				const startMark =
+					job.commitDeadlineAt === undefined || cancellationRegistryPath === undefined
+						? undefined
+						: dbOwnerStartMark(cancellationRegistryPath, job.id);
+				if (startMark !== undefined) writeFileSync(startMark, "");
 				if (cancelled.delete(job.id) || cancellationRequested(job.id)) {
+					if (startMark !== undefined) rmSync(startMark, { force: true });
 					result(job.id, "cancelled");
-				} else if (Date.now() >= job.deadlineAt) {
+				} else if (Date.now() >= context.deadlineAt) {
 					result(job.id, "timed_out");
 				} else {
 					const value = await withWritePrincipal(job.writePrincipal, () => execute(job, context));

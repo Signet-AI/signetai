@@ -4,23 +4,23 @@ This report is generated from the deterministic migration ledger in `scripts/eve
 
 ## Current inventory
 
-- Exact ledger inventory: 540 sites
-- Synchronous `withWriteTx()` sites: 38
+- Exact ledger inventory: 538 sites
+- Synchronous `withWriteTx()` sites: 36
 - Synchronous `withReadDb()` sites: 41
-- Async-named DB sites: 99
-- Async-named ON-PARENT DB sites: 98
+- Async-named DB sites: 96
+- Async-named ON-PARENT DB sites: 95
 - Async-named OFF-PARENT DB sites: 1
-- Synchronous filesystem/process sites: 362
-- Compile-visible legacy DB sites remaining: 79
-  - `withWriteTx`: 38
+- Synchronous filesystem/process sites: 365
+- Compile-visible legacy DB sites remaining: 77
+  - `withWriteTx`: 36
   - `withReadDb`: 41
 
-The 540-site inventory excludes test, benchmark, generated, and `__tests__` fixtures and includes every synchronous filesystem, process, and database call, including async-named DB callbacks. The 38 synchronous writes, 41 synchronous reads, and 99 async-named DB sites are the complete database-call inventory; 79 compatibility DB operations remain transitional callers for the later migration phase. The async-named DB counts above separate the 98 ON-PARENT callbacks from the 1 OFF-PARENT callbacks. Those compatibility calls are marked with `@ts-expect-error LEGACY_SYNC_DB_ACCESS`, so the compiler reports every remaining site without forcing this phase to migrate them.
+The 538-site inventory excludes test, benchmark, generated, and `__tests__` fixtures and includes every synchronous filesystem, process, and database call, including async-named DB callbacks. The 36 synchronous writes, 41 synchronous reads, and 96 async-named DB sites are the complete database-call inventory; 77 compatibility DB operations remain transitional callers for the later migration phase. The async-named DB counts above separate the 95 ON-PARENT callbacks from the 1 OFF-PARENT callbacks. Those compatibility calls are marked with `@ts-expect-error LEGACY_SYNC_DB_ACCESS`, so the compiler reports every remaining site without forcing this phase to migrate them.
 
 ## Execution-home inventory
 
-- Database accessor sites classified: 178
-- ON-PARENT callback execution: 177
+- Database accessor sites classified: 173
+- ON-PARENT callback execution: 172
 - OFF-PARENT callback execution: 1
 - Ratchet: new ON-PARENT async-named sites fail the audit; the campaign target is ON-PARENT → 0
 
@@ -112,10 +112,6 @@ The classifier follows execution home, not API spelling. A direct accessor callb
 - `db:ontology.duplicate-merges.read` (withReadDbAsync)
 - `db:ontology.duplicate-merge-candidates.read` (withReadDbAsync)
 - `db:ontology.entity-merge-plan.read` (withReadDbAsync)
-- `db:recall.ledger.claim.sync` (withWriteTx)
-- `db:recall.ledger.claim.async` (withWriteTxAsync)
-- `db:recall.ledger.apply.async` (withWriteTxAsync)
-- `db:recall.ledger.apply.sync` (withWriteTx)
 - `db:path-feedback.site.613` (withWriteTx)
 - `recall/graph/traversal.ts:207` (withReadDbAsync)
 - `db:aggregate-recall.site.720` (withReadDbAsync)
@@ -164,7 +160,6 @@ The classifier follows execution home, not API spelling. A direct accessor callb
 - `db:source-graph.obsidian.index.write` (withWriteTx)
 - `db:source-graph.obsidian.file-purge.write` (withWriteTx)
 - `db:source-graph.obsidian.source-purge.write` (withWriteTx)
-- `telemetry/search/memory-search.ts:270` (withWriteTxAsync)
 - `telemetry/usage/telemetry.ts:504` (withWriteTx)
 - `telemetry/usage/telemetry.ts:511` (withWriteTx)
 - `db:transcript.capture.current` (withReadDbAsync)
@@ -225,4 +220,4 @@ The converted async sites are distributed as follows: document-worker (18), drea
 
 The structural boundary makes statically-resolved imports from the production source tree impossible: TypeScript reports TS6059 before aliases or computed member calls can use the compatibility type. The production bundle also only starts from source entrypoints, so this compatibility module is not a shipped production artifact.
 
-A runtime-computed require() or import() can still reach a source-tree file when a development process deliberately constructs the path. TypeScript cannot prove an unresolved runtime string, and the AST audit remains the supplementary guard for that source-execution residual. This Phase A boundary intentionally leaves the synchronous methods on the runtime accessor so the 79 transitional callers keep working. The deferred final cleanup is explicit: first land the six A3 caller-migration slices that convert all 38 write and 41 read markers to async, then remove the runtime synchronous methods and compatibility module in a follow-up.
+A runtime-computed require() or import() can still reach a source-tree file when a development process deliberately constructs the path. TypeScript cannot prove an unresolved runtime string, and the AST audit remains the supplementary guard for that source-execution residual. This Phase A boundary intentionally leaves the synchronous methods on the runtime accessor so the 77 transitional callers keep working. The deferred final cleanup is explicit: first land the six A3 caller-migration slices that convert all 36 write and 41 read markers to async, then remove the runtime synchronous methods and compatibility module in a follow-up.

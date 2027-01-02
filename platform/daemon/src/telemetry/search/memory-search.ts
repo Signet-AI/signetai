@@ -3,19 +3,17 @@ import {
 	readSearchTelemetryExportPage,
 	SEARCH_TELEMETRY_EXPORT_BYTES,
 } from "../diagnostics/diagnostics";
+import type { ChangedRows, IsolationPrincipal } from "@signet/core-binding";
 import { attemptAsync } from "@signet/core";
 import type { ReadScope } from "../../recall/scope/read-scope";
 import type { DbAccessor } from "../../db/owner/accessor";
+import { getDbOwner } from "../../db/owner/runtime";
 import { logger } from "../../runtime/logging/logger";
 import type { RecallParams, RecallResponse, RecallResult, RecallTimings } from "../../recall/search/memory-search";
-import {
-	citeTelemetryInTx,
-	pruneTelemetryCitationsInTx,
-	telemetryCompartment,
-	telemetryEvidenceInTx,
-} from "../../recall/context/session-recall-dedupe";
+import { recallWriteHeader, wireRecallItem } from "../../recall/context/session-recall-dedupe";
 
 export interface MemorySearchTelemetryRecordInput {
+	readonly principal: IsolationPrincipal;
 	readonly route: string;
 	readonly agentId: string;
 	readonly sessionKey: string | null;
@@ -249,67 +247,45 @@ function rowToItem(row: MemorySearchTelemetryRow): MemorySearchTelemetryItem {
 	};
 }
 
-export { recallResultEvidenceInTx } from "../../db/owner/helpers";
-
-export async function recordMemorySearchTelemetry(
-	db: DbAccessor,
-	input: MemorySearchTelemetryRecordInput,
-): Promise<void> {
-	const withWriteTxAsync = db.withWriteTxAsync;
-	if (!withWriteTxAsync) {
-		logger.warn("memory", "Dropped memory search telemetry: async writer unavailable", { dropped: 1 });
-		return;
-	}
-	const createdAt = new Date().toISOString();
-	const cutoff = new Date(Date.now() - input.retentionDays * DAY_MS).toISOString();
-	const results = input.response.results.map(snapshotResult);
-	const filters = buildFilters(input.params);
-	const top = input.response.results[0]?.score ?? null;
-
+export async function recordMemorySearchTelemetry(input: MemorySearchTelemetryRecordInput): Promise<void> {
+	const { results, method, meta } = input.response;
+	const header = recallWriteHeader(input.principal, input.agentId);
 	try {
-		await withWriteTxAsync((w) => {
-			const id = crypto.randomUUID();
-			const resultIds = input.response.results.map((row) => row.id);
-			const evidence = telemetryEvidenceInTx(w, {
-				agentId: input.agentId,
-				sessionKey: input.sessionKey,
-				resultIds,
-				items: input.response.results,
-			});
-			w.prepare(
-				`INSERT INTO memory_search_telemetry
-				 (id, created_at, route, agent_id, session_key, project, query,
-				  keyword_query, filters_json, method, result_count, top_score,
-				  no_hits, duration_ms, timings_json, results_json, sources_json, compartment_id)
-				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			).run(
-				id,
-				createdAt,
-				input.route,
-				input.agentId,
-				input.sessionKey,
-				input.project,
-				input.params.query,
-				input.params.keywordQuery ?? null,
-				stringifyJson(filters, "{}"),
-				input.response.method,
-				input.response.results.length,
-				top,
-				input.response.meta.noHits ? 1 : 0,
-				input.response.meta.timings.totalMs,
-				stringifyJson(input.response.meta.timings, '{"totalMs":0,"stages":[]}'),
-				stringifyJson(results, "[]"),
-				null,
-				telemetryCompartment(w, evidence, resultIds),
-			);
-			citeTelemetryInTx(w, {
-				derivedId: id,
-				agentId: input.agentId,
-				citations: resultIds.flatMap((resultId) => evidence.citations.get(resultId) ?? []),
-			});
-			pruneTelemetryCitationsInTx(w, cutoff);
-			w.prepare("DELETE FROM memory_search_telemetry WHERE created_at < ?").run(cutoff);
-		});
+		const owner = await getDbOwner();
+		await owner.submit<ChangedRows>(
+			{
+				kind: "domain",
+				ownerKind: "recall_observation",
+				command: {
+					op: "recall.recordSearchObservation",
+					payload: {
+						...header,
+						input: {
+							route: input.route,
+							sessionKey: input.sessionKey,
+							project: input.project,
+							query: input.params.query,
+							keywordQuery: input.params.keywordQuery ?? null,
+							filtersJson: stringifyJson(buildFilters(input.params), "{}"),
+							method,
+							topScore: results[0]?.score ?? null,
+							noHits: meta.noHits === true,
+							durationMs: meta.timings.totalMs,
+							timingsJson: stringifyJson(meta.timings, '{"totalMs":0,"stages":[]}'),
+							resultsJson: stringifyJson(results.map(snapshotResult), "[]"),
+							results: results.map(wireRecallItem),
+							cutoff: new Date(Date.parse(header.now) - input.retentionDays * DAY_MS).toISOString(),
+						},
+					},
+				},
+			},
+			{
+				operation: "recall.recordSearchObservation",
+				lane: "write",
+				deadlineMs: header.deadlineMs,
+				estimatedWorkUnits: Math.max(1, results.length),
+			},
+		).result;
 	} catch (err) {
 		logger.warn("memory", "Dropped memory search telemetry after async write failure", {
 			dropped: 1,

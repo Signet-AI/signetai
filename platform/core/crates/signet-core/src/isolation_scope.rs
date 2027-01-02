@@ -410,6 +410,14 @@ pub fn resolve_scope_in_tx(
     reader: &ReaderInput,
 ) -> Result<ReadScope> {
     require_reach(tx, authority, &reader.requested_reach)?;
+    reached_scope_in_tx(tx, authority, reader)
+}
+
+pub(crate) fn reached_scope_in_tx(
+    tx: &mut Tx<'_>,
+    authority: &Authority,
+    reader: &ReaderInput,
+) -> Result<ReadScope> {
     let projects = match (&reader.projects, authority.allowed_projects()) {
         (None, allowed) => allowed.map(<[String]>::to_vec),
         (Some(requested), None) => Some(requested.clone()),

@@ -14,7 +14,7 @@ import {
 	currentWritePrincipal,
 	recordClassifiedDestination,
 } from "@signet/core";
-import { appendFileSync, existsSync, readdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
+import { appendFileSync, existsSync, readdirSync, readFileSync, rm, statSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveEmbeddedWorkerPath } from "../../runtime/update/native-runtime-assets";
@@ -39,6 +39,7 @@ import {
 	DB_OWNER_MAX_QUEUE_DEPTH,
 	DB_OWNER_MAX_RESULT_BYTES,
 	DB_OWNER_MAX_WORK_UNITS,
+	dbOwnerStartMark,
 } from "./protocol";
 
 export type { DbOwnerLane, DbOwnerRequest, DbOwnerWorkloadClass } from "./protocol";
@@ -109,6 +110,7 @@ export interface DbOwnerSubmitOptions {
 	readonly lane: DbOwnerLane;
 	readonly workloadClass?: DbOwnerWorkloadClass;
 	readonly deadlineMs: number;
+	readonly commitDeadlineMs?: number;
 	readonly estimatedWorkUnits?: number;
 }
 
@@ -235,6 +237,7 @@ interface PendingJob<Result> {
 	readonly resolve: (value: Result | PromiseLike<Result>) => void;
 	readonly reject: (reason?: unknown) => void;
 	timer: ReturnType<typeof setTimeout>;
+	readonly commitTimer?: ReturnType<typeof setTimeout>;
 	readonly expire: () => void;
 	progressSequence: number;
 	startedAt: number;
@@ -376,10 +379,13 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 		}
 	}
 
-	function recordCancellation(jobId: string): void {
+	function recordCancellation(jobId: string): boolean {
 		try {
 			appendFileSync(cancellationRegistryPath, `${jobId}\n`);
-		} catch {}
+			return true;
+		} catch {
+			return false;
+		}
 	}
 
 	function diagnostic(message: string): string {
@@ -512,6 +518,9 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 		if (job === undefined) return;
 		pending.delete(jobId);
 		clearTimeout(job.timer);
+		clearTimeout(job.commitTimer);
+		if (job.job.commitDeadlineAt !== undefined)
+			rm(dbOwnerStartMark(cancellationRegistryPath, jobId), { force: true }, () => {});
 		if (activeJobId === jobId) activeJobId = null;
 		callback(job);
 		releaseLargeMessage(job);
@@ -1173,6 +1182,9 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 			workloadClass,
 			enqueuedAt: now,
 			deadlineAt: now + submitOptions.deadlineMs,
+			...(submitOptions.commitDeadlineMs === undefined
+				? {}
+				: { commitDeadlineAt: now + submitOptions.commitDeadlineMs }),
 			estimatedWorkUnits,
 			cancellation: "pending",
 			request,
@@ -1208,6 +1220,14 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 			};
 			const timer = setTimeout(expire, submitOptions.deadlineMs);
 			pendingJob = {
+				...(submitOptions.commitDeadlineMs === undefined
+					? {}
+					: {
+							commitTimer: setTimeout(
+								() => cancel(job.id, new DbOwnerDeadlineError(job.id)),
+								submitOptions.commitDeadlineMs,
+							),
+						}),
 				expire,
 				progressSequence: 0,
 				startedAt: now,
@@ -1241,15 +1261,18 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 		};
 	}
 
-	function cancel(jobId: string): void {
+	function cancel(jobId: string, reason: DbOwnerError = new DbOwnerCancelledError(jobId)): void {
 		const entry = pending.get(jobId);
 		if (entry === undefined || entry.settled) return;
 		const active = activeJobId === jobId;
-		recordCancellation(jobId);
+		const recorded = recordCancellation(jobId);
 		if (active) {
 			return;
 		}
 		const dispatched = entry.dispatched || entry.dispatching;
+		if (dispatched && entry.job.commitDeadlineAt !== undefined) {
+			if (!recorded || existsSync(dbOwnerStartMark(cancellationRegistryPath, jobId))) return;
+		}
 		settle(jobId, (job) => {
 			if (dispatched) {
 				abandonedMetrics.set(jobId, job.resolveMetrics);
@@ -1259,7 +1282,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 			}
 			if (!job.settled) {
 				job.settled = true;
-				job.reject(new DbOwnerCancelledError(jobId));
+				job.reject(reason);
 			}
 		});
 		if (state === "ready" && child !== null) void write(child, { type: "cancel", jobId }).catch(() => {});
@@ -1413,7 +1436,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 		},
 		setWriteBlocked,
 		awaitResult,
-		cancel,
+		cancel: (jobId) => cancel(jobId),
 		health: currentHealth,
 		authorityVersion: () => (state === "ready" ? authorityVersion : null),
 		relabelState: () => (state === "ready" ? relabelState : null),
