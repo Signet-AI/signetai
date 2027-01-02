@@ -77,10 +77,10 @@ function linkDerivedMemorySourcesInTx(
 type ScopedResolveTemporalRecallRest =
 	Parameters<typeof scopedResolveTemporalRecall> extends [unknown, ...infer Rest] ? Rest : never;
 function resolveTemporalRecall(
-	params: Omit<TemporalRecallParams, "readScope"> & LocalScopeHint,
+	params: Omit<TemporalRecallParams, "readScope" | "agentId"> & LocalScopeHint,
 	...rest: ScopedResolveTemporalRecallRest
 ): ReturnType<typeof scopedResolveTemporalRecall> {
-	return scopedResolveTemporalRecall(withLocalReadScope(params), ...rest);
+	return scopedResolveTemporalRecall(withLocalReadScope({ ...params, agentId: params.agentId ?? "default" }), ...rest);
 }
 
 const own = (agentId: string) => localAllReadScope({ kind: "own", agentId });

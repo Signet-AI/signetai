@@ -8,12 +8,13 @@ import {
 import { agentScope } from "../../agents/identity/removal";
 import { getDbOwner } from "../../db/owner/runtime";
 import { cancellableOwner } from "../../db/owner/sql";
-import { type MemorySearchFilterInput, memorySearchReadScope, recallAgentId, searchFilters } from "../search/filters";
+import { type MemorySearchFilterInput, memorySearchReadScope, searchFilters } from "../search/filters";
 import { scopeReader } from "../scope/read-scope";
 
 export type TemporalTimeOptions = RecallTimeOptions;
 
 export interface TemporalRecallParams extends MemorySearchFilterInput {
+	readonly agentId: string;
 	readonly query: string;
 	readonly time?: TemporalTimeOptions;
 	readonly limit: number;
@@ -134,9 +135,7 @@ function recallView(result: TemporalRecallResult, freshness: boolean) {
 			: {
 					adjustedQuery: result.adjustedQuery,
 					meta: result.intent,
-					...(result.candidates === undefined
-						? {}
-						: { candidateIds: result.candidates.map((candidate) => candidate.id) }),
+					...(result.candidateIds === undefined ? {} : { candidateIds: result.candidateIds }),
 				}),
 	};
 }
@@ -147,7 +146,7 @@ export function resolveTemporalRecall(params: TemporalRecallParams): Promise<Ret
 	if (intent === null) return Promise.resolve(recallView({ suppressedIds: [] }, freshness));
 	const now = new Date().toISOString();
 	const reader = { ...scopeReader(scope), now };
-	const target = agentScope(recallAgentId(params));
+	const target = agentScope(params.agentId);
 	return getDbOwner().then(async (owner) =>
 		recallView(
 			await cancellableOwner(owner, params.signal).submit<TemporalRecallResult>(

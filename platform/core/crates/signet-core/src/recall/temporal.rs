@@ -160,13 +160,6 @@ pub struct TemporalResponseMeta {
     pub temporal: RecallTemporalMeta,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
-pub struct TemporalCandidate {
-    pub id: String,
-    pub score: f64,
-}
-
 #[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
@@ -179,7 +172,7 @@ pub struct TemporalRecallResult {
     pub adjusted_query: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "typegen", ts(optional))]
-    pub candidates: Option<Vec<TemporalCandidate>>,
+    pub candidate_ids: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "typegen", ts(optional))]
     pub response: Option<TemporalRecallResponse>,
@@ -276,15 +269,12 @@ pub(super) fn read(
         let candidates: Vec<_> = rows
             .iter()
             .filter(|row| row.subject_type == "memory")
-            .map(|row| TemporalCandidate {
-                id: row.subject_id.clone(),
-                score: row.score,
-            })
+            .map(|row| row.subject_id.clone())
             .collect();
         if rows.is_empty() || !candidates.is_empty() {
             result.adjusted_query = Some(intent.content_query.clone());
             result.intent = Some(intent);
-            result.candidates = (!candidates.is_empty()).then_some(candidates);
+            result.candidate_ids = (!candidates.is_empty()).then_some(candidates);
             return Ok(result);
         }
     }
@@ -294,7 +284,6 @@ pub(super) fn read(
         .take(input.limit as usize)
         .map(rows::finish)
         .collect::<Result<_>>()?;
-    result.intent = Some(intent.clone());
     result.response = Some(TemporalRecallResponse {
         query: intent.original_query.clone(),
         meta: TemporalResponseMeta {

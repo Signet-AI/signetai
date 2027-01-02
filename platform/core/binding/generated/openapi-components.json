@@ -25091,23 +25091,6 @@
       "title": "TemporalCalendarQuery",
       "type": "object"
     },
-    "TemporalCandidate": {
-      "properties": {
-        "id": {
-          "type": "string"
-        },
-        "score": {
-          "format": "double",
-          "type": "number"
-        }
-      },
-      "required": [
-        "id",
-        "score"
-      ],
-      "title": "TemporalCandidate",
-      "type": "object"
-    },
     "TemporalExpandMemory": {
       "properties": {
         "content": {
@@ -25381,9 +25364,9 @@
             "null"
           ]
         },
-        "candidates": {
+        "candidateIds": {
           "items": {
-            "$ref": "#/components/schemas/TemporalCandidate"
+            "type": "string"
           },
           "type": [
             "array",
