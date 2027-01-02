@@ -13,6 +13,7 @@ import { legacyPrincipal, localPrincipal, type Principal } from "../../auth/prin
 import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { DbOwnerDeadlineError, DbOwnerError } from "../../db/owner/client";
 import { closeDbOwner, getDbOwner } from "../../db/owner/runtime";
+import { ownerReadAll } from "../../db/owner/sql";
 import { registerGlobalMiddleware } from "../server/middleware";
 import { registerOntologyRoutes } from "./ontology-routes";
 
@@ -121,13 +122,12 @@ describe("assertion write access", () => {
 		return { status: response.status, body: await response.json() };
 	}
 
-	const stored = () =>
-		getSyncDbAccessor().withReadDb(
-			(db) =>
-				db.prepare("SELECT * FROM epistemic_assertions ORDER BY id").all() as Array<{
-					id: string;
-					compartment_id: number | null;
-				}>,
+	const stored = async () =>
+		ownerReadAll<{ id: string; compartment_id: number | null }>(
+			await getDbOwner(),
+			"SELECT * FROM epistemic_assertions ORDER BY id",
+			[],
+			{ operation: "test.assertions", deadlineMs: 3000 },
 		);
 
 	function writes(id: { link: string; supersede: string; archive: string }) {
@@ -149,19 +149,19 @@ describe("assertion write access", () => {
 				`INSERT INTO classification_assignments(classification_id,agent_id,target_kind,target_id,applied_at) VALUES('cls_private','default','agent','*','${NOW}')`,
 			),
 		);
-		const label = (id: string | undefined) => stored().find((row) => row.id === id)?.compartment_id;
+		const label = async (id: string | undefined) => (await stored()).find((row) => row.id === id)?.compartment_id;
 		const made = await post(routes, ASSERTIONS, created);
-		expect([made.status, label(made.body.id)]).toEqual([201, PRIVATE]);
+		expect([made.status, await label(made.body.id)]).toEqual([201, PRIVATE]);
 		const labels = { link: PRIVATE, supersede: PRIVATE, archive: null };
 		for (const [name, path, body] of writes({ link: "linked", supersede: "replaced", archive: "archived" })) {
 			const answer = await post(routes, path, body);
-			expect([name, answer.status, label(answer.body.id)]).toEqual([name, 200, labels[name]]);
+			expect([name, answer.status, await label(answer.body.id)]).toEqual([name, 200, labels[name]]);
 		}
 
-		const before = stored();
+		const before = await stored();
 		for (const [, path, body] of writes({ link: "restricted", supersede: "restricted", archive: "restricted" }))
 			expect(await post(routes, path, body)).toEqual({ status: 404, body: { error: "assertion was not found" } });
-		expect(stored()).toEqual(before);
+		expect(await stored()).toEqual(before);
 	});
 
 	describe("quotes that are not plain text", () => {
@@ -236,11 +236,11 @@ describe("assertion write access", () => {
 
 	test("an API key limited to projects cannot write assertions", async () => {
 		const routes = keyApp(["alpha"]);
-		const before = stored();
+		const before = await stored();
 		const refused = { status: 403, body: { error: "project_scope_unsupported" } };
 		expect(await post(routes, ASSERTIONS, created)).toEqual(refused);
 		for (const [, path, body] of writes({ link: "linked", supersede: "replaced", archive: "archived" }))
 			expect(await post(routes, path, body)).toEqual(refused);
-		expect(stored()).toEqual(before);
+		expect(await stored()).toEqual(before);
 	});
 });
