@@ -3035,7 +3035,7 @@ function ontologyPartitionInDb(db: ReadDb, agentId: string, passId?: OntologyPar
 	return { agentId, compartmentId: null };
 }
 
-export function proposalCitationsInDb(
+function proposalCitationsInDb(
 	db: WriteDb,
 	agentId: string,
 	evidence: readonly unknown[],
@@ -3089,7 +3089,7 @@ export function proposalCitationsInDb(
 	return citations;
 }
 
-export function proposalTargetCitationsInDb(
+function proposalTargetCitationsInDb(
 	db: WriteDb,
 	targets: readonly OntologyMutationTarget[],
 	partition: DreamingPartition,

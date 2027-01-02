@@ -1,10 +1,10 @@
 import { reconcileContradictionsInTx } from "@signet/core-binding";
 import { isAgentWriteFencedInTx } from "../../agents/identity/removal";
 import { knowledgeReadDb, type KnowledgeReadDb } from "./hygiene";
-import { readScopeSql, type ReadScope } from "../../recall/scope/read-scope";
+import type { ReadScope } from "../../recall/scope/read-scope";
 import type { AttributeStatus } from "@signet/core";
 import { SOURCE_NATIVE_TOPOLOGY_ENTITY_TYPES } from "@signet/core";
-import type { DbAccessor, ReadDb } from "../../db/owner/accessor";
+import type { DbAccessor } from "../../db/owner/accessor";
 import { DbOwnerError } from "../../db/owner/errors";
 import { runWriteTxAsync } from "../../db/owner/accessor";
 import { utcTimestampMs } from "../../dreaming/evidence/episodic-sources";
@@ -27,68 +27,6 @@ function parseJsonArray(value: unknown): readonly unknown[] {
 	} catch {
 		return [];
 	}
-}
-
-export function resolveEntityIdByName(
-	db: ReadDb,
-	params: {
-		readonly agentId: string;
-		readonly name: string;
-	},
-	readScope?: ReadScope,
-): string | null {
-	const scope = readScope ? readScopeSql("", readScope, { visibility: null }) : { sql: "", args: [] };
-	const canonical = toCanonicalName(params.name);
-	if (canonical.length === 0) return null;
-	const escaped = canonical.replace(/\\/g, "\\\\").replace(/[%_]/g, "\\$&");
-	const starts = `${escaped}%`;
-	const contains = `%${escaped}%`;
-	const row = db
-		.prepare(
-			`SELECT id
-			 FROM entities
-			 WHERE agent_id = ? ${scope.sql}
-			   AND COALESCE(status, 'active') = 'active'
-			   AND (
-					COALESCE(canonical_name, LOWER(name)) = ?
-					OR LOWER(name) = ?
-					OR COALESCE(canonical_name, LOWER(name)) LIKE ? ESCAPE '\\'
-					OR LOWER(name) LIKE ? ESCAPE '\\'
-					OR COALESCE(canonical_name, LOWER(name)) LIKE ? ESCAPE '\\'
-					OR LOWER(name) LIKE ? ESCAPE '\\'
-			   )
-			 ORDER BY
-			   CASE
-				 WHEN COALESCE(canonical_name, LOWER(name)) = ? THEN 0
-				 WHEN LOWER(name) = ? THEN 1
-				 WHEN COALESCE(canonical_name, LOWER(name)) LIKE ? ESCAPE '\\' THEN 2
-				 WHEN LOWER(name) LIKE ? ESCAPE '\\' THEN 3
-				 WHEN COALESCE(canonical_name, LOWER(name)) LIKE ? ESCAPE '\\' THEN 4
-				 WHEN LOWER(name) LIKE ? ESCAPE '\\' THEN 5
-				 ELSE 6
-			   END ASC,
-			   mentions DESC,
-			   updated_at DESC,
-			   name ASC
-			 LIMIT 1`,
-		)
-		.get(
-			params.agentId,
-			...scope.args,
-			canonical,
-			canonical,
-			starts,
-			starts,
-			contains,
-			contains,
-			canonical,
-			canonical,
-			starts,
-			starts,
-			contains,
-			contains,
-		) as { readonly id: string } | undefined;
-	return row?.id ?? null;
 }
 
 export async function propagateMemoryStatus(accessor: DbAccessor, agentId: string): Promise<number> {
