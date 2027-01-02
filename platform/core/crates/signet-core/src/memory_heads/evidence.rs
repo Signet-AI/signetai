@@ -13,7 +13,7 @@ use crate::read_scope::{ScopeColumns, read_scope_sql};
 use crate::{Error, Params, Result, Value};
 
 use super::ecmascript_space;
-use super::quotes::{contains_units, quote_units};
+use super::quotes::{contains_units, includes, quote_units};
 use super::transcript_json::{self, Json as TranscriptJson};
 
 pub(crate) fn trim(value: &str) -> &str {
@@ -36,14 +36,6 @@ struct Rendered {
 }
 
 impl Rendered {
-    fn includes(&self, text: &str) -> bool {
-        if !self.transcript || !self.text.contains(transcript_json::SURROGATE) {
-            return self.text.contains(text);
-        }
-        let quote: Vec<u16> = text.encode_utf16().collect();
-        quote.is_empty() || contains_units(transcript_json::units(&self.text, true), &quote)
-    }
-
     fn contains(&self, quote: &HeadQuote, units: &[u16]) -> bool {
         if let HeadQuote::Text(text) = quote
             && (!self.transcript || !self.text.contains(transcript_json::SURROGATE))
@@ -251,7 +243,8 @@ pub(crate) fn cited_source(
     };
     Ok(
         read_source(tx, agent, &scope, reference, Accept::Unfinished)?.map(|found| {
-            let quoted = quote.is_none_or(|quote| found.rendered.includes(quote));
+            let Rendered { text, transcript } = &found.rendered;
+            let quoted = quote.is_none_or(|quote| includes(text, *transcript, quote));
             (found.source, quoted)
         }),
     )

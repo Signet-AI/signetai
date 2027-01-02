@@ -1,6 +1,6 @@
 pub(crate) mod evidence;
 mod inspection;
-mod quotes;
+pub(crate) mod quotes;
 mod revisions;
 pub(crate) mod transcript_json;
 

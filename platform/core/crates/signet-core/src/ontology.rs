@@ -83,8 +83,14 @@ pub struct ReconcileContradictions {
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum SourceChange {
-    Revised { path: String, content: String },
-    Removed { path: String },
+    Revised {
+        path: String,
+        #[serde(rename = "contentJson")]
+        content_json: String,
+    },
+    Removed {
+        path: String,
+    },
     Reimported {},
 }
 

@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
@@ -52,6 +53,15 @@ impl<'a> Json<'a> {
             Node::String(value) => Some(value),
             _ => None,
         }
+    }
+
+    pub(crate) fn decoded(self) -> Option<Cow<'a, str>> {
+        let text = self.text()?;
+        if !text.contains(SURROGATE) {
+            return Some(text.into());
+        }
+        let units: Vec<u16> = units(text, true).collect();
+        Some(String::from_utf16_lossy(&units).into())
     }
 
     pub(crate) fn is_object(self) -> bool {

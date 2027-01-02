@@ -25314,7 +25314,7 @@
         {
           "additionalProperties": false,
           "properties": {
-            "content": {
+            "contentJson": {
               "type": "string"
             },
             "kind": {
@@ -25328,7 +25328,7 @@
           "required": [
             "kind",
             "path",
-            "content"
+            "contentJson"
           ],
           "type": "object"
         },

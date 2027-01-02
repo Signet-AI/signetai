@@ -543,7 +543,7 @@ export function applyObsidianSourceStructureInTx(
 	reviewSourceClaimsInTx(db, {
 		agentId: input.agentId,
 		sourceId: input.sourceId,
-		change: { kind: "revised", path: filePath, content: input.content },
+		change: { kind: "revised", path: filePath, contentJson: JSON.stringify(input.content) },
 	});
 
 	const evidence = sourceStructureEvidenceInTx(db, input.agentId, input.sourceId, filePath);

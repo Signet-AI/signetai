@@ -161,6 +161,52 @@ describe("assertion write access", () => {
 		expect(stored()).toEqual(before);
 	});
 
+	describe("quotes that are not plain text", () => {
+		const text = "The port 🚢 is open. Mark \ufdd0n stays.";
+		const path = "/vault/\ufdd0.md";
+		const quotes = [
+			["cut after half an emoji", "The port \ud83d"],
+			["cut before half an emoji", "\udea2 is open"],
+			["a noncharacter", "Mark \ufdd0n stays"],
+		] as const;
+		const sources = [
+			["memory", "memory:odd"],
+			["transcript", "transcript:odd"],
+			["artifact", `artifact:${path}`],
+			["artifact session", "artifact:odd-\ufdd0"],
+		] as const;
+
+		beforeEach(() =>
+			getSyncDbAccessor().withWriteTx((db) => {
+				db.prepare(
+					"INSERT INTO memories(id,content,agent_id,memory_kind,created_at,updated_at) VALUES('odd',?,'default','episodic',?,?)",
+				).run(text, NOW, NOW);
+				db.prepare(
+					"INSERT INTO session_transcripts(session_key,content,agent_id,created_at,updated_at) VALUES('odd',?,'default',?,?)",
+				).run(`User: ${text}`, NOW, NOW);
+				db.prepare(
+					"INSERT INTO memory_artifacts(agent_id,source_path,source_sha256,source_kind,session_id,session_token,content,captured_at,updated_at) VALUES('default',?,'x','note','odd-\ufdd0','odd',?,?,?)",
+				).run(path, text, NOW, NOW);
+			}),
+		);
+
+		test.each(sources)("%s evidence is matched unit by unit", async (_name, reference) => {
+			const routes = app(localPrincipal(), null);
+			for (const [name, quote] of quotes) {
+				const body = { ...created, evidence: [{ source_ref: reference, quote }] };
+				const made = await post(routes, ASSERTIONS, body);
+				expect([name, made.status, made.body.error]).toEqual([name, 201, undefined]);
+				const next = await post(routes, `${ASSERTIONS}/${made.body.id}/supersede`, body);
+				expect([name, next.status, next.body.error]).toEqual([name, 200, undefined]);
+			}
+			const absent = { ...created, evidence: [{ source_ref: reference, quote: "The port \ud83e" }] };
+			expect(await post(routes, ASSERTIONS, absent)).toEqual({
+				status: 409,
+				body: { error: "Evidence quote no longer matches its source" },
+			});
+		});
+	});
+
 	test("an API key limited to projects cannot write assertions", async () => {
 		const routes = keyApp(["alpha"]);
 		const before = stored();

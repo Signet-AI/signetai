@@ -228,12 +228,13 @@ impl<'a, 'c> Assertions<'a, 'c> {
     }
 
     fn is_attention(&mut self, item: transcript_json::Json<'_>) -> crate::Result<bool> {
-        let text = |key| item.get(key).and_then(|value| value.text()).map(trim);
+        let [kind, root, id, reference] = ["source_kind", "source_root", "source_id", "source_ref"]
+            .map(|key| item.get(key).and_then(|value| value.decoded()));
         let (Some("attention"), Some("dreaming_attention"), Some(id), Some(reference)) = (
-            text("source_kind"),
-            text("source_root"),
-            text("source_id").filter(|id| !id.is_empty()),
-            text("source_ref").and_then(|reference| reference.strip_prefix("attention:")),
+            given(kind.as_deref()),
+            given(root.as_deref()),
+            given(id.as_deref()),
+            given(reference.as_deref()).and_then(|reference| reference.strip_prefix("attention:")),
         ) else {
             return Ok(false);
         };
@@ -286,23 +287,24 @@ impl<'a, 'c> Assertions<'a, 'c> {
     }
 
     fn cited(&mut self, item: transcript_json::Json<'_>) -> Step<Option<EvidenceRef>> {
-        let text = |key| item.get(key).and_then(|value| value.text());
+        let text = |key| item.get(key).and_then(|value| value.decoded());
+        let quote = item.get("quote").and_then(|value| value.text());
         let organization = self.scope.organization_mode();
         if !organization && self.is_attention(item)? {
             return Ok(None);
         }
         if item.get("source_ref").is_some() {
-            return self.cite(text("source_ref"), text("quote")).map(Some);
+            return self.cite(text("source_ref").as_deref(), quote).map(Some);
         }
         if let (Some(kind), Some(id)) = (text("source_kind"), text("source_id"))
             && matches!(
-                kind,
+                &*kind,
                 "memory" | "manual" | "artifact" | "transcript" | "summary"
             )
         {
-            let kind = if kind == "manual" { "memory" } else { kind };
+            let kind = if kind == "manual" { "memory" } else { &*kind };
             let reference = format!("{kind}:{id}");
-            return self.cite(Some(&reference), text("quote")).map(Some);
+            return self.cite(Some(&reference), quote).map(Some);
         }
         if let Some(id) = text("memory_id") {
             return self.cite(Some(&format!("memory:{id}")), None).map(Some);

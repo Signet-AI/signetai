@@ -425,7 +425,7 @@ export function indexSourceArtifactStructureInTx(
 	reviewSourceClaimsInTx(db, {
 		agentId: input.agentId,
 		sourceId: input.sourceId,
-		change: { kind: "revised", path: input.sourcePath, content: input.content },
+		change: { kind: "revised", path: input.sourcePath, contentJson: JSON.stringify(input.content) },
 	});
 
 	const evidence = sourceStructureEvidenceInTx(db, input.agentId, input.sourceId, input.sourcePath);

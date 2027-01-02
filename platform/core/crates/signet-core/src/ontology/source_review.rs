@@ -2,8 +2,9 @@ use super::{ReviewSourceClaims, SourceChange, json};
 use crate::isolation_classifications::Store;
 use crate::isolation_content::decode;
 use crate::memory_heads::evidence::{source_origin, trim};
+use crate::memory_heads::quotes::includes;
 use crate::memory_heads::{ecmascript_space, transcript_json};
-use crate::{Params, Result};
+use crate::{Error, Params, Result};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -50,27 +51,32 @@ fn still_states(
     let Some(items) = document.root().array() else {
         return Ok(false);
     };
-    let path = claim.source_path.as_str();
+    let path = claim
+        .source_path
+        .replace(transcript_json::SURROGATE, transcript_json::ESCAPED);
+    let path = path.as_str();
     let mut quoted = false;
     for item in items {
         let text = |key| item.get(key).and_then(|value| value.text());
         let Some(quote) = text("quote").map(trim).filter(|quote| !quote.is_empty()) else {
             continue;
         };
-        let reference = text("source_ref");
-        let cites = text("source_path") == Some(path)
-            || match reference {
+        let names =
+            |key, prefix| text(key).and_then(|text| text.strip_prefix(prefix)) == Some(path);
+        let cites = names("source_path", "")
+            || names("source_ref", "artifact:")
+            || match item.get("source_ref").and_then(|value| value.decoded()) {
                 None => false,
-                Some(reference) if reference.strip_prefix("artifact:") == Some(path) => true,
-                Some(reference) => source_origin(store.tx, &input.agent_id, reference)?
+                Some(reference) => source_origin(store.tx, &input.agent_id, &reference)?
                     .is_some_and(|origin| {
-                        origin.path.as_deref() == Some(path) && origin.entry == input.source_id
+                        origin.path.as_deref() == Some(claim.source_path.as_str())
+                            && origin.entry == input.source_id
                     }),
             };
         if !cites {
             continue;
         }
-        if !content.contains(quote) && !collapsed.contains(&collapse(quote)) {
+        if !includes(content, true, quote) && !includes(collapsed, true, &collapse(quote)) {
             return Ok(false);
         }
         quoted = true;
@@ -144,7 +150,7 @@ pub(super) fn review(store: &mut Store<'_, '_>, input: &ReviewSourceClaims) -> R
         .tx
         .query(&format!("{CITING}{matching}"), Params::Positional(&args))?;
     let claims: Vec<CitingClaim> = decode(&rows, &[])?;
-    let SourceChange::Revised { content, .. } = &input.change else {
+    let SourceChange::Revised { content_json, .. } = &input.change else {
         for claim in &claims {
             flag(store, &input.agent_id, claim, "source_removed", None)?;
         }
@@ -153,8 +159,18 @@ pub(super) fn review(store: &mut Store<'_, '_>, input: &ReviewSourceClaims) -> R
     if claims.is_empty() {
         return Ok(0);
     }
+    let document = transcript_json::parse(content_json);
+    let source = document.as_ref().map(|document| document.root());
+    let (Some(content), Some(plain)) = (
+        source.and_then(|source| source.text()),
+        source.and_then(|source| source.decoded()),
+    ) else {
+        return Err(Error::Invalid(
+            "Source content must be a JSON string".into(),
+        ));
+    };
     let collapsed = collapse(content);
-    let digest = format!("{:x}", Sha256::digest(content));
+    let digest = format!("{:x}", Sha256::digest(plain.as_bytes()));
     let mut flagged = 0;
     for claim in &claims {
         if !still_states(store, input, claim, content, &collapsed)? {
