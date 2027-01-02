@@ -2462,7 +2462,7 @@ async function scopedHybridRecall(
 		excludeAggregateRecallMemories: params.excludeAggregateRecallMemories,
 		transcriptEvidence: params.transcriptEvidence,
 		readScope: params.readScope,
-		delivered,
+		delivered: delivered ?? undefined,
 		signal: execution?.signal,
 	});
 	for (const id of temporal.suppressedIds) selectionSuppressedIds.add(id);
