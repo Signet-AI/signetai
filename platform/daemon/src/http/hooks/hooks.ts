@@ -1,3 +1,4 @@
+import type { IsolationPrincipal, RecallPromptBudget } from "@signet/core-binding";
 import { isolationPrincipal, type Principal } from "../../auth/principal";
 import { isCredentialRefusal } from "../../auth/write-destination";
 import {
@@ -32,7 +33,7 @@ import {
 	readScopeSql,
 } from "@signet/core";
 import { emitLifecycleProvider } from "@signet/lifecycle-proof";
-import { type RelabelCode, relabelCode, watchRelabel } from "../../recall/scope/read-scope";
+import { type RelabelCode, relabelCode, scopeReader, watchRelabel } from "../../recall/scope/read-scope";
 import { CLIENT_TRANSCRIPT_MAX_BYTES, readClientTranscriptFile } from "../../transcripts/capture/client-file";
 import { ensureAgentRegistered, getAgentScope, resolveAgentId } from "../../agents/identity/agent-id";
 import { applyTokenBudget, selectWithEstimatedTokenBudget } from "../../recall/context/budget";
@@ -707,6 +708,7 @@ export async function handleSessionStart(
 			await advanceRecallContextEpochAsync({
 				sessionKey: recallSessionKey(req),
 				agentId,
+				principal: scopeReader(scope).principal,
 				reason: "session-clear",
 				sourceRef: sessionKey,
 			});
@@ -1563,6 +1565,7 @@ function recordUserPromptRecallTelemetry(input: {
 			readonly telemetry: { readonly memorySearchQaEnabled: boolean; readonly retentionDays: number };
 		};
 	};
+	readonly principal: IsolationPrincipal;
 	readonly agentId: string;
 	readonly sessionKey: string | undefined;
 	readonly project: string | undefined;
@@ -1586,7 +1589,8 @@ function recordUserPromptRecallTelemetry(input: {
 			},
 		},
 	};
-	void recordMemorySearchTelemetry(getDbAccessor(), {
+	void recordMemorySearchTelemetry({
+		principal: input.principal,
 		route: "POST /api/hooks/user-prompt-submit",
 		agentId: input.agentId,
 		sessionKey: input.sessionKey ?? null,
@@ -1853,6 +1857,7 @@ async function submitUserPrompt(
 			});
 			recordUserPromptRecallTelemetry({
 				cfg,
+				principal: scopeReader(promptScope).principal,
 				agentId,
 				sessionKey: req.sessionKey,
 				project: req.project,
@@ -1902,7 +1907,7 @@ async function submitUserPrompt(
 						surface: PROMPT_RECALL_SURFACE,
 						mode: "automatic",
 						items: recall.results,
-						select: (fresh) => selectWithinBudget(recall.entities, fresh, submitCfg.maxInjectChars),
+						promptBudget: promptRecallBudget(recall.entities, recall.results, submitCfg.maxInjectChars),
 						signal: controller.signal,
 						deadlineAt,
 					})
@@ -1935,6 +1940,7 @@ async function submitUserPrompt(
 								: recall.engine;
 		recordUserPromptRecallTelemetry({
 			cfg,
+			principal: scopeReader(promptScope).principal,
 			agentId,
 			sessionKey: req.sessionKey,
 			project: req.project,
@@ -2085,19 +2091,6 @@ async function recallPromptEntityContext(
 	};
 }
 
-function selectWithinBudget(
-	entities: readonly PromptEntityMatch[],
-	rows: readonly RecallResult[],
-	budget: number,
-): RecallResult[] {
-	const selected: RecallResult[] = [];
-	for (const row of rows) {
-		const serialized = createPromptContext(buildPromptRecallInject(entities, [...selected, row]))?.serialized ?? "";
-		if (serialized.length <= budget) selected.push(row);
-	}
-	return selected;
-}
-
 function promptRecallHeader(entities: readonly PromptEntityMatch[]): string {
 	return `## Relevant Memory: ${entities.map((entity) => entity.entityName).join(", ")}\n\n`;
 }
@@ -2106,7 +2099,15 @@ function promptRecallLine(row: RecallResult): string {
 	return `- ${redactCredentials(row.content)} (${row.id})`;
 }
 
-function buildPromptRecallInject(entities: readonly PromptEntityMatch[], rows: readonly RecallResult[]): string {
+export function promptRecallBudget(
+	entities: readonly PromptEntityMatch[],
+	rows: readonly RecallResult[],
+	maxChars: number,
+): RecallPromptBudget {
+	return { header: promptRecallHeader(entities), lines: rows.map(promptRecallLine), maxChars };
+}
+
+export function buildPromptRecallInject(entities: readonly PromptEntityMatch[], rows: readonly RecallResult[]): string {
 	return `${promptRecallHeader(entities)}${rows.map(promptRecallLine).join("\n")}\n`;
 }
 
@@ -2291,11 +2292,13 @@ export async function handleSessionEnd(
 	}
 
 	if (boundaryReason === "clear") {
+		if (!req.principal) throw new Error("principal_required");
 		clearSessionStartDedupe(req);
 		clearRawSessionStartDedupeKey(sessionKey);
 		await advanceRecallContextEpochAsync({
 			sessionKey: recallSessionKey(req),
 			agentId,
+			principal: isolationPrincipal(req.principal),
 			reason: "session-clear",
 			sourceRef: sessionKey ?? null,
 		});

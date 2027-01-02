@@ -1046,7 +1046,16 @@ pub fn require_principal_in_tx(
     }
 }
 
-pub fn require_agent_in_tx(tx: &mut Tx<'_>, authority: &Authority, agent_id: &str) -> Result<()> {
+struct AgentAccess {
+    permitted: bool,
+    archived: bool,
+}
+
+fn agent_access_in_tx(
+    tx: &mut Tx<'_>,
+    authority: &Authority,
+    agent_id: &str,
+) -> Result<Option<AgentAccess>> {
     if agent_id.is_empty() {
         return Err(denied(IsolationErrorCode::AgentRequired));
     }
@@ -1057,7 +1066,7 @@ pub fn require_agent_in_tx(tx: &mut Tx<'_>, authority: &Authority, agent_id: &st
         return Err(denied(IsolationErrorCode::AgentBindingConflict));
     }
     let Some(organization_agent) = authority.organization_agent_id() else {
-        return Ok(());
+        return Ok(None);
     };
     let agent = rows(
         tx,
@@ -1070,28 +1079,44 @@ pub fn require_agent_in_tx(tx: &mut Tx<'_>, authority: &Authority, agent_id: &st
     let kind = text(&agent, "kind").unwrap_or_default();
     let api_key = authority.credential.starts_with("api_key:");
     let bound = authority.bound_agent_id() == Some(agent_id);
-    let allowed = text(&agent, "archived_at").is_none()
-        && match authority.kind {
-            AuthorityKind::Local | AuthorityKind::HostOperator => true,
-            AuthorityKind::SystemJob => bound,
-            _ if kind == "organization" && agent_id != organization_agent => {
-                authority.kind == AuthorityKind::User && authority.role == IsolationRole::Admin
-            }
-            AuthorityKind::Legacy if api_key && bound => true,
-            _ if kind == "legacy" => authority.role == IsolationRole::Admin || (api_key && bound),
-            AuthorityKind::Legacy => kind == "organization" && api_key,
-            AuthorityKind::User => match kind.as_str() {
-                "organization" => true,
-                "personal" => text(&agent, "owner_user_id").as_deref() == authority.user_id(),
-                _ => text(&agent, "owner_group_id")
-                    .is_some_and(|group| authority.group_ids.contains(&group)),
-            },
-        };
-    if allowed {
-        Ok(())
-    } else {
-        Err(denied(IsolationErrorCode::AgentNotPermitted))
+    let permitted = match authority.kind {
+        AuthorityKind::Local | AuthorityKind::HostOperator => true,
+        AuthorityKind::SystemJob => bound,
+        _ if kind == "organization" && agent_id != organization_agent => {
+            authority.kind == AuthorityKind::User && authority.role == IsolationRole::Admin
+        }
+        AuthorityKind::Legacy if api_key && bound => true,
+        _ if kind == "legacy" => authority.role == IsolationRole::Admin || (api_key && bound),
+        AuthorityKind::Legacy => kind == "organization" && api_key,
+        AuthorityKind::User => match kind.as_str() {
+            "organization" => true,
+            "personal" => text(&agent, "owner_user_id").as_deref() == authority.user_id(),
+            _ => text(&agent, "owner_group_id")
+                .is_some_and(|group| authority.group_ids.contains(&group)),
+        },
+    };
+    Ok(Some(AgentAccess {
+        permitted,
+        archived: text(&agent, "archived_at").is_some(),
+    }))
+}
+
+pub fn require_agent_in_tx(tx: &mut Tx<'_>, authority: &Authority, agent_id: &str) -> Result<()> {
+    match agent_access_in_tx(tx, authority, agent_id)? {
+        Some(access) if access.archived || !access.permitted => {
+            Err(denied(IsolationErrorCode::AgentNotPermitted))
+        }
+        _ => Ok(()),
     }
+}
+
+pub(crate) fn owns_archived_agent_in_tx(
+    tx: &mut Tx<'_>,
+    authority: &Authority,
+    agent_id: &str,
+) -> Result<bool> {
+    Ok(agent_access_in_tx(tx, authority, agent_id)?
+        .is_some_and(|access| access.archived && access.permitted))
 }
 
 pub fn require_project(authority: &Authority, project: Option<&str>) -> Result<()> {

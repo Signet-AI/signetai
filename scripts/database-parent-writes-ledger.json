@@ -381,30 +381,6 @@
 			"step": "2.6"
 		},
 		{
-			"path": "platform/daemon/src/recall/context/session-recall-dedupe.ts",
-			"line": 501,
-			"call": "getDbAccessor().withWriteTx",
-			"step": "2.10"
-		},
-		{
-			"path": "platform/daemon/src/recall/context/session-recall-dedupe.ts",
-			"line": 528,
-			"call": "getDbAccessor().withWriteTxAsync",
-			"step": "2.10"
-		},
-		{
-			"path": "platform/daemon/src/recall/context/session-recall-dedupe.ts",
-			"line": 592,
-			"call": "getDbAccessor().withWriteTxAsync",
-			"step": "2.10"
-		},
-		{
-			"path": "platform/daemon/src/recall/context/session-recall-dedupe.ts",
-			"line": 632,
-			"call": "getDbAccessor().withWriteTx",
-			"step": "2.10"
-		},
-		{
 			"path": "platform/daemon/src/recall/graph/path-feedback.ts",
 			"line": 614,
 			"call": "accessor.withWriteTx",
@@ -613,12 +589,6 @@
 			"line": 813,
 			"call": "getDbAccessor().withWriteTx",
 			"step": "2.5"
-		},
-		{
-			"path": "platform/daemon/src/telemetry/search/memory-search.ts",
-			"line": 270,
-			"call": "withWriteTxAsync",
-			"step": "2.9"
 		},
 		{
 			"path": "platform/daemon/src/telemetry/usage/telemetry.ts",

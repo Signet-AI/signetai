@@ -912,9 +912,14 @@ export interface DbOwnerJob {
 	readonly workloadClass: DbOwnerWorkloadClass;
 	readonly enqueuedAt: number;
 	readonly deadlineAt: number;
+	readonly commitDeadlineAt?: number;
 	readonly estimatedWorkUnits: number;
 	readonly cancellation: DbOwnerCancellation;
 	readonly request: DbOwnerRequest;
+}
+
+export function dbOwnerStartMark(cancellationRegistryPath: string, jobId: string): string {
+	return `${cancellationRegistryPath}.${jobId}`;
 }
 
 export interface DbOwnerJobMetrics {

@@ -17,7 +17,8 @@ import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { getDbOwnerForAccessor } from "../../db/owner/runtime";
 import { repairFtsAdmissionThroughOwner } from "../../embeddings/vectors/projection";
 import { NATIVE_MEMORY_BRIDGE_SOURCE_NODE_ID } from "../../sources/providers/native-memory/constants";
-import { telemetryEvidenceInTx } from "../context/session-recall-dedupe";
+import { claimRecallItemsAsync } from "../context/session-recall-dedupe";
+import { localTestReadScope } from "../scope/test-support/local-read-scope";
 
 const timestamp = "2026-11-25T12:00:00.000Z";
 const previousPath = process.env.SIGNET_PATH;
@@ -304,18 +305,25 @@ test("telemetry keeps artifact labels for stable and legacy native artifact ids"
 				.map((row) => (typeof row === "object" && row !== null && "evidence_id" in row ? row.evidence_id : null)),
 		);
 		expect(cited).toContain("hidden-0/native_memory.md");
-		const legacy = getSyncDbAccessor().withWriteTx((db) => {
-			const row = db
-				.prepare("SELECT rowid AS id FROM memory_artifacts WHERE source_path = 'hidden-0/native_memory.md'")
-				.get();
-			const rowid = typeof row?.id === "number" ? row.id : -1;
-			const evidence = telemetryEvidenceInTx(db, {
-				agentId: "default",
-				sessionKey: null,
-				resultIds: [`native-artifact:${rowid}`],
-			});
-			return evidence.labels.get(`native-artifact:${rowid}`) ?? [];
+		const source = getSyncDbAccessor().withReadDb((db) =>
+			db.prepare("SELECT rowid AS id FROM memory_artifacts WHERE source_path = 'hidden-0/native_memory.md'").get(),
+		);
+		await claimRecallItemsAsync({
+			sessionKey: "legacy-id",
+			agentId: "default",
+			surface: "test",
+			mode: "direct",
+			items: [{ id: `native-artifact:${source?.id}` }],
+			readScope: localTestReadScope("default"),
 		});
+		const legacy = getSyncDbAccessor().withReadDb((db) =>
+			db
+				.prepare(
+					"SELECT cm.classification_id FROM session_recall_events e JOIN compartment_members cm ON cm.compartment_id = e.compartment_id WHERE e.session_key = 'legacy-id'",
+				)
+				.all()
+				.map((row) => row?.classification_id),
+		);
 		expect(legacy).toContain("cls_public_ids");
 		expect(compartment).toBeGreaterThan(0);
 	} finally {
