@@ -66,6 +66,16 @@ describe("temporal recall parser", () => {
 		expect(parseTemporalRecallIntent({ query: "report 2026-07-25/26th" })).toBeNull();
 	});
 
+	it("matches ASCII case folding without accepting Unicode lookalikes", () => {
+		const options = { timezone: "UTC" };
+		expect(pure("recall.temporalIntent", { ...options, query: "lateſt report" })).toEqual([null, false]);
+		const [intent] = pure<readonly [RecallTemporalMeta | null, boolean]>("recall.temporalIntent", {
+			...options,
+			query: "ſep 1 2026 NOV 2ND 2026",
+		});
+		expect(intent).toMatchObject({ start: "2026-11-02T00:00:00.000Z", end: "2026-11-03T00:00:00.000Z" });
+	});
+
 	it("uses local midnight across offset changes and calendar boundaries", () => {
 		for (const [timezone, query, start, end] of [
 			["America/New_York", "2026-03-08", "2026-03-08T05:00:00.000Z", "2026-03-09T04:00:00.000Z"],

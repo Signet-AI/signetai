@@ -11,8 +11,8 @@ use chrono_tz::{GapInfo, Tz};
 use regex::{Captures, Regex};
 use std::sync::LazyLock;
 
-const MONTH: &str = r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?";
-const DAY: &str = r"([0-9]{1,2})(?:st|nd|rd|th)?";
+const MONTH: &str = r"(?i-u:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)";
+const DAY: &str = r"([0-9]{1,2})(?i-u:st|nd|rd|th)?";
 const B: &str = r"(?-u:\b)";
 const WS: &str =
     r"[\t-\r\x20\u{a0}\u{1680}\u{2000}-\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}\u{feff}]";
@@ -29,18 +29,15 @@ static NUM_RANGE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static NAMED_RANGE: LazyLock<Regex> = LazyLock::new(|| {
     pattern(&format!(
-        r"(?i){B}({MONTH}){WS}+{DAY}{WS}*/{WS}*(?:({MONTH}){WS}+)?{DAY},?{WS}+([0-9]{{4}}){B}"
+        r"{B}({MONTH}){WS}+{DAY}{WS}*/{WS}*(?:({MONTH}){WS}+)?{DAY},?{WS}+([0-9]{{4}}){B}"
     ))
 });
 static NUMERIC: LazyLock<Regex> = LazyLock::new(|| pattern(&format!("{B}{NUM}{B}")));
-static NAMED: LazyLock<Regex> = LazyLock::new(|| {
-    pattern(&format!(
-        r"(?i){B}({MONTH}){WS}+{DAY},?{WS}+([0-9]{{4}}){B}"
-    ))
-});
+static NAMED: LazyLock<Regex> =
+    LazyLock::new(|| pattern(&format!(r"{B}({MONTH}){WS}+{DAY},?{WS}+([0-9]{{4}}){B}")));
 static FRESHNESS: LazyLock<Regex> = LazyLock::new(|| {
     pattern(&format!(
-        r"(?i){B}(current|currently|latest|recent|recently|today|this week|this month){B}"
+        r"{B}(?i-u:current|currently|latest|recent|recently|today|this week|this month){B}"
     ))
 });
 
