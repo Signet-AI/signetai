@@ -186,7 +186,7 @@ pub(super) fn select(
               project,session_key AS session_id,COALESCE(harness,'session') AS who, 'session' AS type,
               earliest_at AS start_at,latest_at AS end_at,created_at,0.8 AS importance,1.0 AS rank,'temporal,session' AS tags
              FROM session_summaries s WHERE 1=1{} AND COALESCE(source_type,kind)!='chunk'
-              AND earliest_at < ? AND COALESCE(latest_at,earliest_at) >= ?{project_sql} ORDER BY latest_at DESC LIMIT ?", owner.sql), &args, &mut rows)?;
+              AND earliest_at < ? AND COALESCE(latest_at,earliest_at) >= ?{project_sql} ORDER BY latest_at DESC LIMIT +?", owner.sql), &args, &mut rows)?;
     }
     let memory = memory_search_filter(filters, scope)?;
     if captured {
@@ -196,7 +196,7 @@ pub(super) fn select(
         read_rows(tx, &format!(
             "SELECT {MEMORY}, 'memory' AS subject_type, 'captured' AS facet,
               m.created_at AS start_at,m.created_at AS end_at,0.7 AS rank
-             FROM memories m WHERE 1=1{ACTIVE} AND m.created_at >= ? AND m.created_at < ?{} ORDER BY m.created_at DESC LIMIT ?", memory.sql), &args, &mut rows)?;
+             FROM memories m WHERE 1=1{ACTIVE} AND m.created_at >= ? AND m.created_at < ?{} ORDER BY m.created_at DESC LIMIT +?", memory.sql), &args, &mut rows)?;
     }
     if let Some(copied) = copied.as_ref().filter(|_| artifacts) {
         let owner = derived("a", scope, true, true)?;
@@ -247,7 +247,7 @@ pub(super) fn select(
                   project,source_id,source_path, source_kind AS type, COALESCE(harness,'source') AS who,
                   {at} AS start_at,{at} AS created_at,{end_at} AS end_at,{rank} AS rank,{importance} AS importance,'temporal,source' AS tags
                  FROM memory_artifacts a WHERE 1=1{} AND COALESCE(is_deleted,0)=0{kinds}{has_source_at}
-                  AND {at} >= ? AND {at} < ?{project_sql} ORDER BY start_at DESC LIMIT ?", owner.sql), &args, &mut rows)?;
+                  AND {at} >= ? AND {at} < ?{project_sql} ORDER BY start_at DESC LIMIT +?", owner.sql), &args, &mut rows)?;
         }
     }
     let edge = derived("te", scope, false, false)?;
@@ -270,7 +270,7 @@ pub(super) fn select(
           m.content,m.source_id,m.type,m.tags,m.pinned,m.importance,m.who,m.project,m.created_at,m.visibility,m.scope
          FROM temporal_edges te LEFT JOIN memories m ON te.subject_type='memory' AND m.id=te.subject_id {ACTIVE}
          WHERE te.facet IN ({placeholders}){} AND te.start_at < ? AND COALESCE(te.end_at,te.start_at) >= ?
-          AND ((te.subject_type='memory' AND m.id IS NOT NULL{}){nonmemory_edges}) ORDER BY te.start_at DESC LIMIT ?", edge.sql, memory.sql), &args, &mut rows)?;
+          AND ((te.subject_type='memory' AND m.id IS NOT NULL{}){nonmemory_edges}) ORDER BY te.start_at DESC LIMIT +?", edge.sql, memory.sql), &args, &mut rows)?;
 
     if intent.mode == TemporalIntentMode::Filter && !intent.content_query.is_empty() {
         rows.retain(|row| {
