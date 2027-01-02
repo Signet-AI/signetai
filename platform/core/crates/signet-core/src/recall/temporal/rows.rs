@@ -313,7 +313,7 @@ pub(super) fn select(
 
 pub(super) fn finish(mut row: TemporalRecallRow) -> Result<TemporalRecallRow> {
     let clean = redact_credentials(&row.content)?;
-    let compact = clean
+    let mut compact = clean
         .split(date::space)
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
@@ -321,13 +321,14 @@ pub(super) fn finish(mut row: TemporalRecallRow) -> Result<TemporalRecallRow> {
     row.content_length = compact.encode_utf16().count();
     row.truncated = row.content_length > 900;
     if row.truncated {
-        let units: Vec<_> = compact.encode_utf16().take(888).collect();
-        row.content = format!(
-            "{} [truncated]",
-            String::from_utf16_lossy(&units).trim_matches(date::space)
-        );
-    } else {
-        row.content = compact;
+        let mut units = 0;
+        if let Some(end) = compact.char_indices().find_map(|(index, ch)| {
+            units += ch.len_utf16();
+            (units > 900).then_some(index)
+        }) {
+            compact.truncate(end);
+        }
     }
+    row.content = compact;
     Ok(row)
 }

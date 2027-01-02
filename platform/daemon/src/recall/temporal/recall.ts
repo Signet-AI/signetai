@@ -2,7 +2,6 @@ import type { RecallTemporalMeta, RecallTimeOptions, TemporalFacet } from "@sign
 import {
 	pure,
 	type TemporalRecallResult,
-	type TemporalRecallRow,
 	type TemporalCalendarDay,
 	type TemporalCalendarQuery,
 } from "@signet/core-binding";
@@ -115,47 +114,6 @@ export function validateTemporalTimeOptions(time: unknown): string | null {
 	return null;
 }
 
-function orderedMeta(meta: RecallTemporalMeta): RecallTemporalMeta {
-	return {
-		mode: meta.mode,
-		source: meta.source,
-		originalQuery: meta.originalQuery,
-		contentQuery: meta.contentQuery,
-		start: meta.start,
-		end: meta.end,
-		facets: meta.facets,
-		...(meta.window === undefined ? {} : { window: meta.window }),
-	};
-}
-
-function orderedRow(row: TemporalRecallRow): TemporalRecallRow {
-	return {
-		id: row.id,
-		content: row.content,
-		content_length: row.content_length,
-		truncated: row.truncated,
-		score: row.score,
-		source: row.source,
-		source_id: row.source_id,
-		session_id: row.session_id,
-		source_path: row.source_path,
-		type: row.type,
-		tags: row.tags,
-		pinned: row.pinned,
-		importance: row.importance,
-		who: row.who,
-		project: row.project,
-		created_at: row.created_at,
-		visibility: row.visibility,
-		scope: row.scope,
-		temporal_facet: row.temporal_facet,
-		temporal_start_at: row.temporal_start_at,
-		temporal_end_at: row.temporal_end_at,
-		subject_type: row.subject_type,
-		subject_id: row.subject_id,
-	};
-}
-
 function recallView(result: TemporalRecallResult, freshness: boolean) {
 	return {
 		freshness,
@@ -164,22 +122,18 @@ function recallView(result: TemporalRecallResult, freshness: boolean) {
 			? {}
 			: {
 					response: {
-						results: result.response.results.map(orderedRow),
-						query: result.response.query,
+						...result.response,
 						method: "keyword" as const,
-						meta: {
-							totalReturned: result.response.meta.totalReturned,
-							hasSupplementary: result.response.meta.hasSupplementary,
-							noHits: result.response.meta.noHits,
-							temporal: orderedMeta(result.response.meta.temporal),
-						},
+						results: result.response.results.map((row) =>
+							row.truncated ? { ...row, content: `${row.content.slice(0, 888).trim()} [truncated]` } : row,
+						),
 					},
 				}),
 		...(result.adjustedQuery === undefined || result.intent === undefined
 			? {}
 			: {
 					adjustedQuery: result.adjustedQuery,
-					meta: orderedMeta(result.intent),
+					meta: result.intent,
 					...(result.candidates === undefined
 						? {}
 						: { candidateIds: result.candidates.map((candidate) => candidate.id) }),
